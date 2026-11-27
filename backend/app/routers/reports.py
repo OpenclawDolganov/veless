@@ -59,7 +59,7 @@ from ..models import (
     WorkType,
     utcnow,
 )
-from ..notifications import notify
+from ..notifications import notify, notify_roles
 from ..schemas import (
     MachineryItemIn,
     MaterialItemIn,
@@ -119,8 +119,10 @@ def ensure_report_access(db: Session, user: User, report: ShiftReport, *, write:
 def _material_summary(report: ShiftReport) -> list[dict]:
     agg: dict[tuple, dict] = {}
     for m in (report.material_items or []):
-        key = (m.material_type_id or 0, m.material_type.name if m.material_type else "Прочее",
-               m.unit.name if m.unit else "")
+        # ручная запись прораба без типа материала — группируем по названию
+        mtype = (m.material_type.name if m.material_type
+                 else (m.manual_name or "Прочее"))
+        key = (m.material_type_id or 0, mtype, m.unit.name if m.unit else "")
         a = agg.setdefault(key, {"material_type_id": key[0], "material_type": key[1],
                                  "unit": key[2], "quantity": 0.0, "items": 0})
         a["quantity"] = round(a["quantity"] + float(m.quantity or 0), 3)
@@ -219,7 +221,10 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
 
     d["material_items"] = [{
         "id": m.id, "work_item_id": m.work_item_id, "material_id": m.material_id,
-        "material": m.material.name if m.material else None,
+        "material": (m.material.name if m.material else None) or m.manual_name,
+        "manual_name": m.manual_name,
+        "is_manual": bool(m.manual_name),
+        "verified_at": m.verified_at.isoformat() if m.verified_at else None,
         "material_type_id": m.material_type_id,
         "material_type": m.material_type.name if m.material_type else None,
         "quantity": m.quantity, "unit": m.unit.name if m.unit else None, "unit_id": m.unit_id,
@@ -855,14 +860,18 @@ def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
                  user=Depends(current_user)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
-    if not payload.material_id and not payload.material_type_id:
+    manual_name = (payload.manual_name or "").strip() or None
+    if not payload.material_id and not payload.material_type_id and not manual_name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "Укажите материал или тип материала")
+                            "Выберите материал из базы «Материалы» или впишите его вручную")
     item = ShiftMaterialItem(report_id=rid, work_item_id=payload.work_item_id,
                              material_id=payload.material_id,
                              material_type_id=payload.material_type_id,
                              quantity=payload.quantity, unit_id=payload.unit_id,
-                             note=payload.note)
+                             note=payload.note,
+                             # ручная запись прораба: в базу «Материалы» материал
+                             # попадает только после проверки инженером/офисом
+                             manual_name=None if payload.material_id else manual_name)
     db.add(item)
     db.commit()
     write_audit(db, action="report_material_add", user=user, request=request,
@@ -1010,7 +1019,51 @@ def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
            body=f"Проверил: {user.full_name}", link=f"/reports/{r.id}")
     write_audit(db, action="report_verify", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"signature": r.office_signature})
-    return report_dict(db, get_report_or_404(db, rid))
+    # ручные записи материалов прораба проходят проверку: после неё материал
+    # попадает в базу «Материалы» (справочник) и помечается проверенным
+    added_materials = _promote_manual_materials(db, r, user=user, request=request)
+    result = report_dict(db, get_report_or_404(db, rid))
+    if added_materials:
+        result["materials_added_to_base"] = added_materials
+    return result
+
+
+def _promote_manual_materials(db: Session, r: ShiftReport, *, user, request: Request) -> list[str]:
+    """Ручные материалы из отчёта → в базу «Материалы» (только после проверки).
+
+    Прораб может вписать материал вручную, если его нет в справочнике; такая
+    запись сама в базу не попадает — только когда отчёт проверяет пользователь
+    с ролью «инженер» (или офис/админ при подтверждении)."""
+    pending = [m for m in (r.material_items or [])
+               if m.manual_name and not m.verified_at]
+    if not pending:
+        return []
+    added: list[str] = []
+    for m in pending:
+        name = m.manual_name.strip()[:255]
+        existing = db.scalar(select(Material).where(Material.name == name))
+        if existing is None:
+            obj = Material(name=name, unit_id=m.unit_id, is_active=True)
+            db.add(obj)
+            db.flush()
+            added.append(name)
+            write_audit(db, action="ref_create", user=user, request=request,
+                        entity="materials", entity_id=obj.id,
+                        detail={"name": name, "source": "manual_from_report",
+                                "report_id": r.id})
+        else:
+            obj = existing
+            if not obj.is_active:
+                obj.is_active = True
+        m.material_id = obj.id
+        m.verified_at = utcnow()
+        m.verified_by_id = user.id
+    db.commit()
+    if added:
+        notify_roles(db, (ENGINEER, ADMIN), kind="materials_to_base",
+                     title="Новые материалы добавлены в базу",
+                     body=", ".join(added), link="/refs")
+    return added
 
 
 @router.get("/reports/{rid}/signature-history")

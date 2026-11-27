@@ -921,6 +921,11 @@ class ShiftMaterialItem(Base):
     quantity: Mapped[float] = mapped_column(Float, default=0.0)
     unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))
     note: Mapped[str | None] = mapped_column(String(255))
+    # ручная запись материала прорабом (материала нет в базе «Материалы»):
+    # в справочник попадает только после проверки инженером (verified_at)
+    manual_name: Mapped[str | None] = mapped_column(String(255))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime)
+    verified_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
     report: Mapped[ShiftReport] = relationship(back_populates="material_items")
     material: Mapped[Material | None] = relationship(lazy="joined")

@@ -316,6 +316,8 @@ class MaterialItemIn(BaseModel):
     quantity: float = Field(default=0, ge=0)
     unit_id: int | None = None
     note: str | None = None
+    # ручная запись материала прорабом, если его нет в базе «Материалы»
+    manual_name: str | None = Field(default=None, max_length=255)
 
 
 class SignIn(BaseModel):
