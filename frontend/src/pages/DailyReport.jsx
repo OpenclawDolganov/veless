@@ -17,7 +17,6 @@ import {
   Modal, Notice, Num, PageHeader, Select, Table, cx,
 } from '../components/ui';
 
-const WEATHER = ['ясно', 'облачно', 'пасмурно', 'дождь', 'снег', 'ветер', 'гололёд', 'туман'];
 const STATUSES = [
   { id: 'in_progress', title: 'В работе' }, { id: 'done', title: 'Выполнено' },
   { id: 'accepted', title: 'Принята' }, { id: 'rejected', title: 'Отклонена' },
@@ -407,8 +406,12 @@ export default function DailyReport() {
   const [returnReason, setReturnReason] = useState('');
   const [returnOpen, setReturnOpen] = useState(false);
   const [sp] = useSearchParams();
-  const initialTab = ['weather', 'rollcall', 'works', 'machinery', 'materials', 'timesheet', 'sign']
-    .includes(sp.get('tab')) ? sp.get('tab') : 'works';
+  /* Вкладка «Смена и погода» убрана из системы: прямые ссылки tab=weather
+   * ведут на «Перекличку», вкладка по умолчанию — тоже она. */
+  const TABS = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'sign'];
+  const requested = sp.get('tab');
+  const initialTab = (requested && requested !== 'weather' && TABS.includes(requested))
+    ? requested : 'rollcall';
   const [tab, setTab] = useState(initialTab);
   const [hoursDraft, setHoursDraft] = useState({});
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -515,6 +518,18 @@ export default function DailyReport() {
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
+            <Input list="weather-list" defaultValue={data.weather || ''} disabled={!canEdit}
+              style={{ width: 130 }} placeholder={t('fact.weather')}
+              onBlur={(e) => {
+                const v = (e.target.value || '').trim();
+                if (v !== (data.weather || '')) send({
+                  method: 'PATCH', path: `/api/reports/${rid}`, body: { weather: v || null },
+                  title: 'Погода', okText: 'Погода сохранена', silent: true,
+                });
+              }} />
+            <datalist id="weather-list">
+              {['ясно', 'облачно', 'пасмурно', 'дождь', 'снег', 'ветер', 'гололёд', 'туман'].map((w) => <option key={w} value={w} />)}
+            </datalist>
             <Btn kind="ghost" onClick={load} icon="⟳">{t('common.refresh')}</Btn>
             <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
               {t('report.printform')}
@@ -620,7 +635,6 @@ export default function DailyReport() {
 
       <div className="tabs" style={{ marginTop: 12 }}>
         {[
-          { id: 'weather', title: 'Смена и погода' },
           { id: 'rollcall', title: `${t('report.rollcall')} (${data.totals.brigade_present})` },
           { id: 'works', title: `${t('report.works')} (${data.totals.works})` },
           { id: 'machinery', title: `${t('report.machinery')} (${data.machinery_items.length})` },
@@ -633,13 +647,6 @@ export default function DailyReport() {
           </button>
         ))}
       </div>
-
-      {tab === 'weather' && (
-        <Card title="Смена, погода, проект" subtitle="Поля идут в форму «Отчёт за смену»">
-          <WeatherForm data={data} refs={refs} disabled={!canEdit}
-            onSave={(body, opts) => send({ method: 'PATCH', path: `/api/reports/${rid}`, body, title: 'Погода/смена', okText: 'Сохранено', silent: !!(opts && opts.silent) })} />
-        </Card>
-      )}
 
       {tab === 'rollcall' && (
         <Card title={t('report.rollcall')}
@@ -1040,99 +1047,6 @@ export default function DailyReport() {
   );
 }
 
-/* ------------------------------------------------------------ погода/смена */
-const WEATHER_AUTOSAVE_KEY = 'veles_weather_autosave';
-
-function WeatherForm({ data, refs, disabled, onSave }) {
-  const [f, setF] = useState({
-    shift: data.shift || 'day', weather: data.weather || '', temperature_min: data.temperature_min ?? '',
-    temperature_max: data.temperature_max ?? '', wind: data.wind ?? '', project_id: data.project_id || '',
-    contract_id: data.contract_id || '', note: data.note || '',
-  });
-  const [auto, setAuto] = useState(() => localStorage.getItem(WEATHER_AUTOSAVE_KEY) !== '0');
-  const [dirty, setDirty] = useState(false);
-  const [savedAt, setSavedAt] = useState(null);
-  const set = (k, v) => { setDirty(true); setF((p) => ({ ...p, [k]: v })); };
-  const num = (v) => (v === '' || v === null ? null : Number(v));
-  const buildBody = () => ({
-    shift: f.shift, weather: (f.weather || '').trim() || null, wind: num(f.wind),
-    temperature_min: num(f.temperature_min), temperature_max: num(f.temperature_max),
-    project_id: f.project_id ? Number(f.project_id) : null,
-    contract_id: f.contract_id ? Number(f.contract_id) : null,
-    note: (f.note || '').trim() || null,
-  });
-  /* Автосохранение (этап D): через 2 с после последней правки, без тостов.
-   * Замёрзший отчёт (disabled) не трогаем; 409 обработает send() — он
-   * перезагрузит данные, и форма станет read-only. */
-  const bodyJson = JSON.stringify(buildBody());
-  const lastSent = useRef(bodyJson);
-  useEffect(() => {
-    if (disabled || !auto || !dirty || bodyJson === lastSent.current) return undefined;
-    const t = setTimeout(() => {
-      lastSent.current = bodyJson;
-      Promise.resolve(onSave(JSON.parse(bodyJson), { silent: true }))
-        .then(() => { setSavedAt(new Date()); setDirty(false); });
-    }, 2000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line
-  }, [bodyJson, auto, disabled, dirty]);
-  const manualSave = () => {
-    lastSent.current = bodyJson;
-    onSave(buildBody());
-    setSavedAt(new Date());
-    setDirty(false);
-  };
-  return (
-    <div>
-      <div className="grid cols-3">
-        <Field label="Смена">
-          <Select value={f.shift} disabled={disabled} options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]}
-            onChange={(e) => set('shift', e.target.value)} />
-        </Field>
-        <Field label="Погода">
-          <Input list="weather-list" value={f.weather} disabled={disabled}
-            onChange={(e) => set('weather', e.target.value)} placeholder="ясно / дождь / ветер" />
-        </Field>
-        <Field label="Ветер, м/с"><Num value={f.wind} disabled={disabled} onChange={(e) => set('wind', e.target.value)} /></Field>
-        <Field label="Температура мин., °C"><Num value={f.temperature_min} disabled={disabled} onChange={(e) => set('temperature_min', e.target.value)} /></Field>
-        <Field label="Температура макс., °C"><Num value={f.temperature_max} disabled={disabled} onChange={(e) => set('temperature_max', e.target.value)} /></Field>
-        <Field label="Проект">
-          <Select value={f.project_id} disabled={disabled} placeholder="—"
-            onChange={(e) => set('project_id', e.target.value)}>
-            {refs.projects.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
-          </Select>
-        </Field>
-        <Field label="Договор">
-          <Select value={f.contract_id} disabled={disabled} placeholder="—"
-            onChange={(e) => set('contract_id', e.target.value)}>
-            {refs.contracts.map((c) => <option key={c.id} value={c.id}>{c.number} · {c.subject || ''}</option>)}
-          </Select>
-        </Field>
-      </div>
-      <datalist id="weather-list">
-        {WEATHER.map((w) => <option key={w} value={w} />)}
-      </datalist>
-      <Field label="Примечание к смене"><Area value={f.note} disabled={disabled} onChange={(e) => set('note', e.target.value)} /></Field>
-      {!disabled && (
-        <div className="btn-row" style={{ alignItems: 'center', gap: 14 }}>
-          <Btn kind="primary" onClick={manualSave}>Сохранить</Btn>
-          <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input type="checkbox" checked={auto}
-              onChange={(e) => {
-                setAuto(e.target.checked);
-                localStorage.setItem(WEATHER_AUTOSAVE_KEY, e.target.checked ? '1' : '0');
-              }} />
-            Автосохранение
-          </label>
-          {dirty && <span className="tiny muted">редактируется…</span>}
-          {!dirty && savedAt && (
-            <span className="tiny muted">Сохранено в {savedAt.toLocaleTimeString('ru-RU')}</span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /* Помощник прораба (этап D): живой чек-лист шагов отчёта с подсказками.
  * Строится из stages/totals — тем же контрактом, что и чипы этапов. */
@@ -1141,7 +1055,7 @@ function ReportAssistant({ data, st, gotoTab, openSign }) {
    * короткий ответ «что делать сейчас», остальные — счётчиком справа. */
   const steps = [];
   if (!st.rollcall) steps.push({ tab: 'rollcall', title: 'Перекличка', hint: 'Отметьте явку бригады — она основа табеля и начислений.' });
-  if (!data.weather) steps.push({ tab: 'weather', title: 'Погода', hint: 'Укажите погоду и температуру — они попадают в форму «Отчёт за смену».' });
+  /* Вкладка «Смена и погода» убрана из системы: подсказка без перехода на вкладку. */
   if (!st.works) steps.push({ tab: 'works', title: 'Работы', hint: 'Добавьте выполненные работы с объёмами; для скрытых работ приложите акт.' });
   if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: 'Простой техники', hint: `Зафиксирован простой ${nf(data.totals.idle_hours, 1)} м-ч — укажите причину по каждой машине.` });
   if (data.totals.deviations > 0) steps.push({ tab: 'works', title: 'Отклонения от плана', hint: `Отклонений: ${data.totals.deviations} — поясните причину в описании работ.` });
@@ -1163,10 +1077,12 @@ function ReportAssistant({ data, st, gotoTab, openSign }) {
             <b>{next.title}</b>{next.optional && <span className="tiny muted"> · если применимо</span>}
             <div className="small muted">{next.hint}</div>
           </div>
-          <Btn sm kind={next.primary ? 'primary' : 'ghost'}
-            onClick={() => (next.act ? next.act() : gotoTab(next.tab))}>
-            {next.actTitle || 'Перейти'}
-          </Btn>
+          {next.tab ? (
+            <Btn sm kind={next.primary ? 'primary' : 'ghost'}
+              onClick={() => (next.act ? next.act() : gotoTab(next.tab))}>
+              {next.actTitle || 'Перейти'}
+            </Btn>
+          ) : null}
         </div>
       )}
     </Card>
