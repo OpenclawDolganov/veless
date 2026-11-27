@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import ShiftReport, User
+from .print_html import weather_line
 from .xlsx import (
     ALT_FILL,
     BODY_BOLD,
@@ -150,9 +151,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
                                else "черновик")),
         ("Прораб (ФИО)", foreman.full_name,
          "Шифр прораба", foreman.code or "—"),
-        ("Погода", f"{report.weather or '—'}"
-                   + (f", {fmt_num(report.temperature_min)}…{fmt_num(report.temperature_max)} °C"
-                      if report.temperature_min is not None or report.temperature_max is not None else ""),
+        ("Погода", weather_line(report),
          "Статус отчёта", {"draft": "черновик", "submitted": "отправлен",
                            "verified": "проверен", "returned": "возвращён"}.get(report.status, report.status)),
     ]

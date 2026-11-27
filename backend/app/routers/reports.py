@@ -312,7 +312,8 @@ def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = No
     if settings.weather_auto and report.status == "draft" and not report.weather:
         try:
             from ..services.weather import fetch_weather
-            w = fetch_weather(day.isoformat())
+            # температура и ветер — по времени смены (день/ночь) и дате смены
+            w = fetch_weather(day.isoformat(), shift=report.shift or "day")
             if w and w.get("weather"):
                 report.weather = w["weather"][:32]
                 if report.temperature_min is None:
@@ -359,15 +360,16 @@ def daily_history(db: DbDep, user=Depends(current_user), days: int = 14):
 
 
 @router.get("/weather/auto")
-def weather_auto(user=Depends(current_user), day: str | None = None):
+def weather_auto(user=Depends(current_user), day: str | None = None, shift: str = "day"):
     """Погода на объекте (Аэропорт Горно-Алтайск, с. Майма) из открытого
-    источника Open-Meteo — для автозаполнения поля «Погода» в ежедневном
-    отчёте. `day` — ISO-дата смены; по умолчанию сегодня. При недоступности
-    источника отвечает {ok: false} — поле остаётся ручным."""
+    источника Open-Meteo — для автозаполнения блока «Погода» в ежедневном
+    отчёте. `day` — ISO-дата смены; по умолчанию сегодня. `shift` — день/ночь:
+    температура и ветер считаются по часам соответствующей смены.
+    При недоступности источника отвечает {ok: false} — поле остаётся ручным."""
     from ..services.weather import fetch_weather
     if not settings.weather_auto:
         return {"ok": False, "message": "Автозаполнение погоды отключено (WEATHER_AUTO=0)"}
-    d = fetch_weather(day)
+    d = fetch_weather(day, shift=shift if shift in ("day", "night") else "day")
     if d is None:
         return {"ok": False, "message": "Открытый источник погоды недоступен"}
     return {"ok": True, **d}
