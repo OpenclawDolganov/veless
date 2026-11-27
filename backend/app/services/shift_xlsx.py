@@ -94,12 +94,48 @@ def _num(v, digits=1):
 
 def _style(cell, *, font=BODY_FONT, align=LEFT, fill=None, border=BOX):
     cell.font = font
+    # wrap_text=False — запрет переноса текста внутри ячейки: части слов не
+    # обрываются (форматирование под печать A4 альбомная ориентация).
+    if align and align.wrap_text:
+        align = Alignment(horizontal=align.horizontal, vertical=align.vertical,
+                          wrap_text=False)
     cell.alignment = align
     if fill:
         cell.fill = fill
     if border:
         cell.border = border
     return cell
+
+
+# --------------------------------------------------------------------------- #
+# размеры ячеек под печать A4 (landscape): ширина строки формы не должна
+# превышать ~175 символьных единиц шрифта Arial 10 — иначе Excel уменьшает
+# масштаб и текст мелче; вместо этого длинные текстовые строки объединяются
+# ячейками (merge), а высота строк подбирается под однострочный текст.
+A4_LANDSCAPE_MAX_WIDTH = 175.0
+
+
+def _fit_widths(widths: list[float], limit: float = A4_LANDSCAPE_MAX_WIDTH) -> list[float]:
+    """Суммарная ширина колонок ≤ ширины листа A4 (альбомная): колонки
+    сжимаются пропорционально, минимальная ширина — 4 ед."""
+    total = sum(widths)
+    if total <= limit:
+        return widths
+    k = limit / total
+    out = [max(4.0, round(w * k, 1)) for w in widths]
+    # точная подгонка остатка в последнюю широкую колонку
+    over = sum(out) - limit
+    if over > 0:
+        i = max(range(len(out)), key=lambda x: out[x])
+        out[i] = max(4.0, round(out[i] - over, 1))
+    return out
+
+
+def _row_height(text_len: int, avail_width: float, base: float = 13.5) -> float:
+    """Высота строки под однострочный (без переноса) текст: если текст длиннее
+    ширины ячейки — строка чуть выше (текст виден целиком за счёт merge-объединения)."""
+    lines = max(1, int(text_len / max(avail_width, 8.0)))
+    return base + (lines - 1) * 2.0
 
 
 def _work_place(item) -> str:
@@ -164,11 +200,16 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         widths += [7] * len(items)             # номера работ
         widths.append(9)                       # всего часов
         widths.append(22)                      # специальность
-        widths.append(26)                      # использованная техника
-        widths.append(11)                      # машино-часы
+        # колонки «использованная техника» и «машино-часы» из таблицы смены
+        # ИСКЛЮЧЕНЫ: дублирование информации по технике устранено — все
+        # данные о технике выводятся только внизу формы (раздел
+        # «2. Работа строительной техники»), как в эталонном бланке.
         widths.append(24)                      # примечания
     while len(widths) < n_cols:
         widths.append(12)
+    # форматирование под печать A4 (landscape): суммарная ширина колонок не
+    # превышает ширину листа — ячейки и текст масштабируются без переноса слов
+    widths = _fit_widths(widths)
     ws.column_dimensions["A"].width = widths[0]
     for i, w in enumerate(widths[1:], start=2):
         ws.column_dimensions[get_column_letter(i)].width = w
@@ -238,10 +279,12 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
                "Јединица\nЕд. изм.", "Укупно урађено\nИтого выполнено",
                "Отраб. часы\nза смену"]
     if has_matrix:
+        # Колонки техники («Коришћена техника», «К-во часова в технике») из
+        # таблицы смены ИСКЛЮЧЕНЫ: дублирование информации по технике
+        # устранено — все данные о технике выводятся только один раз, внизу
+        # формы (раздел «2. Работа строительной техники»).
         headers += ["Списак радника\nСписок рабочих"] + [str(i) for i in range(1, len(items) + 1)] \
-                   + ["К-во отработанных\nчасов", "Специальность\nрабочих",
-                      "Коришћена техника\nИспользованная техника",
-                      "К-во часова\nв технике", "Коментари\nПримечания"]
+                   + ["К-во отработанных\nчасов", "Специальность\nрабочих", "Коментари\nПримечания"]
     for i, h in enumerate(headers, start=1):
         _style(ws.cell(row=r, column=i, value=h), font=HEAD_FONT, align=CENTER, fill=HEAD_FILL)
     ws.row_dimensions[r].height = 44
@@ -276,6 +319,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         _style(ws.cell(row=r, column=3, value=fmt_num(volume, 2)), align=RIGHT)
         _style(ws.cell(row=r, column=4, value=unit), align=CENTER)
         _style(ws.cell(row=r, column=5, value=fmt_num(hours, 1)), align=RIGHT)
+        # размер ячейки под однострочный текст без переноса слов
+        ws.row_dimensions[r].height = _row_height(len(title), widths[1])
         if has_matrix:
             for c in range(6, n_cols + 1):
                 _style(ws.cell(row=r, column=c, value=None), align=CENTER)
@@ -293,9 +338,11 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
             _style(ws.cell(row=r, column=1, value=f"{no}.{k}"),
                    font=SMALL_FONT, align=CENTER)
-            _style(ws.cell(row=r, column=2, value=_detail_text(d)), font=SMALL_FONT, align=LEFT)
+            dtxt = _detail_text(d)
+            _style(ws.cell(row=r, column=2, value=dtxt), font=SMALL_FONT, align=LEFT)
             for c in range(3, n_cols + 1):
                 _style(ws.cell(row=r, column=c, value=None), font=SMALL_FONT)
+            ws.row_dimensions[r].height = 12.5   # одна строка, перенос запрещён
             r += 1
 
         # материалы, привязанные к работе, — сразу под ней (как детали)
@@ -303,10 +350,12 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
             _style(ws.cell(row=r, column=1, value=f"м.{no}.{k}"),
                    font=SMALL_FONT, align=CENTER)
-            _style(ws.cell(row=r, column=2, value="Материал: " + _material_text(m)),
+            mtxt = "Материал: " + _material_text(m)
+            _style(ws.cell(row=r, column=2, value=mtxt),
                    font=SMALL_FONT, align=LEFT)
             for c in range(3, n_cols + 1):
                 _style(ws.cell(row=r, column=c, value=None), font=SMALL_FONT)
+            ws.row_dimensions[r].height = 12.5
             r += 1
 
         # исполнители работы → матрица занятости
@@ -339,7 +388,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             _style(ws.cell(row=r, column=1, value=None), align=CENTER)
             for c in range(2, 6):
                 _style(ws.cell(row=r, column=c, value=None))
-            _style(ws.cell(row=r, column=6, value=worker_names.get(wid, "")), align=LEFT)
+            wname = worker_names.get(wid, "")
+            _style(ws.cell(row=r, column=6, value=wname), align=LEFT)
             row_total = 0.0
             for i in range(1, len(items) + 1):
                 h = per_work.get(i, 0.0)
@@ -349,6 +399,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
                 _style(ws.cell(row=r, column=c, value=None))
             _style(ws.cell(row=r, column=7 + len(items), value=fmt_num(row_total, 1)), align=CENTER, font=BODY_BOLD)
             _style(ws.cell(row=r, column=8 + len(items), value=worker_specs.get(wid, "")), align=LEFT, font=SMALL_FONT)
+            # высота под однострочный ФИО (перенос слов в ячейке исключён)
+            ws.row_dimensions[r].height = max(13.5, _row_height(len(wname), widths[5] if len(widths) > 5 else 20))
             r += 1
         # итог по колонкам матрицы
         _style(ws.cell(row=r, column=1, value=None), fill=TOTAL_FILL)
