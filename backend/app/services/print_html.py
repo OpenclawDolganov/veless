@@ -60,6 +60,21 @@ def _f(v, digits=1):
         return str(v)
 
 
+def weather_line(report) -> str:
+    """Погода смены: осадки + температура и ветер в зависимости от времени
+    смены (день/ночь) и даты смены — значения сохраняются по часам смены."""
+    parts = [report.weather or "—"]
+    tmin, tmax = report.temperature_min, report.temperature_max
+    if tmin is not None or tmax is not None:
+        if tmin is not None and tmax is not None and abs(float(tmax) - float(tmin)) < 0.05:
+            parts.append(f"{_f(tmin)} °C")
+        else:
+            parts.append(f"{_f(tmin)}…{_f(tmax)} °C")
+    if report.wind is not None:
+        parts.append(f"ветер {_f(report.wind)} км/ч")
+    return ", ".join(parts)
+
+
 def render_shift_report(d: dict, report: ShiftReport) -> str:
     items = d["work_items"]
     matrix: dict[int, dict[int, float]] = {}
@@ -84,7 +99,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     <td>Статус отчёта</td><td class="v">{STATUS.get(report.status, report.status)}</td></tr>
 <tr><td>Прораб (ФИО)</td><td class="v">{report.foreman.full_name if report.foreman else ''}</td>
     <td>Шифр прораба</td><td class="v">{(report.foreman.code if report.foreman else '') or '—'}</td></tr>
-<tr><td>Погода</td><td class="v">{report.weather or '—'}{f', {_f(report.temperature_min)}…{_f(report.temperature_max)} °C' if report.temperature_min is not None or report.temperature_max is not None else ''}</td>
+<tr><td>Погода</td><td class="v">{weather_line(report)}</td>
     <td>Отправлен</td><td class="v">{report.submitted_at.strftime('%d.%m.%Y %H:%M') if report.submitted_at else 'черновик'}</td></tr>
 </table>""")
 

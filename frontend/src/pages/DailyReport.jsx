@@ -407,6 +407,18 @@ export default function DailyReport() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const search = useWorkerSearch(2);
 
+  /* Числовое значение для отображения: целые без дробей, иначе с десятичным разделителем */
+  const numTxt = (v) => (v === null || v === undefined || v === '' ? null
+    : String(Number(v)).replace('.', ','));
+  /* Отображаемая температура выбранной смены (день/ночь) и даты смены:
+   * сохранённые min/max + ветер — бэкенд заполняет их по часам смены (Open-Meteo) */
+  const wTmin = numTxt(data && data.temperature_min);
+  const wTmax = numTxt(data && data.temperature_max);
+  const wWind = numTxt(data && data.wind);
+  const tempTxt = wTmin !== null && wTmax !== null
+    ? (wTmin === wTmax ? `${wTmin}°C` : `${wTmin}…${wTmax}°C`)
+    : (wTmin !== null ? `${wTmin}°C` : (wTmax !== null ? `${wTmax}°C` : '—'));
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -532,12 +544,15 @@ export default function DailyReport() {
                 <option key={a.id} value={a.id}>{a.code}{a.name ? ` · ${a.name}` : ''}</option>
               ))}
             </Select>
-            {/* Погода: автозаполняется бэкендом из открытого источника
+            {/* Погода: осадки + температура и ветер выбранной смены (день/ночь)
+                и даты смены. Автозаполняется бэкендом из открытого источника
                 Open-Meteo (место работ — Аэропорт Горно-Алтайск, с. Майма);
-                кнопка ⟳ — принудительное обновление, ручной ввод сохраняется */}
+                кнопка 🌤 — принудительное обновление, ручной ввод сохраняется */}
             <Input list="weather-list" key={`w-${data.id || ''}-${date}`} defaultValue={data.weather || ''} disabled={!canEdit}
               style={{ width: 130 }} placeholder={`${t('fact.weather')} (авто)`}
-              title="Погода подставляется автоматически (Open-Meteo, с. Майма / Аэропорт Горно-Алтайск). Можно исправить вручную."
+              title={`Погода (осадки) — ${tempTxt === '—' ? 'не указана' : tempTxt}; ветер ${wWind !== null ? `${wWind} км/ч` : 'не указан'}. `
+                + 'Температура и ветер зависят от времени смены (день/ночь) и даты смены. '
+                + 'Подставляется автоматически (Open-Meteo, с. Майма / Аэропорт Горно-Алтайск). Можно исправить вручную.'}
               onBlur={(e) => {
                 const v = (e.target.value || '').trim();
                 if (v !== (data.weather || '')) send({
@@ -545,18 +560,26 @@ export default function DailyReport() {
                   title: 'Погода', okText: 'Погода сохранена', silent: true,
                 });
               }} />
+            <span className="muted" style={{ whiteSpace: 'nowrap', fontSize: 13 }}
+              title={`Температура и скорость ветра за ${shift === 'night' ? 'ночную' : 'дневную'} смену ${date} `
+                + '(по часам смены: день 08–20, ночь 20–08; источник — Open-Meteo)'}>
+              🌡 {tempTxt} · 💨 {wWind !== null ? `${wWind} км/ч` : '—'}
+            </span>
             {canEdit && (
-              <Btn kind="ghost" icon="🌤" title="Обновить погоду из открытого источника (Open-Meteo)" busy={weatherBusy}
+              <Btn kind="ghost" icon="🌤" title="Обновить погоду (осадки, температура и ветер) из открытого источника (Open-Meteo) за выбранную дату и смену" busy={weatherBusy}
                 onClick={async () => {
                   setWeatherBusy(true);
                   try {
-                    const w = await get('/api/weather/auto', { day: date });
+                    const w = await get('/api/weather/auto', { day: date, shift });
                     if (w && w.ok && w.weather) {
                       await send({
                         method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
                         body: { weather: w.weather, temperature_min: w.temperature_min ?? null,
                           temperature_max: w.temperature_max ?? null, wind: w.wind ?? null },
-                        title: 'Погода (авто)', okText: `Погода обновлена: ${w.weather} · ${w.place}`,
+                        title: 'Погода (авто)',
+                        okText: `Погода обновлена (${shift === 'night' ? 'ночь' : 'день'} ${date}): `
+                          + `${w.weather} · ${numTxt(w.temperature_min) ?? '—'}…${numTxt(w.temperature_max) ?? '—'} °C`
+                          + ` · ветер ${numTxt(w.wind) ?? '—'} км/ч · ${w.place}`,
                       });
                     } else {
                       toast((w && w.message) || 'Источник погоды недоступен — введите вручную', 'warn', 6000);
