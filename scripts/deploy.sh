@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Выкладка Veles: GitHub -> /opt/veles. Запускать от root: bash scripts/deploy.sh
+set -euo pipefail
+APP=/opt/veles
+BRANCH=main
+[ "$(id -u)" -eq 0 ] || { echo "Запускать от root"; exit 1; }
+cd "$APP"
+
+echo "==> 0. Проверка состояния"
+git fetch origin
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "!! Есть незакоммиченные правки, прерываю:"; git status --short; exit 1
+fi
+PREV=$(git rev-parse HEAD)
+echo "$PREV" > /root/veles-prev-commit.txt
+echo "локально: $(git rev-parse --short HEAD)  ->  origin: $(git rev-parse --short origin/$BRANCH)"
+git diff --stat HEAD "origin/$BRANCH" || true
+
+echo "==> 1. Бэкап БД и .env"
+sudo -u veles bash "$APP/scripts/backup_db.sh"
+cp "$APP/.env" "/root/veles-env-$(date +%F-%H%M).bak"
+
+echo "==> 2. Pull"
+git pull --ff-only origin "$BRANCH"
+CHANGED=$(git diff --name-only "$PREV" HEAD || true)
+printf '%s\n' "$CHANGED" | while read -r f; do
+  [ -n "$f" ] && [ -e "$APP/$f" ] && chown veles:veles "$APP/$f" || true
+done
+
+echo "==> 3. Зависимости бэкенда"
+(cd "$APP/backend" && sudo -u veles .venv/bin/pip install -q -r requirements.txt)
+
+echo "==> 4. Миграции"
+(cd "$APP/backend" && sudo -u veles .venv/bin/alembic upgrade head)
+
+echo "==> 5. Фронтенд"
+if printf '%s\n' "$CHANGED" | grep -q '^frontend/' || [ ! -f "$APP/frontend/dist/index.html" ]; then
+  sudo -u veles -H bash -lc "cd $APP/frontend && npm ci && npm run build"
+else
+  echo "frontend/ не менялся — сборка пропущена"
+fi
+
+if printf '%s\n' "$CHANGED" | grep -q '^deploy/nginx'; then
+  echo "!! Менялся nginx-конфиг — обнови вручную: cp deploy/nginx-veles.conf ... && nginx -t && systemctl reload nginx"
+fi
+
+echo "==> 6. Рестарт"
+systemctl restart veles veles-scheduler
+
+echo "==> 7. Проверка"
+sleep 4
+systemctl is-active veles veles-scheduler
+curl -fsS http://127.0.0.1:8000/api/health; echo
+echo "Готово: $(git rev-parse --short HEAD). Откат: git reset --hard \$(cat /root/veles-prev-commit.txt)"
