@@ -221,7 +221,13 @@ export default function ReportDetail() {
 
       <Card title={`Материалы (${d.material_items.length})`}>
         <Table compact rows={d.material_items} empty="Материалы не указаны" columns={[
-          { key: 'material', title: 'Материал' },
+          { key: 'material', title: 'Материал', render: (r) => (
+            <>
+              {r.material}
+              {r.is_manual && !r.verified_at && <Badge kind="warn">вручную · не в базе</Badge>}
+              {r.is_manual && !!r.verified_at && <Badge kind="ok">добавлен в базу</Badge>}
+            </>
+          ) },
           { key: 'material_type', title: 'Тип' },
           { key: 'quantity', title: 'Количество', num: true, render: (r) => nf(r.quantity, 2) },
           { key: 'unit', title: 'Ед.' },
