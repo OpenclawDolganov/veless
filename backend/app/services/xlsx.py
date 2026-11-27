@@ -36,9 +36,12 @@ WARN_FILL = PatternFill("solid", fgColor="FFFFF2CC")
 
 THIN = Side(style="thin", color="FF9AA7B4")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
-CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
-LEFT = Alignment(horizontal="left", vertical="center", wrap_text=True)
-RIGHT = Alignment(horizontal="right", vertical="center")
+# wrap_text=False: перенос строк внутри ячеек запрещён — слово не разрывается
+# посередине при печати (длинные текстовые строки формы объединяются ячейками
+# merge_cells, поэтому текст целиком умещается в отведённой ширине).
+CENTER = Alignment(horizontal="center", vertical="center", wrap_text=False)
+LEFT = Alignment(horizontal="left", vertical="center", wrap_text=False)
+RIGHT = Alignment(horizontal="right", vertical="center", wrap_text=False)
 
 
 def fmt_date(d) -> str:
