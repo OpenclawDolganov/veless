@@ -81,6 +81,7 @@ from ..security import (
     make_signature,
 )
 from ..services import exports
+from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.rebar import position_weight, recalc_position_totals
 from ..services.shop_autofact import day_frozen, sync_auto_fact
@@ -450,20 +451,10 @@ def _present_worker_ids(db: Session, report_id: int) -> set[int]:
 def _ensure_present_workers(db: Session, report_id: int, worker_ids: list[int]) -> None:
     """Баг-фикс: в работы нельзя добавлять сотрудников без явки в перекличке.
 
-    Если сотрудник из бригады не вышел на работу (present=False) или отсутствует
-    в перекличке — попытка назначить его исполнителем работы отклоняется (422).
+    Реализация вынесена в services.rollcall_guard, чтобы проверку переиспользовали
+    и другие пути записи (например, табель).
     """
-    ids = {int(w) for w in worker_ids if w is not None}
-    if not ids:
-        return
-    present = _present_worker_ids(db, report_id)
-    missing = sorted(ids - present)
-    if missing:
-        names = ", ".join(str(w.full_name) for w in db.scalars(
-            select(Worker).where(Worker.id.in_(missing))).all()) or ", ".join(map(str, missing))
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Нельзя добавить в работы сотрудников без явки в перекличке: " + names)
+    ensure_present_workers(db, report_id, worker_ids)
 
 
 @router.post("/reports/rollcall", status_code=status.HTTP_201_CREATED)
@@ -538,6 +529,9 @@ def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request
     if not rc or rc.report_id != rid:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись переклички не найдена")
     data = payload.model_dump(exclude_unset=True)
+    # баг-фикс: привязка в табеле/перекличке только к явившимся сотрудникам
+    if data.get("work_item_id") is not None and data.get("present", rc.present) is not False:
+        _ensure_present_workers(db, rid, [rc.worker_id])
     if "present" in data and data["present"] is False and not rc.absence_reason:
         rc.absence_reason = "не вышел"
     if data.get("present") is True:
@@ -966,11 +960,22 @@ def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
     by_worker = {x.worker_id: x for x in (r.rollcall or [])}
+    # баг-фикс: табель не должен прятать неявившихся в работы —
+    # проверяем явку всех, кому ставят/меняют привязку к работе или часы
+    linked = [int(e.get("worker_id", 0)) for e in entries
+              if e.get("work_item_id") is not None]
+    _ensure_present_workers(db, rid, linked)
     updated = 0
     for e in entries:
         rc = by_worker.get(int(e.get("worker_id", 0)))
         if not rc:
             continue
+        wid = e.get("work_item_id")
+        if (wid is not None or (e.get("hours") or 0)) and not rc.present:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Сотрудник без явки в перекличке не может быть привязан к работе "
+                f"или иметь часы: {rc.worker.full_name if rc.worker else rc.worker_id}")
         if "hours" in e and e["hours"] is not None:
             rc.hours = float(e["hours"])
         if "present" in e:
@@ -979,6 +984,18 @@ def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current
             rc.work_item_id = e["work_item_id"]
         if "absence_reason" in e:
             rc.absence_reason = e["absence_reason"]
+        # при снятии явки часы обнуляются, привязка к работе снимается
+        # (синхронно с патчем переклички — см. patch_rollcall)
+        if not rc.present:
+            if "hours" not in e:
+                rc.hours = 0
+            rc.work_item_id = None
+            item_ids = [x.id for x in (r.work_items or [])]
+            if item_ids:
+                db.query(ShiftWorkWorker).filter(
+                    ShiftWorkWorker.work_item_id.in_(item_ids),
+                    ShiftWorkWorker.worker_id == rc.worker_id).delete(
+                    synchronize_session=False)
         updated += 1
     db.commit()
     write_audit(db, action="report_timesheet_update", user=user, request=request,
