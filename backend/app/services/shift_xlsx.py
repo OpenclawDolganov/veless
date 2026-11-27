@@ -26,9 +26,13 @@ A4, альбомная ориентация, нормализованные шр
 """
 from __future__ import annotations
 
+import base64
 from datetime import date as _date
+from io import BytesIO
+from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
@@ -57,6 +61,14 @@ from .xlsx import (
 )
 
 SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
+
+# Логотип из эталонного бланка заказчика («отчёт Терзич Горан 19.06.26 (1).xlsx»)
+# — размещается в форме отчёта сверху слева, как в образце.
+LOGO_PATH = Path(__file__).resolve().parent.parent / "static" / "images" / "report-logo.png"
+LOGO_B64 = ""           # заполняется при импорте (для HTML-печати)
+if LOGO_PATH.exists():
+    LOGO_B64 = base64.b64encode(LOGO_PATH.read_bytes()).decode()
+
 MONTHS = [
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
@@ -146,7 +158,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     n_cols = max(6, matrix_first + len(items) + 1)  # №, работа, объём, ед., ч + матрица + всего
     n_cols = max(n_cols, 8)                        # справа — техника и примечания
 
-    widths = [10, 46, 12, 8, 10]
+    widths = [24, 46, 12, 8, 10]                # A — шире: сверху слева логотип (как в образце)
     if has_matrix:
         widths.append(34)                      # ФИО рабочего
         widths += [7] * len(items)             # номера работ
@@ -165,15 +177,23 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     r = 1
 
     # --- шапка -------------------------------------------------------------
-    ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1,
+    # Логотип — сверху слева, как в эталонном бланке заказчика.
+    if LOGO_PATH.exists():
+        try:
+            logo = XLImage(str(LOGO_PATH))          # 420×65 px
+            logo.anchor = "A1"
+            ws.add_image(logo)
+        except Exception:                           # pragma: no cover
+            pass
+    ws.row_dimensions[1].height = 30                # место под логотип (слева)
+    ws.merge_cells(f"F{r}:{last_col}{r}")           # заголовок — справа от логотипа
+    _style(ws.cell(row=r, column=6,
                    value="Извештај о обављеним пословима за смјену · "
                          "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ"),
            font=TITLE_FONT, align=CENTER, border=None)
-    ws.row_dimensions[r].height = 22
     r += 1
-    ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1,
+    ws.merge_cells(f"F{r}:{last_col}{r}")
+    _style(ws.cell(row=r, column=6,
                    value=f"ВЕЛЕССТРОЈМОНТАЖ · ВЕЛЕССТРОЙМОНТАЖ — {site_name}"),
            font=SUB_FONT, align=CENTER, border=None)
     r += 2

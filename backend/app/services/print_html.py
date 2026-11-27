@@ -27,7 +27,11 @@ CSS = """
 @page { size: A4 landscape; margin: 8mm; }
 * { box-sizing: border-box; }
 body { font-family: Arial, "DejaVu Sans", sans-serif; font-size: 9pt; color: #111; margin: 0; }
-h1 { font-size: 14pt; margin: 0 0 2px; text-align: center; letter-spacing: .3px;
+/* шапка как в эталонном бланке: логотип сверху слева, заголовок справа */
+.headband { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.headband img.logo { height: 52px; width: auto; flex: 0 0 auto; }
+.headband .htext { flex: 1; text-align: center; }
+h1 { font-size: 13pt; margin: 0 0 2px; text-align: center; letter-spacing: .3px;
      text-transform: uppercase; }
 .sub { text-align: center; color: #555; font-size: 7.5pt; margin-bottom: 8px; }
 table { border-collapse: collapse; width: 100%; }
@@ -92,6 +96,17 @@ def _bi(main: str, ru: str) -> str:
     return f'{main}<span class="hr">{ru}</span>' if ru else main
 
 
+def _logo_tag() -> str:
+    """Логотип из эталонного бланка — сверху слева, как в образце."""
+    try:
+        from .shift_xlsx import LOGO_B64
+    except Exception:  # pragma: no cover
+        LOGO_B64 = ""
+    if not LOGO_B64:
+        return ""
+    return f'<img class="logo" alt="logo" src="data:image/png;base64,{LOGO_B64}"/>'
+
+
 def render_shift_report(d: dict, report: ShiftReport) -> str:
     items = d["work_items"]
     matrix: dict[int, dict[int, float]] = {}
@@ -125,9 +140,12 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
 <title>Извештај о пословима · Отчёт за смену · {_ru_date(report.report_date)}</title>
 <style>{CSS}</style></head><body>
 <div class="toolbar"><button onclick="window.print()">Печать (A4)</button></div>
+<div class="headband">{_logo_tag()}
+<div class="htext">
 <h1>Отчёт за смену — Извештај о обављеним пословима за смјену
 · Отчёт о выполненных работах за смену</h1>
 <div class="sub">ВЕЛЕССТРОЈМОНТАЖ · ВЕЛЕССТРОЙМОНТАЖ — система учёта строительных работ</div>
+</div></div>
 <table class="hdr">
 <tr><td style="width:17%">Објекат<span class="hr">Объект</span></td><td class="v" style="width:33%">{object_name}</td>
     <td style="width:17%">Означити<span class="hr">Обозначить</span></td>
