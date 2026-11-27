@@ -181,7 +181,14 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     } for x in (r.rollcall or [])]
 
     items = []
+    # место работ по отчёту (выбрано один раз в шапке): если работа не имеет
+    # собственного места — наследует его, чтобы прораб не вводил одно и то же
+    # на каждой карточке работы
+    rep_section = r.section_id
+    rep_album = r.album_id
     for no, it in enumerate(sorted(r.work_items or [], key=lambda x: (x.sort_order or 0, x.id)), 1):
+        eff_section = it.section or (r.section if not it.section_id and rep_section else None)
+        eff_album = it.album or (r.album if not it.album_id and rep_album else None)
         items.append({
             "no": no, "id": it.id, "sort_order": it.sort_order,
             "work_type_id": it.work_type_id,
@@ -191,9 +198,12 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "is_rebar": bool(it.work_type and it.work_type.is_rebar),
             "is_hidden": it.is_hidden, "is_auto": it.is_auto,
             "fact_id": it.fact_id,
-            "section_id": it.section_id, "section": it.section.name if it.section else None,
-            "album_id": it.album_id, "album": it.album.code if it.album else None,
-            "zone_id": it.zone_id, "work_place": work_place(it.section, it.album),
+            "section_id": it.section_id or rep_section,
+            "section": eff_section.name if eff_section else None,
+            "album_id": it.album_id or rep_album,
+            "album": eff_album.code if eff_album else None,
+            "inherits_place": (not it.section_id and not it.album_id) and bool(rep_section or rep_album),
+            "zone_id": it.zone_id, "work_place": work_place(eff_section, eff_album),
             "volume": it.volume, "planned_volume": it.planned_volume, "percent": it.percent,
             "status": it.status, "hours": it.hours,
             "deviation_reason": it.deviation_reason, "description": it.description,
@@ -641,9 +651,14 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     ensure_report_access(db, user, r, write=True)
     wt = _validate_item_payload(db, payload)
 
+    # если прораб не выбрал место для работы — наследуем из шапки отчёта
+    # (один выбор на весь отчёт вместо повторного ввода в каждой карточке)
+    item_section = payload.section_id if payload.section_id is not None else r.section_id
+    item_album = payload.album_id if payload.album_id is not None else r.album_id
+
     item = ShiftWorkItem(
         report_id=r.id, work_type_id=wt.id, fact_id=payload.fact_id,
-        section_id=payload.section_id, album_id=payload.album_id, zone_id=payload.zone_id,
+        section_id=item_section, album_id=item_album, zone_id=payload.zone_id,
         volume=payload.volume, planned_volume=payload.planned_volume,
         percent=payload.percent if payload.percent is not None
         else auto_percent(payload.volume, payload.planned_volume),
@@ -810,9 +825,20 @@ def add_machinery(rid: int, payload: MachineryItemIn, request: Request, db: DbDe
                                                  ShiftMachineryItem.machinery_id == m.id)):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"Техника {m.plate_number} уже указана в отчёте — измените запись")
+    # машинист не выбран — берём из бригады переклички: если в ней ровно один
+    # водитель/машинист, дублировать его выбор в модалке техники не нужно
+    driver_id = payload.driver_id
+    if driver_id is None:
+        def _is_driver(w) -> bool:
+            import re as _re
+            txt = f"{w.position.name if w.position else ''} {w.speciality.name if w.speciality else ''}"
+            return bool(_re.search(r"машинист|водитель|крановщик|тракторист|экскаваторщик", txt, _re.I))
+        brigade_drivers = [x for x in (r.rollcall or []) if x.present and x.worker and _is_driver(x.worker)]
+        if len(brigade_drivers) == 1:
+            driver_id = brigade_drivers[0].worker_id
     item = ShiftMachineryItem(report_id=rid, machinery_id=m.id, hours_work=payload.hours_work,
                               hours_idle=payload.hours_idle, idle_reason=payload.idle_reason,
-                              driver_id=payload.driver_id, note=payload.note)
+                              driver_id=driver_id, note=payload.note)
     db.add(item)
     db.commit()
     write_audit(db, action="report_machinery_add", user=user, request=request,
