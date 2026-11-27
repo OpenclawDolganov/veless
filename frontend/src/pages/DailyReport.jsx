@@ -147,23 +147,12 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
             ))}
           </Select>
         </Field>
-        <Field label="Зона">
-          <Select value={f.zone_id} onChange={(e) => set('zone_id', e.target.value)} placeholder="—">
-            {zones.map((z) => <option key={z.id} value={z.id}>{z.title}</option>)}
-          </Select>
-        </Field>
         <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
-        <Field label="Плановый объём" hint="Если факт меньше плана — причина обязательна">
-          <Num value={f.planned_volume} min="0" onChange={(e) => set('planned_volume', e.target.value)} />
-        </Field>
-        <Field label="Статус">
-          <Select value={f.status} options={STATUSES} onChange={(e) => set('status', e.target.value)} />
-        </Field>
-        <Field label="Часы на работу (нормо-часы)">
-          <Num value={f.hours} min="0" max="24" onChange={(e) => set('hours', e.target.value)} />
-        </Field>
+        {/* Поля «Зона», «Плановый объём», «Статус», «Часы на работу (нормо-часы)»
+            из формы убраны: статус — по умолчанию «В работе», зона/план/часы
+            определяются сервером и матрицей «люди × работы». */}
         <Field label=" ">
           <Check label="Скрытые работы" checked={!!f.is_hidden}
             onChange={(e) => set('is_hidden', e.target.checked)} />
@@ -414,6 +403,7 @@ export default function DailyReport() {
     ? requested : 'rollcall';
   const [tab, setTab] = useState(initialTab);
   const [hoursDraft, setHoursDraft] = useState({});
+  const [weatherBusy, setWeatherBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const search = useWorkerSearch(2);
 
@@ -446,6 +436,9 @@ export default function DailyReport() {
 
   const zones = useMemo(() => flattenZones(refs && refs.zones), [refs]);
   const rid = data && data.id;
+  /* норматив смены в часах: сервер отдаёт shift_hours (SHIFT_HOURS, по умолчанию
+   * 10 ч) — система помнит его и применяет в расчётах без колонок переклички */
+  const shiftHours = Number((data && data.shift_hours) || 10);
 
   /* Единая точка записи: онлайн — сразу на сервер, офлайн — в очередь устройства. */
   const send = useCallback(async (op) => {
@@ -539,8 +532,12 @@ export default function DailyReport() {
                 <option key={a.id} value={a.id}>{a.code}{a.name ? ` · ${a.name}` : ''}</option>
               ))}
             </Select>
-            <Input list="weather-list" defaultValue={data.weather || ''} disabled={!canEdit}
-              style={{ width: 130 }} placeholder={t('fact.weather')}
+            {/* Погода: автозаполняется бэкендом из открытого источника
+                Open-Meteo (место работ — Аэропорт Горно-Алтайск, с. Майма);
+                кнопка ⟳ — принудительное обновление, ручной ввод сохраняется */}
+            <Input list="weather-list" key={`w-${data.id || ''}-${date}`} defaultValue={data.weather || ''} disabled={!canEdit}
+              style={{ width: 130 }} placeholder={`${t('fact.weather')} (авто)`}
+              title="Погода подставляется автоматически (Open-Meteo, с. Майма / Аэропорт Горно-Алтайск). Можно исправить вручную."
               onBlur={(e) => {
                 const v = (e.target.value || '').trim();
                 if (v !== (data.weather || '')) send({
@@ -548,6 +545,26 @@ export default function DailyReport() {
                   title: 'Погода', okText: 'Погода сохранена', silent: true,
                 });
               }} />
+            {canEdit && (
+              <Btn kind="ghost" icon="🌤" title="Обновить погоду из открытого источника (Open-Meteo)" busy={weatherBusy}
+                onClick={async () => {
+                  setWeatherBusy(true);
+                  try {
+                    const w = await get('/api/weather/auto', { day: date });
+                    if (w && w.ok && w.weather) {
+                      await send({
+                        method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
+                        body: { weather: w.weather, temperature_min: w.temperature_min ?? null,
+                          temperature_max: w.temperature_max ?? null, wind: w.wind ?? null },
+                        title: 'Погода (авто)', okText: `Погода обновлена: ${w.weather} · ${w.place}`,
+                      });
+                    } else {
+                      toast((w && w.message) || 'Источник погоды недоступен — введите вручную', 'warn', 6000);
+                      await load();
+                    }
+                  } catch (e) { toast(errText(e), 'err'); } finally { setWeatherBusy(false); }
+                }} />
+            )}
             <datalist id="weather-list">
               {['ясно', 'облачно', 'пасмурно', 'дождь', 'снег', 'ветер', 'гололёд', 'туман'].map((w) => <option key={w} value={w} />)}
             </datalist>
@@ -667,9 +684,10 @@ export default function DailyReport() {
               {!!brigade.length && (
                 <Btn onClick={() => send({
                   method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
-                  body: { entries: brigade.map((b) => ({ worker_id: b.worker_id, hours: 8 })) },
-                  title: 'Табель: 8 часов всем', okText: 'Всем поставлено 8 часов',
-                })}>Всем 8 ч</Btn>
+                  body: { entries: brigade.map((b) => ({ worker_id: b.worker_id, hours: shiftHours })) },
+                  title: `Табель: смена ${nf(shiftHours, 0)} часов всем`,
+                  okText: `Всем поставлено по нормативу смены (${nf(shiftHours, 0)} ч)`,
+                })}>Всем смена {nf(shiftHours, 0)} ч</Btn>
               )}
             </>
           )}>
@@ -690,36 +708,10 @@ export default function DailyReport() {
                   })} />
               ) : <Badge kind={r.present ? 'ok' : 'err'}>{r.present ? 'на смене' : (r.absence_reason || 'не вышел')}</Badge>),
             },
-            {
-              key: 'hours',
-              title: 'Часы',
-              num: true,
-              render: (r) => (canEdit ? (
-                <Num style={{ width: 74 }} defaultValue={r.hours ?? 0} min="0" max="24"
-                  onBlur={(e) => {
-                    const v = Number(e.target.value || 0);
-                    if (v !== Number(r.hours || 0)) {
-                      send({
-                        method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`, body: { hours: v },
-                        title: `Табель: ${r.full_name}`,
-                      });
-                    }
-                  }} />
-              ) : nf(r.hours, 1)),
-            },
-            {
-              key: 'work_item_id',
-              title: 'Работа',
-              render: (r) => (canEdit ? (
-                <Select value={r.work_item_id || ''} onChange={(e) => send({
-                  method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
-                  body: { work_item_id: e.target.value ? Number(e.target.value) : null },
-                  title: `Привязка к работе: ${r.full_name}`,
-                })} placeholder="—">
-                  {data.work_items.map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
-                </Select>
-              ) : '—'),
-            },
+            /* Столбцы «Часы» и «Работа» из переклички убраны: система помнит
+             * норматив смены (SHIFT_HOURS, по умолчанию 10 ч) и сама применяет
+             * его в расчётах — табель, своды, выгрузки. Часы правятся на
+             * вкладке «Табель», привязка людей к работам — в карточке работы. */
             canEdit && {
               key: 'del', title: '', render: (r) => (
                 <Btn sm kind="ghost" onClick={() => send({
@@ -1037,7 +1029,7 @@ export default function DailyReport() {
                       <Btn sm disabled={inBrigade} onClick={async () => {
                         await send({
                           method: 'POST', path: `/api/reports/${rid}/rollcall`,
-                          body: { worker_id: w.id, present: true, hours: 8,
+                          body: { worker_id: w.id, present: true, hours: shiftHours,
                             section_id: (data.foreman && data.foreman.section_id) || null },
                           title: `Перекличка: ${w.full_name}`, okText: `${w.full_name} в бригаде`,
                         });
