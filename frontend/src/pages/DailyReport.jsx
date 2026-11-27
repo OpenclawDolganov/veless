@@ -326,32 +326,52 @@ function MachineryModal({ open, onClose, onSave, item, refs }) {
 
 /* -------------------------------------------------------------- материалы */
 function MaterialModal({ open, onClose, onSave, refs, items }) {
-  const empty = { material_id: '', quantity: '', unit_id: '', work_item_id: '', note: '' };
+  const empty = { material_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   useEffect(() => { if (open) setF(empty); /* eslint-disable-next-line */ }, [open]);
   const mat = refs.materials.find((m) => m.id === Number(f.material_id));
+  const manualName = f.manual_name.trim();
+  const canSave = f.mode === 'db' ? !!f.material_id : !!manualName;
   return (
     <Modal open={open} onClose={onClose} title="Материал за смену" narrow
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!f.material_id}
+          <Btn kind="primary" disabled={!canSave}
             onClick={() => onSave({
-              material_id: Number(f.material_id), quantity: Number(f.quantity || 0),
+              material_id: f.mode === 'db' ? Number(f.material_id) : null,
+              manual_name: f.mode === 'manual' ? manualName : null,
+              quantity: Number(f.quantity || 0),
               unit_id: f.unit_id ? Number(f.unit_id) : (mat && mat.unit_id) || null,
               work_item_id: f.work_item_id ? Number(f.work_item_id) : null,
               note: f.note.trim() || null,
             })}>Сохранить</Btn>
         </>
       )}>
-      <Field label="Материал *">
-        <Select value={f.material_id} onChange={(e) => set('material_id', e.target.value)} placeholder="Выберите…">
-          {refs.materials.map((m) => <option key={m.id} value={m.id}>{m.name}{m.code ? ` (${m.code})` : ''}</option>)}
-        </Select>
+      <Field label="Источник материала">
+        <div className="btn-row">
+          <Btn sm kind={f.mode === 'db' ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>Из базы «Материалы»</Btn>
+          <Btn sm kind={f.mode === 'manual' ? 'primary' : 'ghost'} onClick={() => set('mode', 'manual')}>Вручную</Btn>
+        </div>
       </Field>
-      {!refs.materials.length && (
-        <Notice kind="warn">Справочник материалов пуст — добавьте записи в «Справочниках» или импортом из Excel.</Notice>
+      {f.mode === 'db' ? (
+        <Field label="Материал *">
+          <Select value={f.material_id} onChange={(e) => set('material_id', e.target.value)} placeholder="Выберите…">
+            {refs.materials.map((m) => <option key={m.id} value={m.id}>{m.name}{m.code ? ` (${m.code})` : ''}</option>)}
+          </Select>
+        </Field>
+      ) : (
+        <Field label="Название материала *">
+          <Input value={f.manual_name} onChange={(e) => set('manual_name', e.target.value)}
+            placeholder="Например: Подвес потолочкий 60 мм" />
+        </Field>
+      )}
+      {!refs.materials.length && f.mode === 'db' && (
+        <Notice kind="warn">Справочник материалов пуст — добавьте записи в «Справочниках» или импортом из Excel, либо впишите материал вручную.</Notice>
+      )}
+      {f.mode === 'manual' && (
+        <Notice kind="info">Материал вписан вручную — в базу «Материалы» он попадёт автоматически только после проверки отчёта инженером.</Notice>
       )}
       <div className="grid cols-2">
         <Field label="Количество"><Num value={f.quantity} min="0" onChange={(e) => set('quantity', e.target.value)} /></Field>
@@ -763,18 +783,10 @@ export default function DailyReport() {
             ) },
             { key: 'work_place', title: t('fact.place') },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
-            { key: 'planned_volume', title: t('fact.planned'), num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
-            { key: 'percent', title: '%', num: true, render: (r) => (
-              <div style={{ minWidth: 70 }}>
-                <div>{nf(r.percent, 0)} %</div>
-                <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? '' : 'warn')} />
-              </div>
-            ) },
+            {/* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
+                списка убраны — эти данные доступны в карточке работы (✎). */}
             { key: 'status', title: 'Статус', render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{r.status}</Badge> },
             { key: 'workers', title: 'Исполнители', num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
-            { key: 'rebar_total_kg', title: 'Арматура, кг', num: true, render: (r) => (r.rebar_total_kg ? nf(r.rebar_total_kg, 1) : '—') },
-            { key: 'deviation_reason', title: t('fact.deviation'), render: (r) => (r.deviation_reason
-              ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—') },
             canEdit && { key: 'act', title: '', render: (r) => (
               <span className="btn-row">
                 <Btn sm onClick={() => setWorkModal({ item: r })}>✎</Btn>
@@ -828,7 +840,13 @@ export default function DailyReport() {
           subtitle="Расход за смену (включая арматурные позиции в кг)"
           right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMatModal(true)}>Добавить материал</Btn>}>
           <Table compact columns={[
-            { key: 'material', title: 'Материал' },
+            { key: 'material', title: 'Материал', render: (r) => (
+              <>
+                {r.material}
+                {r.is_manual && !r.verified_at && <Badge kind="warn">вручную · не в базе</Badge>}
+                {r.is_manual && !!r.verified_at && <Badge kind="ok">добавлен в базу</Badge>}
+              </>
+            ) },
             { key: 'material_type', title: 'Тип' },
             { key: 'quantity', title: 'Количество', num: true, render: (r) => nf(r.quantity, 2) },
             { key: 'unit', title: 'Ед.' },

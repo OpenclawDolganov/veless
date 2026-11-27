@@ -51,7 +51,9 @@ def get_db() -> Generator[Session, None, None]:
 def init_db() -> None:
     """Создание/актуализация схемы (первый старт).
 
-    USE_ALEMBIC=0 (по умолчанию) — прежнее поведение: create_all.
+    USE_ALEMBIC=0 (по умолчанию) — прежнее поведение: create_all + лёгкая
+    авто-миграция: недостающие колонки моделей добавляются в существующие
+    таблицы через ALTER TABLE (create_all новые колонки НЕ добавляет).
     USE_ALEMBIC=1 — схема управляется миграциями: alembic upgrade head.
     """
     from . import models  # noqa: F401  (регистрация таблиц)
@@ -68,3 +70,32 @@ def init_db() -> None:
         command.upgrade(cfg, "head")
         return
     Base.metadata.create_all(bind=engine)
+    _auto_add_missing_columns()
+
+
+def _auto_add_missing_columns() -> None:
+    """Добавляет в существующие таблицы колонки, появившиеся в моделях.
+
+    create_all создаёт только отсутствующие ТАБЛИЦЫ, но не новые КОЛОНКИ в
+    уже существующих таблицах. Без этого шага после обновления кода на старой
+    базе любой запрос к такой таблице падает с OperationalError
+    («no such column …») → на сайте «Internal Server Error».
+    """
+    from sqlalchemy import inspect as sa_inspect, text
+
+    insp = sa_inspect(engine)
+    existing_tables = set(insp.get_table_names())
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue  # create_all её уже создал со всеми колонками
+            db_cols = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in db_cols:
+                    continue
+                try:
+                    coltype = col.type.compile(dialect=engine.dialect)
+                except Exception:
+                    coltype = "TEXT"
+                conn.execute(text(
+                    f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {coltype}'))
