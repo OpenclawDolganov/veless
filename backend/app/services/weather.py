@@ -17,7 +17,7 @@ UI остаётся с ручным вводом.
 """
 from __future__ import annotations
 
-from datetime import date as _date
+from datetime import date as _date, timedelta
 
 import httpx
 
@@ -58,7 +58,7 @@ def fetch_weather(day: str | None = None) -> dict | None:
     today = _date.today()
     lat = settings.weather_lat
     lon = settings.weather_lon
-    base = "https://api.open-meteo.com/v1/forecast" if d > today - 7 \
+    base = "https://api.open-meteo.com/v1/forecast" if d > today - timedelta(days=7) \
         else "https://archive-api.open-meteo.com/v1/archive"
     params = {
         "latitude": lat,
