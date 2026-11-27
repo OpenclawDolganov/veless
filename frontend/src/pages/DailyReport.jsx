@@ -783,8 +783,8 @@ export default function DailyReport() {
             ) },
             { key: 'work_place', title: t('fact.place') },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
-            {/* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
-                списка убраны — эти данные доступны в карточке работы (✎). */}
+            /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
+                списка убраны — эти данные доступны в карточке работы (✎). */
             { key: 'status', title: 'Статус', render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{r.status}</Badge> },
             { key: 'workers', title: 'Исполнители', num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
             canEdit && { key: 'act', title: '', render: (r) => (
