@@ -1,0 +1,56 @@
+// Диаграмма потоков «ВелесстройМонтаж»: жизненный цикл ежедневного отчёта,
+// офлайн-ввод PWA и цепочка простых электронных подписей.
+digraph Flows {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=18, labelloc=t,
+         label="ВелесстройМонтаж · потоки: цикл отчёта, офлайн PWA, подписи",
+         nodesep=.45, ranksep=.55];
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10, fillcolor=white, color="#8494ab"];
+  edge [fontname="DejaVu Sans", fontsize=9, color="#5b6b82"];
+
+  subgraph cluster_prorab {
+    label="Прораб (поле, PWA)"; style=rounded; color="#c3ccd8"; bgcolor="#fdeaea";
+    p1 [label="Вход: сразу «Ежедневный отчёт»\n(дашборда у прораба нет)"];
+    p2 [label="Черновик за дату+смену\nUNIQUE(прораб, дата, смена)"];
+    p3 [label="Перекличка: явка/неявка,\nчасы бригады"];
+    p4 [label="Работы: вид, объём/план,\nподпозиции арматуры (шт→кг)"];
+    p5 [label="Техника (машино-часы,\nпростой + причина)"];
+    p6 [label="Материалы и табель:\nчасы по работам"];
+    p7 [label="Простая ЭП: ФИО + время\n+ запись в signature_history"];
+    p8 [label="Отправка в офис\nPOST /reports/{id}/submit", fillcolor="#eaf7ee"];
+  }
+  subgraph cluster_office {
+    label="Офис (инженер ПТО / админ)"; style=rounded; color="#c3ccd8"; bgcolor="#e8f1fb";
+    o1 [label="Проверка отчёта\nPOST /reports/{id}/verify", fillcolor="#eaf7ee"];
+    o2 [label="Возврат с причиной\nPOST /reports/{id}/return\n{reason}", fillcolor="#fdf6e3"];
+    o3 [label="Отчёт в работе офиса:\nчисленность, табель, центр отчётов,\nформа «Отчёт за смену» (XLSX)"];
+  }
+  subgraph cluster_freeze {
+    label="Заморозка факта"; style=rounded; color="#c3ccd8"; bgcolor="#f3eafb";
+    f1 [label="День заморожен: правки фактов\nи работ → 409 до возврата офисом"];
+  }
+  subgraph cluster_offline {
+    label="Офлайн (PWA)"; style=rounded; color="#c3ccd8"; bgcolor="#e8fbf6";
+    x1 [label="Нет связи: баннер,\nфакты/перекличка/табель →\nочередь IndexedDB"];
+    x2 [label="Связь появилась:\nавтоотправка очереди,\nдедупликация по client_uid"];
+  }
+  subgraph cluster_sign {
+    label="Контроль подписей"; style=rounded; color="#c3ccd8"; bgcolor="#eef2f7";
+    s1 [label="signature_history:\ndata_hash → chain_hash\n(хеш-цепочка)"];
+    s2 [label="Лента статусов отчёта\nGET /reports/{id}/timeline\n+ бейдж «цепочка цела»"];
+  }
+
+  p1 -> p2 -> p3 -> p4 -> p5 -> p6 -> p7 -> p8;
+  p3 -> p4 [style=invis];
+  p8 -> f1 [label=" данные дня\n заморожены"];
+  p8 -> o1 [label=" очередь проверки"];
+  o1 -> o3 [label=" проверен"];
+  o2 -> p2 [label=" возврат: черновик\n снова редактируется", style=dashed, color="#b42318"];
+  o2 -> f1 [label=" заморозка снята", style=dashed, color="#b42318"];
+  x1 -> x2 [label=" онлайн"];
+  x2 -> p3 [style=dashed, color="#1f7a4d"];
+  x2 -> p6 [style=dashed, color="#1f7a4d"];
+  p7 -> s1 [label=" хэш записи"];
+  o1 -> s1 [label=" подпись офиса", style=dashed];
+  s1 -> s2 [label=" проверка цепочки"];
+  p8 -> s2 [style=invis];
+}

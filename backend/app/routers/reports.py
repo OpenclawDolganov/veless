@@ -1,0 +1,1147 @@
+"""Ежедневный отчёт прораба (модуль 3.6, docs/DAILY_REPORT.md).
+
+Цикл по требованию заказчика:
+  1. «перекличка» в начале смены — смена, погода, температура; бригада набирается
+     ВЫБОРОМ ИЗ БАЗЫ СОТРУДНИКОВ (поиск по ФИО, отметки «вышел/не вышел»),
+     место работ — номер секции и/или альбом РД; новое лицо можно быстро
+     добавить в базу прямо из подбора (POST /api/workers/quick);
+  2. черновик отчёта с привязкой к прорабу и дате — дозаполнение днём:
+     работы + материалы (арматурные позиции в штуках → кг считает сервер),
+     техника (тип, гос. номер, машино-часы), табель (часы по людям с привязкой
+     к работам), свод материалов по типам;
+  3. простая электронная подпись и отправка;
+  4. офис проверяет электронно, печатает и возвращает при расхождениях.
+
+Рабочее место прораба — БЕЗ дашборда: вход попадает сразу в «Ежедневный отчёт»,
+заполнение за два и более подхода, все промежуточные сохранения — на сервере.
+"""
+from __future__ import annotations
+
+from datetime import date as _date
+from datetime import datetime, timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.responses import HTMLResponse, Response
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from ..audit import write_audit
+from ..config import settings
+from ..database import get_db
+from ..deps import (
+    auto_percent,
+    get_or_404,
+    parse_date,
+    rebar_item_brief,
+    report_brief,
+    report_deadline,
+    work_place,
+)
+from ..models import (
+    Contract,
+    Machinery,
+    Material,
+    MaterialType,
+    Project,
+    RebarPosition,
+    ShiftMachineryItem,
+    ShiftMaterialItem,
+    ShiftReport,
+    ShiftRollcall,
+    ShiftWorkItem,
+    ShiftWorkRebarItem,
+    ShiftWorkWorker,
+    Site,
+    User,
+    Worker,
+    WorkFact,
+    WorkType,
+    utcnow,
+)
+from ..notifications import notify
+from ..schemas import (
+    MachineryItemIn,
+    MaterialItemIn,
+    ReportPatch,
+    ReturnIn,
+    RollcallIn,
+    RollcallPatch,
+    SignIn,
+    WorkItemIn,
+)
+from ..security import (
+    ADMIN,
+    ENGINEER,
+    FOREMAN,
+    MANAGER,
+    OFFICE_ROLES,
+    current_user,
+    ensure_roles,
+    make_signature,
+)
+from ..services import exports
+from ..services.concrete import recalc_poured
+from ..services.rebar import position_weight, recalc_position_totals
+from ..services.shop_autofact import day_frozen, sync_auto_fact
+from ..services.shift_xlsx import shift_report_bytes
+
+router = APIRouter(tags=["reports"])
+DbDep = Annotated[Session, Depends(get_db)]
+
+STATUS_TITLES = {"draft": "черновик", "submitted": "отправлен",
+                 "verified": "проверен", "returned": "возвращён"}
+
+
+# --------------------------------------------------------------------------- #
+# доступ и сериализация
+# --------------------------------------------------------------------------- #
+def ensure_report_access(db: Session, user: User, report: ShiftReport, *, write: bool = False) -> None:
+    if user.role == ADMIN:
+        return
+    if user.role == FOREMAN:
+        if report.foreman_id != user.id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Чужой отчёт прорабу недоступен")
+        if write and report.status in ("submitted", "verified"):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Отчёт отправлен ({STATUS_TITLES[report.status]}) — правки возможны "
+                "только после возврата офисом",
+            )
+        return
+    # офис: чтение и возврат/проверка, но не редактирование содержимого
+    if write:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Офис не редактирует отчёты прорабов — только просмотр, "
+                            "проверка и возврат на доработку")
+
+
+def _material_summary(report: ShiftReport) -> list[dict]:
+    agg: dict[tuple, dict] = {}
+    for m in (report.material_items or []):
+        key = (m.material_type_id or 0, m.material_type.name if m.material_type else "Прочее",
+               m.unit.name if m.unit else "")
+        a = agg.setdefault(key, {"material_type_id": key[0], "material_type": key[1],
+                                 "unit": key[2], "quantity": 0.0, "items": 0})
+        a["quantity"] = round(a["quantity"] + float(m.quantity or 0), 3)
+        a["items"] += 1
+    return sorted(agg.values(), key=lambda x: x["material_type"])
+
+
+def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
+    d = report_brief(r)
+    d["status_title"] = STATUS_TITLES.get(r.status, r.status)
+    d["project"] = r.project.name if r.project else None
+    d["project_id"] = r.project_id
+    d["contract"] = r.contract.number if r.contract else None
+    d["contract_id"] = r.contract_id
+    d["wind"] = r.wind
+    d["note"] = r.note
+    d["signature"] = r.signature
+    d["office_signature"] = r.office_signature
+    d["rollcall_submitted"] = bool(r.rollcall_at)
+    d["stages"] = {
+        "rollcall": bool(r.rollcall_at),
+        "works": len(r.work_items or []) > 0,
+        "machinery": len(r.machinery_items or []) > 0,
+        "timesheet": any((x.hours or 0) > 0 for x in (r.rollcall or [])),
+        "materials": len(r.material_items or []) > 0,
+        "signed": bool(r.signature),
+        "submitted": bool(r.submitted_at),
+        "verified": r.status == "verified",
+        "returned": r.status == "returned",
+    }
+    d["deadline"] = report_deadline(r)
+    d["late"] = bool(r.submitted_at and r.submitted_at > _deadline_dt(r))
+    d["frozen"] = r.status in ("submitted", "verified")
+    if not full:
+        return d
+
+    d["rollcall"] = [{
+        "id": x.id, "worker_id": x.worker_id,
+        "full_name": x.worker.full_name if x.worker else f"#{x.worker_id}",
+        "speciality": x.worker.speciality.name if x.worker and x.worker.speciality else None,
+        "position": x.worker.position.name if x.worker and x.worker.position else None,
+        "organization": x.worker.organization.name if x.worker and x.worker.organization else None,
+        "personnel_number": x.worker.personnel_number if x.worker else None,
+        "present": x.present, "absence_reason": x.absence_reason, "hours": x.hours,
+        "section_id": x.section_id, "section": x.section.name if x.section else None,
+        "album_id": x.album_id, "album": x.album.code if x.album else None,
+        "zone_id": x.zone_id, "work_item_id": x.work_item_id,
+        "work_place": work_place(x.section, x.album), "note": x.note,
+    } for x in (r.rollcall or [])]
+
+    items = []
+    for no, it in enumerate(sorted(r.work_items or [], key=lambda x: (x.sort_order or 0, x.id)), 1):
+        items.append({
+            "no": no, "id": it.id, "sort_order": it.sort_order,
+            "work_type_id": it.work_type_id,
+            "work_type": it.work_type.name if it.work_type else None,
+            "unit": it.work_type.unit.name if it.work_type and it.work_type.unit else None,
+            "is_shop": bool(it.work_type and it.work_type.is_shop),
+            "is_rebar": bool(it.work_type and it.work_type.is_rebar),
+            "is_hidden": it.is_hidden, "is_auto": it.is_auto,
+            "fact_id": it.fact_id,
+            "section_id": it.section_id, "section": it.section.name if it.section else None,
+            "album_id": it.album_id, "album": it.album.code if it.album else None,
+            "zone_id": it.zone_id, "work_place": work_place(it.section, it.album),
+            "volume": it.volume, "planned_volume": it.planned_volume, "percent": it.percent,
+            "status": it.status, "hours": it.hours,
+            "deviation_reason": it.deviation_reason, "description": it.description,
+            "rebar_items": [rebar_item_brief(x) for x in (it.rebar_items or [])],
+            "rebar_total_kg": round(sum(float(x.weight or 0) for x in (it.rebar_items or [])), 1),
+            "workers": [{
+                "id": w.id, "worker_id": w.worker_id,
+                "full_name": w.worker.full_name if w.worker else f"#{w.worker_id}",
+                "speciality": w.worker.speciality.name if w.worker and w.worker.speciality else None,
+                "hours": w.hours,
+            } for w in (it.workers or [])],
+            "hours_total": round(sum(float(w.hours or 0) for w in (it.workers or [])), 1),
+        })
+    d["work_items"] = items
+
+    d["machinery_items"] = [{
+        "id": m.id, "machinery_id": m.machinery_id,
+        "type": m.machinery.machinery_type.name if m.machinery and m.machinery.machinery_type else None,
+        "plate_number": m.machinery.plate_number if m.machinery else None,
+        "model": m.machinery.model if m.machinery else None,
+        "hours_work": m.hours_work, "hours_idle": m.hours_idle, "idle_reason": m.idle_reason,
+        "driver_id": m.driver_id, "driver": m.driver.full_name if m.driver else None,
+        "note": m.note,
+    } for m in (r.machinery_items or [])]
+
+    d["material_items"] = [{
+        "id": m.id, "work_item_id": m.work_item_id, "material_id": m.material_id,
+        "material": m.material.name if m.material else None,
+        "material_type_id": m.material_type_id,
+        "material_type": m.material_type.name if m.material_type else None,
+        "quantity": m.quantity, "unit": m.unit.name if m.unit else None, "unit_id": m.unit_id,
+        "note": m.note,
+    } for m in (r.material_items or [])]
+    d["material_summary"] = _material_summary(r)
+
+    d["totals"] = {
+        "works": len(items),
+        "brigade_present": sum(1 for x in (r.rollcall or []) if x.present),
+        "brigade_total": len(r.rollcall or []),
+        "timesheet_hours": round(sum(float(x.hours or 0) for x in (r.rollcall or []) if x.present), 1),
+        "work_hours": round(sum(float(i["hours"] or 0) for i in items), 1),
+        "matrix_hours": round(sum(w["hours"] or 0 for i in items for w in i["workers"]), 1),
+        "machinery_hours": round(sum(float(m.hours_work or 0) for m in (r.machinery_items or [])), 1),
+        "idle_hours": round(sum(float(m.hours_idle or 0) for m in (r.machinery_items or [])), 1),
+        "rebar_kg": round(sum(float(x["weight"] or 0) for i in items
+                              for x in (i["rebar_items"] or [])), 1),
+        "hidden_works": sum(1 for i in items if i["is_hidden"]),
+        "deviations": sum(1 for i in items if i["deviation_reason"]),
+    }
+    return d
+
+
+def _deadline_dt(r: ShiftReport) -> datetime:
+    raw = settings.day_shift_deadline if r.shift == "night" else settings.night_shift_deadline
+    hh, mm = (int(x) for x in raw.split(":"))
+    return datetime.combine(r.report_date, datetime.min.time()).replace(hour=hh, minute=mm)
+
+
+def get_report_or_404(db: Session, rid: int) -> ShiftReport:
+    return get_or_404(db, ShiftReport, rid, "Отчёт")
+
+
+def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> ShiftReport:
+    r = db.scalar(select(ShiftReport).where(
+        ShiftReport.foreman_id == user.id, ShiftReport.report_date == day, ShiftReport.shift == shift))
+    if r:
+        return r
+    site = db.scalar(select(Site).order_by(Site.id))
+    project = db.scalar(select(Project).where(Project.site_id == site.id).order_by(Project.id)) \
+        if site else None
+    contract = db.scalar(select(Contract).where(Contract.site_id == site.id).order_by(Contract.id)) \
+        if site else None
+    r = ShiftReport(
+        site_id=site.id if site else 1,
+        project_id=project.id if project else None,
+        contract_id=contract.id if contract else None,
+        foreman_id=user.id, report_date=day, shift=shift,
+        status="draft", started_at=utcnow(),
+    )
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    write_audit(db, action="report_create", user=user, entity="shift_report", entity_id=r.id,
+                detail={"date": day.isoformat(), "shift": shift})
+    if shift == "day":
+        # цех: выпуск за день должен попасть в только что созданный отчёт авто-позицией
+        try:
+            sync_auto_fact(db, user.id, day)
+        except Exception:  # noqa: BLE001 - авто-факт не должен ломать создание отчёта
+            db.rollback()
+    return r
+
+
+# --------------------------------------------------------------------------- #
+# рабочее место прораба: вход сразу в «Ежедневный отчёт» (без дашборда)
+# --------------------------------------------------------------------------- #
+@router.get("/daily-report")
+def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
+                 shift: str = "day"):
+    day = parse_date(on_date) or _date.today()
+    if user.role in OFFICE_ROLES:
+        return {"office_view": True, "date": day.isoformat(),
+                "reports": [report_dict(db, r, full=False) for r in db.scalars(
+                    select(ShiftReport).where(ShiftReport.report_date == day)
+                    .order_by(ShiftReport.foreman_id)).all()],
+                "message": "Офис работает со сводным дашбордом и реестром отчётов"}
+    report = get_or_create_report(db, user, day, shift)
+    d = report_dict(db, report)
+    d["office_view"] = False
+    d["foreman"] = {"id": user.id, "full_name": user.full_name, "code": user.code,
+                    "section_id": user.section_id,
+                    "section": user.section.name if getattr(user, "section", None) else None}
+    d["today"] = _date.today().isoformat()
+    d["next_actions"] = _next_actions(d)
+    return d
+
+
+def _next_actions(d: dict) -> list[str]:
+    out = []
+    if not d["stages"]["rollcall"]:
+        out.append("rollcall")
+    if not d["stages"]["works"]:
+        out.append("works")
+    if not d["stages"]["timesheet"]:
+        out.append("timesheet")
+    if not d["stages"]["signed"]:
+        out.append("sign")
+    if not d["stages"]["submitted"]:
+        out.append("submit")
+    return out
+
+
+@router.get("/daily-report/history")
+def daily_history(db: DbDep, user=Depends(current_user), days: int = 14):
+    q = select(ShiftReport).where(ShiftReport.report_date >= _date.today() - timedelta(days=days))
+    if user.role == FOREMAN:
+        q = q.where(ShiftReport.foreman_id == user.id)
+    items = list(db.scalars(q.order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())).all())
+    return {"items": [report_dict(db, r, full=False) for r in items], "count": len(items)}
+
+
+# --------------------------------------------------------------------------- #
+# реестр отчётов (офис)
+# --------------------------------------------------------------------------- #
+@router.get("/reports")
+def list_reports(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                 date_to: str | None = None, foreman_id: int | None = None,
+                 status_: str | None = Query(default=None, alias="status"),
+                 shift: str | None = None, search: str | None = None,
+                 limit: int = Query(default=200, le=2000), offset: int = 0):
+    d1 = parse_date(date_from) or (_date.today() - timedelta(days=30))
+    d2 = parse_date(date_to) or _date.today()
+    q = select(ShiftReport).where(ShiftReport.report_date.between(d1, d2))
+    if user.role == FOREMAN:
+        q = q.where(ShiftReport.foreman_id == user.id)
+    elif foreman_id:
+        q = q.where(ShiftReport.foreman_id == foreman_id)
+    if status_:
+        q = q.where(ShiftReport.status == status_)
+    if shift:
+        q = q.where(ShiftReport.shift == shift)
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    items = list(db.scalars(q.order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())
+                            .limit(limit).offset(offset)).all())
+    if search:
+        s = search.strip().lower()
+        items = [r for r in items if r.foreman and (
+            s in r.foreman.full_name.lower() or s in (r.foreman.code or "").lower())]
+    return {
+        "items": [report_dict(db, r, full=False) for r in items],
+        "total": int(total), "limit": limit, "offset": offset,
+        "period": {"from": d1.isoformat(), "to": d2.isoformat()},
+        "by_status": {st: sum(1 for r in items if r.status == st) for st in STATUS_TITLES},
+    }
+
+
+@router.get("/reports/{rid}")
+def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    d = report_dict(db, r)
+    d["can_edit"] = user.role == ADMIN or (user.role == FOREMAN and r.foreman_id == user.id
+                                           and r.status in ("draft", "returned"))
+    d["can_verify"] = user.role in OFFICE_ROLES and r.status == "submitted"
+    d["can_return"] = user.role in OFFICE_ROLES and r.status in ("submitted", "verified")
+    return d
+
+
+# --------------------------------------------------------------------------- #
+# этап 1 — перекличка
+# --------------------------------------------------------------------------- #
+@router.post("/reports/rollcall", status_code=status.HTTP_201_CREATED)
+def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depends(current_user)):
+    """«Перекличка» в начале смены: бригада выбором из базы сотрудников."""
+    ensure_roles(user, (FOREMAN, ADMIN))
+    day = parse_date(getattr(payload, "day", None)) or _date.today()
+    report = get_or_create_report(db, user, day, payload.shift)
+    ensure_report_access(db, user, report, write=True)
+
+    report.shift = payload.shift
+    if payload.weather is not None:
+        report.weather = payload.weather
+    if payload.temperature_min is not None:
+        report.temperature_min = payload.temperature_min
+    if payload.temperature_max is not None:
+        report.temperature_max = payload.temperature_max
+    if payload.wind is not None:
+        report.wind = payload.wind
+    if payload.note is not None:
+        report.note = payload.note
+
+    existing = {x.worker_id: x for x in (report.rollcall or [])}
+    added = updated = 0
+    for item in payload.brigade:
+        w = get_or_404(db, Worker, item.worker_id, "Сотрудник")
+        rc = existing.get(w.id)
+        if rc is None:
+            rc = ShiftRollcall(report_id=report.id, worker_id=w.id)
+            db.add(rc)
+            added += 1
+        else:
+            updated += 1
+        rc.present = item.present
+        rc.absence_reason = None if item.present else (item.absence_reason or "не вышел")
+        rc.section_id = item.section_id if item.section_id is not None else (
+            payload.section_id if not rc.section_id else rc.section_id)
+        rc.album_id = item.album_id if item.album_id is not None else (
+            payload.album_id if not rc.album_id else rc.album_id)
+        rc.zone_id = item.zone_id if item.zone_id is not None else rc.zone_id
+        if item.hours is not None:
+            rc.hours = item.hours
+        elif rc.hours is None and item.present:
+            rc.hours = 0
+        rc.note = item.note
+    report.rollcall_at = utcnow()
+    if report.status == "returned":
+        report.status = "draft"
+    db.commit()
+    db.refresh(report)
+    write_audit(db, action="rollcall_submit", user=user, request=request, entity="shift_report",
+                entity_id=report.id, detail={"added": added, "updated": updated,
+                                             "brigade": len(payload.brigade)})
+    return report_dict(db, report)
+
+
+@router.patch("/reports/{rid}/rollcall/{rcid}")
+def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request, db: DbDep,
+                   user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    rc = db.get(ShiftRollcall, rcid)
+    if not rc or rc.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись переклички не найдена")
+    data = payload.model_dump(exclude_unset=True)
+    if "present" in data and data["present"] is False and not rc.absence_reason:
+        rc.absence_reason = "не вышел"
+    if data.get("present") is True:
+        rc.absence_reason = None
+    for k, v in data.items():
+        setattr(rc, k, v)
+    db.commit()
+    write_audit(db, action="rollcall_update", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"rollcall": rcid, **data})
+    return report_dict(db, r)
+
+
+@router.post("/reports/{rid}/rollcall")
+def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user),
+                 worker_id: int = Body(..., embed=True), present: bool = Body(True, embed=True),
+                 section_id: int | None = Body(None, embed=True),
+                 album_id: int | None = Body(None, embed=True),
+                 hours: float | None = Body(None, embed=True)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    w = get_or_404(db, Worker, worker_id, "Сотрудник")
+    if db.scalar(select(ShiftRollcall).where(ShiftRollcall.report_id == rid,
+                                            ShiftRollcall.worker_id == worker_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Сотрудник уже в бригаде")
+    rc = ShiftRollcall(report_id=rid, worker_id=w.id, present=present,
+                       section_id=section_id, album_id=album_id, hours=hours or 0)
+    db.add(rc)
+    if not r.rollcall_at:
+        r.rollcall_at = utcnow()
+    db.commit()
+    write_audit(db, action="rollcall_add", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"worker": w.full_name})
+    return report_dict(db, r)
+
+
+@router.delete("/reports/{rid}/rollcall/{rcid}")
+def remove_rollcall(rid: int, rcid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    rc = db.get(ShiftRollcall, rcid)
+    if not rc or rc.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись переклички не найдена")
+    db.execute(update(ShiftRollcall).where(ShiftRollcall.id == rcid).values(work_item_id=None))
+    db.delete(rc)
+    db.commit()
+    write_audit(db, action="rollcall_remove", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"rollcall": rcid})
+    return report_dict(db, r)
+
+
+@router.patch("/reports/{rid}")
+def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
+                 user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    for k, v in data.items():
+        setattr(r, k, v)
+    db.commit()
+    write_audit(db, action="report_update", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail=data)
+    return report_dict(db, r)
+
+
+# --------------------------------------------------------------------------- #
+# этап 2 — работы, материалы, техника, табель
+# --------------------------------------------------------------------------- #
+def _validate_item_payload(db: Session, payload: WorkItemIn) -> WorkType:
+    wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работ")
+    if not wt.is_active:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Вид работ «{wt.name}» неактивен")
+    if wt.is_shop:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"«{wt.name}» — цеховая работа: позиция формируется автоматически из журнала цеха",
+        )
+    if payload.planned_volume and payload.volume < payload.planned_volume and not (
+        payload.deviation_reason and payload.deviation_reason.strip()
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Объём меньше планового — укажите причину отклонения (п. 5.7)")
+    return wt
+
+
+def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem, payload: WorkItemIn) -> WorkFact:
+    """Факт работы создаётся/обновляется вместе с позицией отчёта."""
+    fact = db.get(WorkFact, item.fact_id) if item.fact_id else None
+    if fact is None:
+        site = db.get(Site, r.site_id)
+        fact = WorkFact(
+            site_id=r.site_id, project_id=r.project_id, work_type_id=item.work_type_id,
+            foreman_id=r.foreman_id, fact_date=r.report_date, shift=r.shift,
+            section_id=item.section_id, album_id=item.album_id, zone_id=item.zone_id,
+            volume=item.volume, planned_volume=item.planned_volume, percent=item.percent,
+            status=item.status, is_hidden=bool(item.is_hidden), weather=r.weather,
+            temperature=r.temperature_max, deviation_reason=item.deviation_reason,
+            description=item.description, report_id=r.id, source="manual",
+        )
+        db.add(fact)
+        db.flush()
+    else:
+        fact.work_type_id = item.work_type_id
+        fact.volume = item.volume
+        fact.planned_volume = item.planned_volume
+        fact.percent = item.percent
+        fact.status = item.status
+        fact.is_hidden = bool(item.is_hidden)
+        fact.section_id = item.section_id
+        fact.album_id = item.album_id
+        fact.zone_id = item.zone_id
+        fact.deviation_reason = item.deviation_reason
+        fact.description = item.description
+        fact.report_id = r.id
+        db.flush()
+    item.fact_id = fact.id
+    if item.work_type and item.work_type.is_concrete:
+        recalc_poured(db, commit=False)     # прогресс бетонирования в своде
+    return fact
+
+
+@router.post("/reports/{rid}/work-items", status_code=status.HTTP_201_CREATED)
+def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
+                  user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    wt = _validate_item_payload(db, payload)
+
+    item = ShiftWorkItem(
+        report_id=r.id, work_type_id=wt.id, fact_id=payload.fact_id,
+        section_id=payload.section_id, album_id=payload.album_id, zone_id=payload.zone_id,
+        volume=payload.volume, planned_volume=payload.planned_volume,
+        percent=payload.percent if payload.percent is not None
+        else auto_percent(payload.volume, payload.planned_volume),
+        status=payload.status, is_hidden=wt.is_hidden if payload.is_hidden is None else payload.is_hidden,
+        deviation_reason=payload.deviation_reason, description=payload.description,
+        hours=payload.hours,
+        sort_order=payload.sort_order if payload.sort_order is not None else (
+            (db.scalar(select(func.count(ShiftWorkItem.id)).where(ShiftWorkItem.report_id == rid)) or 0) + 1),
+    )
+    db.add(item)
+    db.flush()
+
+    touched: set[int] = set()
+    for ri in payload.rebar_items:
+        pos = db.get(RebarPosition, ri.position_id) if ri.position_id else None
+        if pos:
+            weight = position_weight(pos, ri.count, ri.length, ri.weight_per_meter)
+            touched.add(pos.id)
+        elif ri.weight is not None:
+            weight = float(ri.weight)
+        else:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "Арматурная позиция: укажите позицию свода или вес в кг")
+        db.add(ShiftWorkRebarItem(work_item_id=item.id, position_id=pos.id if pos else None,
+                                  count=ri.count,
+                                  length=ri.length if ri.length is not None else (pos.length if pos else None),
+                                  weight_per_meter=ri.weight_per_meter if ri.weight_per_meter is not None
+                                  else (pos.weight_per_meter if pos else None),
+                                  weight=round(weight, 3)))
+    if touched:
+        # автосумма объёма из деталей (позиции-детали в кг)
+        db.flush()  # autoflush выключен — детали должны попасть в БД до агрегата
+        total = db.scalar(select(func.coalesce(func.sum(ShiftWorkRebarItem.weight), 0.0))
+                          .where(ShiftWorkRebarItem.work_item_id == item.id)) or 0
+        item.volume = round(float(total), 3)
+        if payload.percent is None:
+            item.percent = auto_percent(item.volume, item.planned_volume)
+        recalc_position_totals(db, touched)
+    for w in payload.workers:
+        db.add(ShiftWorkWorker(work_item_id=item.id, worker_id=w.worker_id, hours=w.hours))
+    db.flush()
+    _sync_item_fact(db, r, item, payload)
+    db.commit()
+    db.refresh(r)
+    write_audit(db, action="report_work_add", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"work_type": wt.name, "volume": item.volume})
+    return report_dict(db, r)
+
+
+@router.patch("/reports/{rid}/work-items/{iid}")
+def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, db: DbDep,
+                     user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    item = db.get(ShiftWorkItem, iid)
+    if not item or item.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Позиция работ не найдена")
+    if item.is_auto:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Авто-позиция цеха: объём живёт только из журнала изготовления")
+    wt = _validate_item_payload(db, payload)
+    item.work_type_id = wt.id
+    for k in ("section_id", "album_id", "zone_id", "volume", "planned_volume", "percent",
+              "status", "deviation_reason", "description", "hours", "sort_order"):
+        v = getattr(payload, k)
+        if v is not None:
+            setattr(item, k, v)
+    item.is_hidden = wt.is_hidden if payload.is_hidden is None else payload.is_hidden
+    if payload.percent is None and (payload.volume is not None or payload.planned_volume is not None):
+        item.percent = auto_percent(item.volume, item.planned_volume)
+
+    if payload.rebar_items:
+        old_positions = {x.position_id for x in (item.rebar_items or []) if x.position_id}
+        for x in list(item.rebar_items or []):
+            db.delete(x)
+        db.flush()
+        touched = set(old_positions)
+        for ri in payload.rebar_items:
+            pos = db.get(RebarPosition, ri.position_id) if ri.position_id else None
+            if pos:
+                weight = position_weight(pos, ri.count, ri.length, ri.weight_per_meter)
+                touched.add(pos.id)
+            elif ri.weight is not None:
+                weight = float(ri.weight)
+            else:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    "Арматурная позиция: укажите позицию свода или вес")
+            db.add(ShiftWorkRebarItem(work_item_id=item.id, position_id=pos.id if pos else None,
+                                      count=ri.count,
+                                      length=ri.length if ri.length is not None else (pos.length if pos else None),
+                                      weight_per_meter=ri.weight_per_meter if ri.weight_per_meter is not None
+                                      else (pos.weight_per_meter if pos else None),
+                                      weight=round(weight, 3)))
+        db.flush()
+        total = db.scalar(select(func.coalesce(func.sum(ShiftWorkRebarItem.weight), 0.0))
+                          .where(ShiftWorkRebarItem.work_item_id == item.id)) or 0
+        item.volume = round(float(total), 3)
+        if payload.percent is None:
+            item.percent = auto_percent(item.volume, item.planned_volume)
+        if touched:
+            recalc_position_totals(db, touched)
+
+    if payload.workers:
+        for x in list(item.workers or []):
+            db.delete(x)
+        db.flush()
+        seen = set()
+        for w in payload.workers:
+            if w.worker_id in seen:
+                continue
+            seen.add(w.worker_id)
+            db.add(ShiftWorkWorker(work_item_id=item.id, worker_id=w.worker_id, hours=w.hours))
+        # табель: часы человека с привязкой к работе
+        for rc in (r.rollcall or []):
+            if rc.worker_id in seen:
+                rc.work_item_id = item.id
+        db.flush()
+    _sync_item_fact(db, r, item, payload)
+    db.commit()
+    db.refresh(r)
+    write_audit(db, action="report_work_update", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"item": iid, "volume": item.volume})
+    return report_dict(db, r)
+
+
+@router.delete("/reports/{rid}/work-items/{iid}")
+def delete_work_item(rid: int, iid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    item = db.get(ShiftWorkItem, iid)
+    if not item or item.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Позиция работ не найдена")
+    if item.is_auto:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Авто-позиция цеха удаляется только вместе с записями журнала")
+    positions = {x.position_id for x in (item.rebar_items or []) if x.position_id}
+    was_concrete = False
+    if item.fact_id:
+        fact = db.get(WorkFact, item.fact_id)
+        if fact and fact.source != "auto":
+            was_concrete = bool(fact.work_type and fact.work_type.is_concrete)
+            db.delete(fact)
+    db.execute(update(ShiftRollcall).where(ShiftRollcall.work_item_id == iid)
+               .values(work_item_id=None))
+    db.delete(item)
+    db.flush()
+    if was_concrete:
+        recalc_poured(db, commit=False)     # прогресс бетонирования в своде
+    db.commit()
+    if positions:
+        recalc_position_totals(db, positions)
+    write_audit(db, action="report_work_delete", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"item": iid})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.post("/reports/{rid}/machinery", status_code=status.HTTP_201_CREATED)
+def add_machinery(rid: int, payload: MachineryItemIn, request: Request, db: DbDep,
+                  user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    m = get_or_404(db, Machinery, payload.machinery_id, "Техника")
+    if db.scalar(select(ShiftMachineryItem).where(ShiftMachineryItem.report_id == rid,
+                                                 ShiftMachineryItem.machinery_id == m.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Техника {m.plate_number} уже указана в отчёте — измените запись")
+    item = ShiftMachineryItem(report_id=rid, machinery_id=m.id, hours_work=payload.hours_work,
+                              hours_idle=payload.hours_idle, idle_reason=payload.idle_reason,
+                              driver_id=payload.driver_id, note=payload.note)
+    db.add(item)
+    db.commit()
+    write_audit(db, action="report_machinery_add", user=user, request=request,
+                entity="shift_report", entity_id=rid,
+                detail={"plate": m.plate_number, "hours": payload.hours_work})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.patch("/reports/{rid}/machinery/{mid}")
+def update_machinery(rid: int, mid: int, payload: MachineryItemIn, request: Request, db: DbDep,
+                     user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    item = db.get(ShiftMachineryItem, mid)
+    if not item or item.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись техники не найдена")
+    item.machinery_id = payload.machinery_id
+    item.hours_work = payload.hours_work
+    item.hours_idle = payload.hours_idle
+    item.idle_reason = payload.idle_reason
+    item.driver_id = payload.driver_id
+    item.note = payload.note
+    db.commit()
+    write_audit(db, action="report_machinery_update", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"item": mid})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.delete("/reports/{rid}/machinery/{mid}")
+def delete_machinery(rid: int, mid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    item = db.get(ShiftMachineryItem, mid)
+    if not item or item.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись техники не найдена")
+    db.delete(item)
+    db.commit()
+    write_audit(db, action="report_machinery_delete", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"item": mid})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.post("/reports/{rid}/materials", status_code=status.HTTP_201_CREATED)
+def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
+                 user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    if not payload.material_id and not payload.material_type_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Укажите материал или тип материала")
+    item = ShiftMaterialItem(report_id=rid, work_item_id=payload.work_item_id,
+                             material_id=payload.material_id,
+                             material_type_id=payload.material_type_id,
+                             quantity=payload.quantity, unit_id=payload.unit_id,
+                             note=payload.note)
+    db.add(item)
+    db.commit()
+    write_audit(db, action="report_material_add", user=user, request=request,
+                entity="shift_report", entity_id=rid,
+                detail={"quantity": payload.quantity})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.delete("/reports/{rid}/materials/{mid}")
+def delete_material(rid: int, mid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    item = db.get(ShiftMaterialItem, mid)
+    if not item or item.report_id != rid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись материала не найдена")
+    db.delete(item)
+    db.commit()
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.patch("/reports/{rid}/timesheet")
+def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current_user),
+                     entries: list[dict[str, Any]] = Body(..., embed=True)):
+    """Табель: часы по людям (с привязкой к работам)."""
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    by_worker = {x.worker_id: x for x in (r.rollcall or [])}
+    updated = 0
+    for e in entries:
+        rc = by_worker.get(int(e.get("worker_id", 0)))
+        if not rc:
+            continue
+        if "hours" in e and e["hours"] is not None:
+            rc.hours = float(e["hours"])
+        if "present" in e:
+            rc.present = bool(e["present"])
+        if "work_item_id" in e:
+            rc.work_item_id = e["work_item_id"]
+        if "absence_reason" in e:
+            rc.absence_reason = e["absence_reason"]
+        updated += 1
+    db.commit()
+    write_audit(db, action="report_timesheet_update", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"updated": updated})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+# --------------------------------------------------------------------------- #
+# этап 3 — подпись, отправка, проверка офиса
+# --------------------------------------------------------------------------- #
+@router.post("/reports/{rid}/sign")
+def sign_report(rid: int, payload: SignIn, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    if not (r.rollcall or []):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Не подана перекличка — бригада пуста, подпись невозможна")
+    from ..services.signature_provider import get_provider, record_signature
+
+    sig = get_provider().sign(user, note=payload.note, full_name=payload.full_name)
+    r.signature = sig
+    db.commit()
+    record_signature(db, entity="shift_report", entity_id=r.id, user=user,
+                     kind="foreman", signature=sig,
+                     payload={"report_id": r.id, "report_date": r.report_date,
+                              "shift": r.shift, "foreman_id": r.foreman_id,
+                              "status": r.status, "signature": sig})
+    write_audit(db, action="report_sign", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail=sig)
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+def _submit_checks(db: Session, r: ShiftReport) -> list[str]:
+    problems = []
+    if not r.rollcall_at:
+        problems.append("не подана перекличка (бригада)")
+    if not (r.rollcall or []):
+        problems.append("бригада пуста")
+    if not (r.work_items or []):
+        problems.append("нет работ за смену")
+    if not r.signature:
+        problems.append("отчёт не подписан (простая электронная подпись)")
+    for item in (r.work_items or []):
+        if item.planned_volume and (item.volume or 0) < item.planned_volume and not item.deviation_reason:
+            problems.append(f"«{item.work_type.name if item.work_type else item.id}»: "
+                            "объём меньше планового без причины отклонения")
+    return problems
+
+
+@router.post("/reports/{rid}/submit")
+def submit_report(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    problems = _submit_checks(db, r)
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Отчёт не готов к отправке: " + "; ".join(problems))
+    r.status = "submitted"
+    r.submitted_at = utcnow()
+    r.return_reason = None
+    # привязка фактов дня к отчёту (заморозка даты)
+    for f in db.scalars(select(WorkFact).where(
+            WorkFact.foreman_id == r.foreman_id, WorkFact.fact_date == r.report_date,
+            WorkFact.shift == r.shift)).all():
+        f.report_id = r.id
+    db.commit()
+    late = r.submitted_at > _deadline_dt(r)
+    office_ids = [u.id for u in db.scalars(select(User).where(
+        User.role.in_((ENGINEER, MANAGER)), User.is_active.is_(True))).all()]
+    notify(db, office_ids, kind="report_submitted",
+           title=f"Отчёт прораба за {r.report_date:%d.%m.%Y} ({r.shift})",
+           body=f"{r.foreman.full_name}: работ — {len(r.work_items or [])}, "
+                f"бригада — {sum(1 for x in (r.rollcall or []) if x.present)} чел."
+                + (" · ОТПРАВЛЕН ПОСЛЕ ДЕДЛАЙНА" if late else ""),
+           link=f"/reports/{r.id}")
+    write_audit(db, action="report_submit", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"late": late, "works": len(r.work_items or [])})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.post("/reports/{rid}/verify")
+def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    """Офис проверяет отчёт электронно (подпись офиса)."""
+    ensure_roles(user, OFFICE_ROLES)
+    r = get_report_or_404(db, rid)
+    if r.status not in ("submitted", "verified"):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Проверять можно только отправленный отчёт (текущий статус: "
+                            f"{STATUS_TITLES.get(r.status, r.status)})")
+    r.status = "verified"
+    r.verified_at = utcnow()
+    r.verified_by_id = user.id
+    from ..services.signature_provider import get_provider, record_signature
+
+    office_sig = get_provider().sign(user)
+    r.office_signature = office_sig
+    db.commit()
+    record_signature(db, entity="shift_report", entity_id=r.id, user=user,
+                     kind="office", signature=office_sig,
+                     payload={"report_id": r.id, "report_date": r.report_date,
+                              "shift": r.shift, "status": r.status,
+                              "verified_by_id": user.id, "signature": office_sig})
+    notify(db, [r.foreman_id], kind="report_verified",
+           title=f"Отчёт за {r.report_date:%d.%m.%Y} проверен",
+           body=f"Проверил: {user.full_name}", link=f"/reports/{r.id}")
+    write_audit(db, action="report_verify", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"signature": r.office_signature})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.get("/reports/{rid}/signature-history")
+def signature_history(rid: int, db: DbDep, user=Depends(current_user)):
+    """История подписей отчёта + проверка целостности хеш-цепочки.
+
+    Доступ: админ, офис или прораб-владелец отчёта.
+    """
+    from ..models import SignatureHistory
+    from ..services.signature_provider import verify_signature_chain
+
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    rows = list(db.scalars(select(SignatureHistory).where(
+        SignatureHistory.entity == "shift_report",
+        SignatureHistory.entity_id == rid).order_by(SignatureHistory.id)).all())
+    users = {}
+    ids = {x.user_id for x in rows if x.user_id}
+    if ids:
+        users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(ids)))}
+    return {
+        "report_id": rid,
+        "items": [{
+            "id": x.id, "kind": x.kind, "provider": x.provider,
+            "user": (users[x.user_id].full_name if x.user_id in users else None),
+            "signature": x.signature,
+            "data_hash": x.data_hash, "prev_hash": x.prev_hash,
+            "chain_hash": x.chain_hash,
+            "created_at": x.created_at.isoformat() if x.created_at else None,
+        } for x in rows],
+        "chain": verify_signature_chain(db, "shift_report", rid),
+    }
+
+
+# лента статусов: значимые действия аудита (создание → перекличка → подпись →
+# отправка → проверка/возврат) + записи истории подписей с хэшами
+_FEED_ACTIONS = {
+    "report_create": ("create", "Отчёт создан"),
+    "rollcall_submit": ("rollcall", "Перекличка подана"),
+    "report_update": ("weather", "Смена/погода обновлены"),
+    "report_submit": ("submit", "Отчёт отправлен в офис"),
+    "report_verify": ("verify", "Проверен офисом"),
+    "report_return": ("return", "Возвращён на доработку"),
+}
+
+
+@router.get("/reports/{rid}/timeline")
+def report_timeline(rid: int, db: DbDep, user=Depends(current_user)):
+    """Лента статусов отчёта (этап D): хронология значимых событий + подписи.
+
+    Доступ: админ, офис или прораб-владелец отчёта. Подписи берутся из
+    signature_history (с хэшами цепочки), остальные события — из журнала аудита.
+    """
+    from ..models import AuditLog, SignatureHistory, User as UserModel
+    from ..services.signature_provider import verify_signature_chain
+
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    items: list[dict] = []
+
+    audits = db.scalars(select(AuditLog).where(
+        AuditLog.entity == "shift_report",
+        AuditLog.entity_id == str(rid),
+        AuditLog.action.in_(tuple(_FEED_ACTIONS))).order_by(AuditLog.id)).all()
+    for a in audits:
+        kind, title = _FEED_ACTIONS[a.action]
+        detail = a.detail or {}
+        text = None
+        if kind == "return":
+            text = detail.get("reason") or detail.get("return_reason")
+        items.append({
+            "ts": a.ts.isoformat() if a.ts else None,
+            "kind": kind, "title": title,
+            "actor": (a.user.full_name if a.user else None) or a.username,
+            "detail": text,
+        })
+
+    sigs = db.scalars(select(SignatureHistory).where(
+        SignatureHistory.entity == "shift_report",
+        SignatureHistory.entity_id == rid).order_by(SignatureHistory.id)).all()
+    sig_users = {}
+    ids = {x.user_id for x in sigs if x.user_id}
+    if ids:
+        sig_users = {u.id: u for u in db.scalars(
+            select(UserModel).where(UserModel.id.in_(ids)))}
+    for x in sigs:
+        who = sig_users[x.user_id].full_name if x.user_id in sig_users else None
+        items.append({
+            "ts": x.created_at.isoformat() if x.created_at else None,
+            "kind": f"sign_{x.kind}",
+            "title": ("Подпись прораба" if x.kind == "foreman"
+                      else "Подпись офиса" if x.kind == "office"
+                      else f"Подпись ({x.kind})"),
+            "actor": who,
+            "detail": None,
+            "provider": x.provider,
+            "data_hash": x.data_hash, "chain_hash": x.chain_hash,
+        })
+
+    items.sort(key=lambda x: x["ts"] or "")
+    return {"report_id": rid, "items": items, "count": len(items),
+            "chain": verify_signature_chain(db, "shift_report", rid)}
+
+
+@router.post("/reports/{rid}/return")
+def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
+                  user=Depends(current_user)):
+    """Возврат отчёта на доработку: размораживает день прораба."""
+    ensure_roles(user, OFFICE_ROLES)
+    r = get_report_or_404(db, rid)
+    if r.status == "draft":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Отчёт ещё не отправлен — возвращать нечего")
+    r.status = "returned"
+    r.returned_at = utcnow()
+    r.returned_by_id = user.id
+    r.return_reason = payload.reason.strip()
+    r.return_count = (r.return_count or 0) + 1
+    r.submitted_at = None
+    db.commit()
+    notify(db, [r.foreman_id], kind="report_returned",
+           title=f"Отчёт за {r.report_date:%d.%m.%Y} возвращён на доработку",
+           body=payload.reason.strip(), link=f"/reports/{r.id}")
+    write_audit(db, action="report_return", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"reason": payload.reason, "count": r.return_count})
+    return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.delete("/reports/{rid}")
+def delete_report(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    if user.role != ADMIN:
+        ensure_report_access(db, user, r, write=True)
+    if r.status in ("submitted", "verified") and user.role != ADMIN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Отправленный отчёт удалить нельзя")
+    for f in db.scalars(select(WorkFact).where(WorkFact.report_id == rid,
+                                               WorkFact.is_auto.is_(False))).all():
+        f.report_id = None
+    db.delete(r)
+    db.flush()
+    recalc_poured(db, commit=False)
+    db.commit()
+    write_audit(db, action="report_delete", user=user, request=request, entity="shift_report",
+                entity_id=rid)
+    return {"ok": True, "deleted": rid}
+
+
+# --------------------------------------------------------------------------- #
+# печать и Excel
+# --------------------------------------------------------------------------- #
+@router.get("/reports/{rid}/shift.xlsx")
+def shift_xlsx(rid: int, db: DbDep, user=Depends(current_user)):
+    """Эталонная форма «Отчёт за смену» (шаблон заказчика)."""
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    data = shift_report_bytes(db, r)
+    name = f"otchet_za_smenu_{r.report_date:%Y-%m-%d}_{r.shift}.xlsx"
+    write_audit(db, action="report_export_shift_xlsx", user=user, entity="shift_report",
+                entity_id=rid)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/reports/{rid}/full.xlsx")
+def full_xlsx(rid: int, db: DbDep, user=Depends(current_user)):
+    """Внутренняя выгрузка: полный отчёт (3 листа)."""
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    data = exports.full_report(db, r)
+    name = f"otchet_polnyy_{r.report_date:%Y-%m-%d}_{r.shift}.xlsx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/reports/{rid}/machinery.xlsx")
+def machinery_xlsx(rid: int, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    return Response(exports.machinery_export(db, r),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{exports.filename("tehnika", r.report_date)}"'})
+
+
+@router.get("/reports/{rid}/timesheet.xlsx")
+def timesheet_xlsx(rid: int, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    return Response(exports.timesheet_export(db, r),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{exports.filename("tabel", r.report_date)}"'})
+
+
+@router.get("/reports/{rid}/print", response_class=HTMLResponse)
+def print_report(rid: int, db: DbDep, user=Depends(current_user)):
+    """Печать A4 (HTML): форма «Отчёт за смену»."""
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    d = report_dict(db, r)
+    from ..services.print_html import render_shift_report
+
+    html = render_shift_report(d, r)
+    write_audit(db, action="report_print", user=user, entity="shift_report", entity_id=rid)
+    return HTMLResponse(html)

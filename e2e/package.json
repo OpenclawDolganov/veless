@@ -1,0 +1,16 @@
+{
+  "name": "veles-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Браузерные E2E-проверки PWA «ВелесстройМонтаж» (Chromium headless).",
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs",
+    "pwa": "node pwa-e2e.mjs",
+    "flows": "node flows-e2e.mjs",
+    "shots": "node shots.mjs"
+  },
+  "dependencies": {
+    "puppeteer": "^25.0.0"
+  }
+}

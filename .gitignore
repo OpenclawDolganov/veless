@@ -1,0 +1,80 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Node / фронтенд-сборка (кэш)
+node_modules/
+frontend/.vite/
+e2e/.cache/
+
+# Данные и артефакты времени выполнения
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/data/storage/
+backend/data/test_storage/
+backend/data/exports/
+backend/data/load_storage/
+# временный пароль bootstrap-админа — никогда не коммитировать
+backend/data/initial_admin_password.txt
+.env
+backups/
+device_reports/
+loadtest/reports/*
+!device_reports/
+loadtest/reports/*_summary.md
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store
+
+# релизные архивы для переноса на сервер
+release/
+.arena/
+
+# секреты
+.env
+.env.*
+!.env.example
+
+# зависимости и артефакты
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+dist/
+build/
+.next/
+
+# живые данные
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+uploads/
+logs/
+*.log
+.env
+.env.*
+!.env.example
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+dist/
+build/
+.next/
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+uploads/
+logs/
+*.log

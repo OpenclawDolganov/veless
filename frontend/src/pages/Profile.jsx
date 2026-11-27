@@ -1,0 +1,253 @@
+/* Профиль и настройки: данные пользователя, интерфейс (язык/режим/тема),
+ * смена пароля, уведомления, PWA (установка, офлайн-очередь), сведения о системе. */
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { del, dt, get, nf, patch, post, errText } from '../api';
+import { useApp, useLoad, useToast } from '../store';
+import { LANGS, useI18n } from '../i18n';
+import { flushQueue, listQueue, removeItem } from '../offline/queue';
+import {
+  Badge, Btn, Card, Check, Field, Input, Kpi, Loading, Notice, PageHeader, Select, Table,
+} from '../components/ui';
+
+export default function Profile() {
+  const app = useApp();
+  const { t, lang, setLang } = useI18n();
+  const { toast } = useToast();
+  const u = app.user || {};
+  const [f, setF] = useState({
+    full_name: u.full_name || '', phone: u.phone || '', email: u.email || '',
+    language: lang, ui_mode: app.uiMode, theme: app.theme,
+  });
+  const [pwd, setPwd] = useState({ current_password: '', new_password: '', repeat: '' });
+  const [queue, setQueue] = useState([]);
+  const [installEvt, setInstallEvt] = useState(null);
+  const [swState, setSwState] = useState('не зарегистрирован');
+  const [remind, setRemind] = useState(true);
+  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), []);
+  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), []);
+  useEffect(() => {
+    if (prefs.data && prefs.data.assistant_reminders !== undefined) {
+      setRemind(!!prefs.data.assistant_reminders);
+    }
+    // eslint-disable-next-line
+  }, [prefs.data]);
+
+  useEffect(() => {
+    const onPrompt = (e) => { e.preventDefault(); setInstallEvt(e); };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) setSwState('активен (кэш оболочки)');
+    else if ('serviceWorker' in navigator) setSwState('регистрируется…');
+    listQueue().then(setQueue);
+    return () => window.removeEventListener('beforeinstallprompt', onPrompt);
+  }, [app.queue]);
+
+  const set = (k, v) => { setF((p) => ({ ...p, [k]: v })); if (k === 'language') setLang(v); if (k === 'ui_mode') app.setUiMode(v); if (k === 'theme') app.setTheme(v); };
+
+  const saveProfile = async () => {
+    try {
+      const updated = await patch('/api/auth/me', {
+        full_name: f.full_name.trim(), phone: f.phone.trim() || null, email: f.email.trim() || null,
+        language: f.language, ui_mode: f.ui_mode, theme: f.theme,
+      });
+      app.setUser(updated);
+      toast('Профиль сохранён', 'ok');
+    } catch (e) { toast(errText(e), 'err', 8000); }
+  };
+
+  const changePassword = async () => {
+    if (pwd.new_password.length < 6) { toast('Новый пароль — минимум 6 символов', 'warn'); return; }
+    if (pwd.new_password !== pwd.repeat) { toast('Пароли не совпадают', 'err'); return; }
+    try {
+      await post('/api/auth/change-password', {
+        current_password: pwd.current_password || undefined, new_password: pwd.new_password,
+      });
+      setPwd({ current_password: '', new_password: '', repeat: '' });
+      toast('Пароль изменён', 'ok');
+    } catch (e) { toast(errText(e), 'err', 8000); }
+  };
+
+  const sync = async () => {
+    const r = await flushQueue();
+    setQueue(await listQueue());
+    app.refreshQueue();
+    toast(`Отправлено: ${r.sent}${r.failed ? `, с ошибками: ${r.failed}` : ''}${r.offline ? ' (нет связи)' : ''}`,
+      r.offline ? 'warn' : 'ok', 6000);
+  };
+
+  const health = app.ping || {};
+  const meta = app.meta || {};
+
+  return (
+    <div>
+      <PageHeader title={t('nav.profile')} subtitle={`${u.full_name || ''} · ${u.role_title || ''}`}
+        right={<Btn kind="ghost" onClick={app.logout}>{t('nav.logout')}</Btn>} />
+
+      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+        <Kpi label="Роль" value={u.role_title || u.role} sub={u.code ? `шифр: ${u.code}` : 'шифр не задан'} />
+        <Kpi label="Организация" value={u.organization || '—'} sub={u.section ? `участок: ${u.section}` : ''} />
+        <Kpi label="Язык интерфейса" value={(LANGS.find((l) => l.code === lang) || {}).title || lang} sub="6 языков: ru, sr, kk, uz, tg, ky" />
+        <Kpi label="Офлайн-очередь" value={queue.length} kind={queue.length ? 'warn' : 'ok'}
+          sub="записей ждёт отправки" />
+      </div>
+
+      <div className="grid cols-2">
+        <Card title="Личные данные">
+          <Field label="ФИО"><Input value={f.full_name} onChange={(e) => set('full_name', e.target.value)} /></Field>
+          <div className="grid cols-2">
+            <Field label="Телефон"><Input value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
+            <Field label="E-mail"><Input type="email" value={f.email} onChange={(e) => set('email', e.target.value)} /></Field>
+          </div>
+          <div className="tiny muted" style={{ marginBottom: 10 }}>
+            Логин: <b>{u.username}</b> · создан: {dt(u.created_at)} · последний вход: {dt(u.last_login_at)}
+            {u.worker && <> · сотрудник: {u.worker.full_name} ({u.worker.speciality || u.worker.position || '—'})</>}
+          </div>
+          <Btn kind="primary" onClick={saveProfile}>{t('common.save')}</Btn>
+        </Card>
+
+        <Card title="Интерфейс">
+          <Field label={t('common.language')}>
+            <Select value={f.language} onChange={(e) => set('language', e.target.value)}>
+              {LANGS.map((l) => <option key={l.code} value={l.code}>{l.title} ({l.code})</option>)}
+            </Select>
+          </Field>
+          <Field label="Режим интерфейса">
+            <Select value={f.ui_mode} onChange={(e) => set('ui_mode', e.target.value)}
+              options={[{ id: 'simple', title: 'Простой (минимум полей)' }, { id: 'detailed', title: 'Подробный (все поля)' }]} />
+          </Field>
+          <Check label={t('common.theme')} checked={f.theme === 'dark'}
+            onChange={(e) => set('theme', e.target.checked ? 'dark' : 'light')} />
+          <div className="tiny muted" style={{ marginTop: 8 }}>
+            Настройки сохраняются в профиле на сервере и применяются сразу на устройстве.
+            Простой режим скрывает технические колонки — удобно на телефоне в каске.
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid cols-2">
+        <Card title="Смена пароля">
+          <Field label="Текущий пароль"><Input type="password" value={pwd.current_password}
+            onChange={(e) => setPwd((p) => ({ ...p, current_password: e.target.value }))} /></Field>
+          <Field label="Новый пароль (минимум 6 символов)"><Input type="password" value={pwd.new_password}
+            onChange={(e) => setPwd((p) => ({ ...p, new_password: e.target.value }))} /></Field>
+          <Field label="Повторите новый пароль"><Input type="password" value={pwd.repeat}
+            onChange={(e) => setPwd((p) => ({ ...p, repeat: e.target.value }))} /></Field>
+          <Btn kind="primary" onClick={changePassword}>Изменить пароль</Btn>
+        </Card>
+
+        <Card title="Приложение на устройстве (PWA)">
+          <div className="pill-list" style={{ marginBottom: 10 }}>
+            <span className="chip">Сервис-воркер: {swState}</span>
+            <span className="chip">Манифест: /manifest.webmanifest</span>
+            <span className="chip">Офлайн-очередь: IndexedDB</span>
+          </div>
+          <div className="btn-row">
+            {installEvt && (
+              <Btn kind="primary" onClick={async () => {
+                installEvt.prompt();
+                await installEvt.userChoice;
+                setInstallEvt(null);
+              }}>Установить приложение</Btn>
+            )}
+            <Btn onClick={sync}>Синхронизировать очередь</Btn>
+          </div>
+          <div className="tiny muted" style={{ marginTop: 8 }}>
+            Без связи доступны: просмотр последних данных, ввод фактов и переклички — они уходят
+            в очередь устройства и отправляются автоматически при появлении сети.
+          </div>
+          {!!queue.length && (
+            <div style={{ marginTop: 10 }}>
+              {queue.map((q) => (
+                <div className="queue-item" key={q.id}>
+                  <div style={{ flex: 1 }}>
+                    <div className="small">{q.title}</div>
+                    <div className="tiny muted">{dt(q.created)} · {q.method} {q.path}</div>
+                    {q.error && <div className="tiny" style={{ color: 'var(--err)' }}>{q.error}</div>}
+                  </div>
+                  <Btn sm kind="ghost" onClick={async () => { await removeItem(q.id); setQueue(await listQueue()); app.refreshQueue(); }}>✕</Btn>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <Card title="Проактивные напоминания помощника">
+        <Check checked={!!remind} onChange={(e) => {
+          const v = e.target.checked;
+          const prev = remind;
+          setRemind(v);
+          post('/api/assistant/prefs', { enabled: v })
+            .catch((er) => { setRemind(prev); toast(errText(er), 'err'); });
+        }} label="Напоминания: дедлайн переклички, возвраты офиса, несоответствия цеха, очередь проверки" />
+        <div className="small muted" style={{ marginTop: 6 }}>
+          Каналы: центр уведомлений и Telegram (если связан). Не более одного
+          напоминания на повод; суточный лимит ограничен. Помощник не отправляет
+          и не подписывает отчёты за вас.
+        </div>
+      </Card>
+
+      <Card title="Уведомления" right={(
+        <Btn sm kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); notifs.reload(); }}>
+          Прочитаны все
+        </Btn>
+      )}>
+        {notifs.loading ? <Loading /> : (
+          <Table compact rows={(notifs.data && notifs.data.items) || []} empty="Уведомлений нет" columns={[
+            { key: 'is_read', title: '', render: (r) => (r.is_read ? <Badge>прочитано</Badge> : <Badge kind="err">новое</Badge>) },
+            { key: 'title', title: 'Заголовок' },
+            { key: 'body', title: 'Текст', render: (r) => r.body || '—' },
+            { key: 'kind', title: 'Тип', cls: 'detailed', render: (r) => <Badge kind="info">{r.kind}</Badge> },
+            { key: 'created_at', title: 'Когда', render: (r) => dt(r.created_at) },
+            { key: 'act', title: '', render: (r) => (
+              <span className="btn-row">
+                {r.link && <Link className="btn sm" to={r.link}>Открыть</Link>}
+                {!r.is_read && <Btn sm kind="ghost" onClick={async () => {
+                  await post(`/api/auth/notifications/${r.id}/read`, {}); notifs.reload();
+                }}>✓</Btn>}
+                <Btn sm kind="ghost" onClick={async () => {
+                  await del(`/api/auth/notifications/${r.id}`); notifs.reload();
+                }}>✕</Btn>
+              </span>
+            ) },
+          ]} />
+        )}
+      </Card>
+
+      <Card title="О системе" flat>
+        <div className="pill-list">
+          <span className="chip">{health.app || meta.app || 'ВелесстройМонтаж'} · v{health.version || meta.version || '—'}</span>
+          <span className="chip">Объект: {meta.object || 'Аэровокзальный комплекс «Аэропорт Горно-Алтайск»'}</span>
+          <span className="chip">Окружение: {health.environment || '—'}</span>
+          <span className="chip">База: {health.database || '—'}</span>
+          <span className="chip">Хранилище: {health.storage || '—'}</span>
+          <span className="chip">Демо-данные: {health.demo_data ? 'включены' : 'выключены'}</span>
+          <span className="chip">Фотофиксация: {meta.photos_enabled === false ? 'исключена' : String(meta.photos_enabled)}</span>
+          {meta.deadlines && (
+            <span className="chip">Дедлайны: день {meta.deadlines.day_shift} · ночь {meta.deadlines.night_shift}</span>
+          )}
+          {meta.reports_center && (
+            <span className="chip">Центр отчётов: {meta.reports_center.required} обязательных из {meta.reports_center.total}</span>
+          )}
+        </div>
+        {meta.counts && (
+          <div className="pill-list detailed" style={{ marginTop: 8 }}>
+            <span className="chip">Сотрудников: {nf(meta.counts.workers, 0)}</span>
+            <span className="chip">Организаций: {nf(meta.counts.organizations, 0)}</span>
+            <span className="chip">Видов работ: {nf(meta.counts.work_types, 0)}</span>
+            <span className="chip">Техники: {nf(meta.counts.machinery, 0)}</span>
+            <span className="chip">Секций: {nf(meta.counts.sections, 0)}</span>
+            <span className="chip">Альбомов РД: {nf(meta.counts.albums, 0)}</span>
+            <span className="chip">Позиций арматуры: {nf(meta.counts.rebar_positions, 0)}</span>
+            <span className="chip">Записей цеха: {nf(meta.counts.shop_records, 0)}</span>
+            <span className="chip">Конструкций бетона: {nf(meta.counts.concrete_structures, 0)}</span>
+          </div>
+        )}
+        <Notice>
+          Интерфейс: документация API — <a href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a>,
+          схема — <a href="/api/openapi.json" target="_blank" rel="noreferrer">/api/openapi.json</a>.
+        </Notice>
+      </Card>
+    </div>
+  );
+}

@@ -1,0 +1,543 @@
+"""Цех: учёт изготовления арматурных изделий (вкладка «Цех» страницы /rebar).
+
+  * журнал изготовления: KPI, динамика выпуска по дням (аналог листа
+    «Прогресс цех»), прогресс по альбомам РД, реестр с фильтрами и итогами;
+  * ежедневный ввод прорабом/мастером цеха (роль foreman) — свои записи за день;
+    инженер/админ — офисный контроль любых записей;
+  * ручной ввод (инженер/админ): позиция из свода + штуки (+ длина/вес 1 м при
+    отклонении) — вес считает сервер;
+  * выпуск прораба за день формирует ОДИН авто-факт работы
+    «Изготовление арматурных деталей», который попадает в его ежедневный отчёт;
+  * отправленный отчёт замораживает день цеха (409) до возврата офисом;
+  * импортные записи (source='import') заменяются перезагрузкой файла,
+    введённые в системе (source='manual') сохраняются;
+  * экспорт журнала в Excel с фирменной шапкой.
+"""
+from __future__ import annotations
+
+from datetime import date as _date
+from datetime import timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..audit import write_audit
+from ..database import get_db
+from ..deps import get_or_404, parse_date, position_brief
+from ..load_rebar import SHOP_WORK_TYPE, load_shop, verify_against_progress
+from ..models import (
+    DrawingAlbum,
+    RebarPosition,
+    ShopRecord,
+    User,
+    WorkFact,
+    WorkType,
+)
+from ..schemas import ShopRecordIn
+from ..security import (
+    ADMIN,
+    ENGINEER,
+    FOREMAN,
+    MANAGER,
+    current_user,
+    ensure_roles,
+    require_roles,
+)
+from ..services import exports
+from ..services.rebar import match_position, recalc_position_totals
+from ..services.shop_autofact import (
+    assert_day_editable,
+    day_frozen,
+    day_weight,
+    sync_auto_fact,
+)
+from ..services.xlsx import filename, fmt_date
+
+router = APIRouter(prefix="/rebar/shop", tags=["shop"])
+DbDep = Annotated[Session, Depends(get_db)]
+OFFICE = (ENGINEER, MANAGER, ADMIN)
+
+
+def record_dict(r: ShopRecord) -> dict:
+    p = r.position
+    return {
+        "id": r.id,
+        "record_date": r.record_date.isoformat(),
+        "position_id": r.position_id,
+        "album_code": r.album_code,
+        "album": (p.album.name if p and p.album else None),
+        "construct": r.construct, "element": r.element, "position_no": r.position_no,
+        "diameter": r.diameter, "grade": r.grade,
+        "material_type": r.material_type_id,
+        "count": r.count, "length": r.length, "weight_per_meter": r.weight_per_meter,
+        "weight": r.weight, "brigade": r.brigade, "shift": r.shift,
+        "source": r.source, "linked": r.linked, "note": r.note,
+        "created_by": r.created_by.full_name if r.created_by else None,
+        "created_by_id": r.created_by_id,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "position": position_brief(p) if p else None,
+        "client_uid": r.client_uid,
+    }
+
+
+def _default_period(date_from: str | None, date_to: str | None, days: int = 60):
+    d2 = parse_date(date_to) or _date.today()
+    d1 = parse_date(date_from) or (d2 - timedelta(days=days))
+    return d1, d2
+
+
+def _filters(db: Session, album_code: str | None, source: str | None, search: str | None,
+             only_unlinked: bool, created_by: int | None, linked: bool | None):
+    q = select(ShopRecord)
+    if album_code:
+        q = q.where(ShopRecord.album_code == album_code)
+    if source:
+        q = q.where(ShopRecord.source == source)
+    if only_unlinked:
+        q = q.where(ShopRecord.linked.is_(False))
+    if linked is not None:
+        q = q.where(ShopRecord.linked.is_(linked))
+    if created_by:
+        q = q.where(ShopRecord.created_by_id == created_by)
+    return q
+
+
+# --------------------------------------------------------------------------- #
+# KPI, динамика, прогресс
+# --------------------------------------------------------------------------- #
+@router.get("/kpi")
+def shop_kpi(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+             date_to: str | None = None):
+    d1, d2 = _default_period(date_from, date_to, days=90)
+    row = db.execute(
+        select(func.coalesce(func.sum(ShopRecord.weight), 0.0), func.count(ShopRecord.id),
+               func.coalesce(func.sum(ShopRecord.count), 0.0),
+               func.count(func.distinct(ShopRecord.record_date)))
+        .where(ShopRecord.record_date.between(d1, d2))
+    ).one()
+    total, records, pieces, days = float(row[0] or 0), int(row[1] or 0), float(row[2] or 0), int(row[3] or 0)
+    manual = db.scalar(
+        select(func.coalesce(func.sum(ShopRecord.weight), 0.0))
+        .where(ShopRecord.record_date.between(d1, d2), ShopRecord.source == "manual")
+    ) or 0
+    unlinked = db.scalar(
+        select(func.count(ShopRecord.id)).where(ShopRecord.record_date.between(d1, d2),
+                                                ShopRecord.linked.is_(False))
+    ) or 0
+    return {
+        "period": {"from": d1.isoformat(), "to": d2.isoformat(), "days": days},
+        "manufactured": round(total, 1),
+        "pieces": round(pieces, 0),
+        "records": records,
+        "avg_per_day": round(total / days, 1) if days else 0.0,
+        "avg_per_record": round(total / records, 1) if records else 0.0,
+        "manual_weight": round(float(manual), 1),
+        "unlinked_records": int(unlinked),
+        "work_type": SHOP_WORK_TYPE,
+    }
+
+
+@router.get("/dynamics")
+def shop_dynamics(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                  date_to: str | None = None, fill_gaps: bool = True):
+    """Динамика выпуска по дням (с нулями — аналог листа «Прогресс цех»)."""
+    d1, d2 = _default_period(date_from, date_to)
+    rows = db.execute(
+        select(ShopRecord.record_date, func.coalesce(func.sum(ShopRecord.weight), 0.0),
+               func.count(ShopRecord.id), func.coalesce(func.sum(ShopRecord.count), 0.0))
+        .where(ShopRecord.record_date.between(d1, d2))
+        .group_by(ShopRecord.record_date).order_by(ShopRecord.record_date)
+    ).all()
+    by_day = {d: (float(w or 0), int(c or 0), float(p or 0)) for d, w, c, p in rows}
+    out, cum = [], 0.0
+    day = d1
+    while day <= d2:
+        w, c, p = by_day.get(day, (0.0, 0, 0.0))
+        if fill_gaps or w:
+            cum = round(cum + w, 1)
+            out.append({
+                "date": day.isoformat(), "weight": round(w, 1), "records": c,
+                "pieces": round(p, 0), "cumulative": cum,
+                "weekday": ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][day.weekday()],
+                "weekend": day.weekday() >= 5,
+            })
+        day += timedelta(days=1)
+    return {
+        "items": out,
+        "period": {"from": d1.isoformat(), "to": d2.isoformat()},
+        "totals": {"weight": round(sum(x["weight"] for x in out), 1),
+                   "records": sum(x["records"] for x in out),
+                   "days_with_production": sum(1 for x in out if x["weight"] > 0),
+                   "max_day": max(out, key=lambda x: x["weight"])["date"] if out else None,
+                   "avg_per_day": round(sum(x["weight"] for x in out) / len(out), 1) if out else 0.0},
+    }
+
+
+@router.get("/progress")
+def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                  date_to: str | None = None):
+    """Прогресс по альбомам РД: план / изготовлено / смонтировано (свод + журнал за период)."""
+    d1, d2 = _default_period(date_from, date_to, days=90)
+    albums = list(db.scalars(select(DrawingAlbum).order_by(DrawingAlbum.code)).all())
+    plan_rows = db.execute(
+        select(RebarPosition.album_code, func.coalesce(func.sum(RebarPosition.planned_weight), 0.0),
+               func.coalesce(func.sum(RebarPosition.manufactured_weight), 0.0),
+               func.coalesce(func.sum(RebarPosition.installed_weight), 0.0),
+               func.count(RebarPosition.id))
+        .group_by(RebarPosition.album_code)
+    ).all()
+    plan = {code: (float(p or 0), float(m or 0), float(i or 0), int(c or 0))
+            for code, p, m, i, c in plan_rows}
+    period_rows = db.execute(
+        select(ShopRecord.album_code, func.coalesce(func.sum(ShopRecord.weight), 0.0))
+        .where(ShopRecord.record_date.between(d1, d2))
+        .group_by(ShopRecord.album_code)
+    ).all()
+    period = {code: float(w or 0) for code, w in period_rows}
+
+    items = []
+    for a in albums:
+        p, m, i, cnt = plan.get(a.code, (0.0, 0.0, 0.0, 0))
+        items.append({
+            "album_id": a.id, "code": a.code, "name": a.name,
+            "former_codes": a.former_codes or [],
+            "section": a.section.name if a.section else None,
+            "positions": cnt,
+            "planned": round(p, 1),
+            "manufactured": round(m, 1),
+            "installed": round(i, 1),
+            "remaining": round(m - i, 1),
+            "manufacture_percent": round(m / p * 100, 1) if p else 0.0,
+            "install_percent": round(i / p * 100, 1) if p else 0.0,
+            "period_weight": round(period.get(a.code, 0.0), 1),
+        })
+    totals = {
+        "planned": round(sum(x["planned"] for x in items), 1),
+        "manufactured": round(sum(x["manufactured"] for x in items), 1),
+        "installed": round(sum(x["installed"] for x in items), 1),
+        "period_weight": round(sum(x["period_weight"] for x in items), 1),
+    }
+    totals["remaining"] = round(totals["manufactured"] - totals["installed"], 1)
+    totals["manufacture_percent"] = round(totals["manufactured"] / totals["planned"] * 100, 1) \
+        if totals["planned"] else 0.0
+    totals["install_percent"] = round(totals["installed"] / totals["planned"] * 100, 1) \
+        if totals["planned"] else 0.0
+    unassigned = round(sum(v for k, v in period.items() if k not in {a.code for a in albums}), 1)
+    return {"items": items, "totals": totals, "period": {"from": d1.isoformat(), "to": d2.isoformat()},
+            "unassigned_album_weight": unassigned}
+
+
+@router.get("/progress.xlsx")
+def shop_progress_xlsx(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                       date_to: str | None = None):
+    dyn = shop_dynamics(db, user, date_from, date_to)["items"]
+    prog = shop_progress(db, user, date_from, date_to)["items"]
+    data = exports.shop_dynamics(
+        [{"date": x["date"], "records": x["records"], "weight": x["weight"], "avg": x["weight"],
+          "note": "выходной" if x["weekend"] else ""} for x in dyn],
+        [{"code": x["code"], "name": x["name"], "planned": x["planned"],
+          "manufactured": x["manufactured"], "installed": x["installed"],
+          "remaining": x["remaining"], "manufacture_percent": x["manufacture_percent"],
+          "install_percent": x["install_percent"]} for x in prog],
+    )
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{filename("ceh_progress")}"'})
+
+
+# --------------------------------------------------------------------------- #
+# журнал
+# --------------------------------------------------------------------------- #
+@router.get("/records")
+def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                 date_to: str | None = None, album_code: str | None = None,
+                 source: str | None = None, search: str | None = None,
+                 only_unlinked: bool = False, created_by: int | None = None,
+                 mine: bool = False, limit: int = Query(default=200, le=5000), offset: int = 0):
+    d1, d2 = _default_period(date_from, date_to)
+    q = _filters(db, album_code, source, None, only_unlinked,
+                 user.id if mine else created_by, None)
+    q = q.where(ShopRecord.record_date.between(d1, d2))
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    sub = q.subquery()
+    sums = db.execute(
+        select(func.coalesce(func.sum(sub.c.weight), 0.0),
+               func.coalesce(func.sum(sub.c["count"]), 0.0))
+    ).one()
+    items = list(db.scalars(q.order_by(ShopRecord.record_date.desc(), ShopRecord.id.desc())
+                            .limit(limit).offset(offset)).all())
+    if search:
+        s = search.strip().lower()
+        items = [r for r in items if s in " ".join(str(v or "") for v in (
+            r.album_code, r.construct, r.element, r.position_no, r.grade, r.brigade,
+            r.created_by.full_name if r.created_by else "")).lower()]
+    return {
+        "items": [record_dict(r) for r in items],
+        "total": int(total), "limit": limit, "offset": offset,
+        "period": {"from": d1.isoformat(), "to": d2.isoformat()},
+        "selection_totals": {"weight": round(float(sums[0] or 0), 1),
+                             "pieces": round(float(sums[1] or 0), 0),
+                             "records": len(items)},
+        "can_edit": user.role in OFFICE or user.role == FOREMAN,
+        "is_office": user.role in OFFICE,
+    }
+
+
+@router.get("/records/{rid}")
+def shop_record_detail(rid: int, db: DbDep, user=Depends(current_user)):
+    r = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
+    if user.role == FOREMAN and r.created_by_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб видит только свои записи цеха")
+    d = record_dict(r)
+    d["frozen"] = bool(r.created_by_id and day_frozen(db, r.created_by_id, r.record_date))
+    d["can_edit"] = (user.role == ADMIN or (user.role in OFFICE and r.source == "manual")
+                     or (user.role == FOREMAN and r.created_by_id == user.id
+                         and r.source == "manual" and not d["frozen"]))
+    return d
+
+
+def create_shop_entry_internal(db: Session, payload: dict[str, Any], user: User) -> dict:
+    """Создание записи журнала (используется и офлайн-синхронизацией PWA)."""
+    data = ShopRecordIn(**payload)
+    return _create(db, data, user, request=None)
+
+
+def _resolve_position(db: Session, data: ShopRecordIn) -> RebarPosition | None:
+    if data.position_id:
+        return get_or_404(db, RebarPosition, data.position_id, "Позиция свода армирования")
+    return None
+
+
+def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None) -> dict:
+    ensure_roles(user, OFFICE + (FOREMAN,))
+    day = data.record_date or _date.today()
+    creator_id = user.id
+    if user.role == FOREMAN:
+        # прораб/мастер цеха вносит только свой день
+        assert_day_editable(db, user, user.id, day)
+        if abs((_date.today() - day).days) > 3:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "Прораб вносит записи цеха за текущий день (±3 дня)")
+    if data.client_uid:
+        dup = db.scalar(select(ShopRecord).where(ShopRecord.client_uid == data.client_uid))
+        if dup:
+            return record_dict(dup)
+
+    pos = _resolve_position(db, data)
+    if pos is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Ручная запись цеха создаётся по позиции из свода армирования")
+    if data.count <= 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Количество должно быть больше нуля")
+
+    length = data.length if data.length is not None else pos.length
+    wpm = data.weight_per_meter if data.weight_per_meter is not None else pos.weight_per_meter
+    weight = round(float(data.count) * float(length or 0) * float(wpm or 0), 3)
+    if weight <= 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Не удалось рассчитать вес: укажите длину и вес 1 м")
+
+    note = data.note
+    if data.length is not None or data.weight_per_meter is not None:
+        note = (note or "") + " [отклонение от свода: длина/вес 1 м указаны вручную]".strip()
+
+    rec = ShopRecord(
+        record_date=day, position_id=pos.id, album_code=pos.album_code,
+        construct=pos.construct, element=pos.element, position_no=pos.position_no,
+        diameter=pos.diameter, grade=pos.grade, material_type_id=pos.material_type_id,
+        count=data.count, length=length, weight_per_meter=wpm, weight=weight,
+        brigade=data.brigade, shift=(data.shift or "day"), source="manual", linked=True,
+        note=(note or None), created_by_id=creator_id, client_uid=data.client_uid,
+    )
+    db.add(rec)
+    db.flush()
+    recalc_position_totals(db, {pos.id})
+    db.commit()
+    db.refresh(rec)
+    sync_auto_fact(db, creator_id, day)
+    write_audit(db, action="shop_record_create", user=user, request=request,
+                entity="shop_record", entity_id=rec.id,
+                detail={"date": day.isoformat(), "count": rec.count, "weight": rec.weight})
+    return record_dict(rec)
+
+
+@router.post("/records", status_code=status.HTTP_201_CREATED)
+def create_shop_record(payload: ShopRecordIn, request: Request, db: DbDep,
+                       user=Depends(current_user)):
+    return _create(db, payload, user, request)
+
+
+@router.patch("/records/{rid}")
+def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: DbDep,
+                       user=Depends(current_user)):
+    rec = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
+    if rec.source == "import" and user.role != ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Импортная запись правится только администратором "
+                            "(или заменяется перезагрузкой файла)")
+    if user.role == FOREMAN and rec.created_by_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя править чужую запись цеха")
+    assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
+    if user.role == FOREMAN and rec.source == "import":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб правит только свои ручные записи")
+
+    old_weight, old_pos, old_day = rec.weight, rec.position_id, rec.record_date
+    pos = _resolve_position(db, payload) or rec.position
+    if pos is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Позиция свода не указана")
+    rec.position_id = pos.id
+    rec.album_code = pos.album_code
+    rec.construct, rec.element, rec.position_no = pos.construct, pos.element, pos.position_no
+    rec.diameter, rec.grade = pos.diameter, pos.grade
+    rec.material_type_id = pos.material_type_id
+    rec.count = payload.count if payload.count else rec.count
+    rec.length = payload.length if payload.length is not None else pos.length
+    rec.weight_per_meter = payload.weight_per_meter if payload.weight_per_meter is not None \
+        else pos.weight_per_meter
+    rec.weight = round(float(rec.count) * float(rec.length or 0) * float(rec.weight_per_meter or 0), 3)
+    if payload.brigade is not None:
+        rec.brigade = payload.brigade
+    if payload.shift is not None:
+        rec.shift = payload.shift
+    if payload.note is not None:
+        rec.note = payload.note
+    if payload.length is not None or payload.weight_per_meter is not None:
+        marker = "[отклонение от свода: длина/вес 1 м указаны вручную]"
+        rec.note = ((rec.note or "") + " " + marker).strip() if marker not in (rec.note or "") \
+            else rec.note
+    if payload.record_date is not None:
+        rec.record_date = payload.record_date
+    rec.linked = True
+    db.commit()
+    recalc_position_totals(db, {p for p in (old_pos, pos.id) if p})
+    sync_auto_fact(db, rec.created_by_id or user.id, rec.record_date)
+    if old_day != rec.record_date:
+        sync_auto_fact(db, rec.created_by_id or user.id, old_day)
+    write_audit(db, action="shop_record_update", user=user, request=request,
+                entity="shop_record", entity_id=rid,
+                detail={"weight_before": old_weight, "weight_after": rec.weight})
+    return record_dict(rec)
+
+
+@router.delete("/records/{rid}")
+def delete_shop_record(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    rec = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
+    if rec.source == "import" and user.role != ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Импортная запись удаляется только администратором")
+    if user.role == FOREMAN and rec.created_by_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя удалить чужую запись цеха")
+    assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
+    pos_id, day, creator = rec.position_id, rec.record_date, rec.created_by_id or user.id
+    db.delete(rec)
+    db.commit()
+    if pos_id:
+        recalc_position_totals(db, {pos_id})
+    sync_auto_fact(db, creator, day)
+    write_audit(db, action="shop_record_delete", user=user, request=request,
+                entity="shop_record", entity_id=rid)
+    return {"ok": True, "deleted": rid}
+
+
+@router.get("/my-day")
+def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
+    """Ежедневный ввод прораба/мастера цеха: свои записи за день + авто-факт."""
+    ensure_roles(user, (FOREMAN, ADMIN))
+    day = parse_date(on_date) or _date.today()
+    target_id = user.id
+    if user.role == ADMIN:
+        foremen = list(db.scalars(select(User).where(User.role == FOREMAN)).all())
+        target_id = foremen[0].id if foremen else user.id
+    total, count = day_weight(db, target_id, day)
+    records = list(db.scalars(select(ShopRecord).where(
+        ShopRecord.created_by_id == target_id, ShopRecord.record_date == day)
+        .order_by(ShopRecord.id)).all())
+    fact = db.scalar(select(WorkFact).where(WorkFact.client_uid == f"shop:{target_id}:{day.isoformat()}"))
+    frozen = day_frozen(db, target_id, day)
+    return {
+        "date": day.isoformat(),
+        "foreman_id": target_id,
+        "records": [record_dict(r) for r in records],
+        "totals": {"weight": total, "records": count},
+        "auto_fact": ({
+            "id": fact.id, "volume": fact.volume, "status": fact.status,
+            "work_type": fact.work_type.name if fact.work_type else SHOP_WORK_TYPE,
+            "report_id": fact.report_id,
+        } if fact else None),
+        "work_type": SHOP_WORK_TYPE,
+        "frozen": bool(frozen),
+        "frozen_report_id": frozen.id if frozen else None,
+        "banner": (f"День заморожен: отчёт #{frozen.id} отправлен" if frozen
+                   else "Внесите выпуск цеха за день — работа «Изготовление арматурных деталей» "
+                        "попадёт в ежедневный отчёт автоматически"),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# экспорт и перезагрузка
+# --------------------------------------------------------------------------- #
+@router.get("/export")
+def shop_export(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+                date_to: str | None = None, album_code: str | None = None,
+                source: str | None = None, only_unlinked: bool = False,
+                created_by: int | None = None):
+    d1, d2 = _default_period(date_from, date_to, days=90)
+    q = _filters(db, album_code, source, None, only_unlinked, created_by, None)
+    items = list(db.scalars(q.where(ShopRecord.record_date.between(d1, d2))
+                            .order_by(ShopRecord.record_date, ShopRecord.id)).all())
+    rows = [{
+        "record_date": r.record_date, "album_code": r.album_code, "construct": r.construct,
+        "element": r.element, "position_no": r.position_no, "diameter": r.diameter,
+        "grade": r.grade, "count": r.count, "length": r.length, "weight": r.weight,
+    } for r in items]
+    data = exports.shop_journal(rows, meta={
+        "count": len(rows),
+        "weight": round(sum(float(r["weight"] or 0) for r in rows), 1),
+        "subtitle": f"Период {fmt_date(d1)}–{fmt_date(d2)}; записей: {len(rows)}; "
+                    f"вес: {round(sum(float(r['weight'] or 0) for r in rows), 1)} кг",
+    })
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{filename("ceh_zhurnal", d2)}"'})
+
+
+@router.post("/reload")
+def shop_reload(request: Request, db: DbDep, admin=Depends(require_roles(ADMIN)), verify: bool = True):
+    """Перезагрузка журнала из новой выгрузки файла (заменяет source='import')."""
+    stats = load_shop(db, verify=verify)
+    # авто-факты прорабов пересчитываются по всем затронутым дням
+    days = {r.record_date for r in db.scalars(select(ShopRecord).where(
+        ShopRecord.source == "import")).all()}
+    creators = {r.created_by_id for r in db.scalars(select(ShopRecord).where(
+        ShopRecord.created_by_id.is_not(None))).all()}
+    for c in creators:
+        for d in days:
+            sync_auto_fact(db, c, d)
+    write_audit(db, action="shop_reload", user=admin, request=request, entity="shop_record",
+                detail=stats)
+    return {"ok": True, "stats": stats}
+
+
+@router.get("/verify")
+def shop_verify(db: DbDep, admin=Depends(require_roles(ADMIN))):
+    """Сверка журнала с листом «Прогресс цех»."""
+    return verify_against_progress(db)
+
+
+@router.get("/positions-search")
+def positions_search(db: DbDep, user=Depends(current_user), q: str = "", album_code: str | None = None,
+                     limit: int = 20):
+    """Подбор позиции свода для ручного ввода цеха."""
+    ensure_roles(user, OFFICE + (FOREMAN,))
+    s = (q or "").strip().lower()
+    query = select(RebarPosition).where(RebarPosition.is_active.is_(True))
+    if album_code:
+        query = query.where(RebarPosition.album_code == album_code)
+    items = list(db.scalars(query.limit(2000)).all())
+    if s:
+        items = [p for p in items if s in " ".join(str(v or "") for v in (
+            p.album_code, p.construct, p.element, p.position_no, p.grade)).lower()]
+    return {"items": [position_brief(p) for p in items[:max(1, min(limit, 200))]],
+            "count": len(items[:max(1, min(limit, 200))])}

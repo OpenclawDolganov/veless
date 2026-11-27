@@ -1,0 +1,543 @@
+/* Древо объекта: единая страница структуры и мест выполнения работ.
+ * obiekt → блоки/зоны → секции → альбомы РД (конечные листики).
+ * Клик по альбому открывает ведомость объёмов работ (план/факт) с правкой.
+ * Паспорт площадки, проекты и договоры — компактно сверху.
+ */
+import React, { useEffect, useState } from 'react';
+import { del, get, nf, patch, post, errText, dmy } from '../api';
+import { useApp, useLoad, useToast } from '../store';
+import {
+  Area, Badge, Btn, Card, Check, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
+  PageHeader, Select, Table,
+} from '../components/ui';
+
+const nodeKey = (n) => `${n.type}:${n.id}`;
+
+/* собрать плоские списки зон и секций из дерева (для селекторов форм) */
+function collect(nodes, acc) {
+  (nodes || []).forEach((n) => {
+    if (n.type === 'zone') acc.zones.push(n);
+    if (n.type === 'section') acc.sections.push(n);
+    collect(n.children, acc);
+  });
+  return acc;
+}
+
+export default function Structure() {
+  const app = useApp();
+  const { toast } = useToast();
+  const [expanded, setExpanded] = useState({});
+  const [zoneForm, setZoneForm] = useState(null);     // null | {zone?, parent_id?}
+  const [sectionForm, setSectionForm] = useState(null); // null | {section?, zone_id?}
+  const [albumForm, setAlbumForm] = useState(null);    // null | {album?, section_id?}
+  const [siteForm, setSiteForm] = useState(false);
+  const [albumOpen, setAlbumOpen] = useState(null);    // id альбома для панели
+
+  const sites = useLoad(() => get('/api/sites'), []);
+  const projects = useLoad(() => get('/api/projects'), []);
+  const contracts = useLoad(() => get('/api/contracts'), []);
+  const tree = useLoad(() => get('/api/object-tree'), null);
+
+  if (sites.loading || tree.loading) return <Loading />;
+
+  const site = (sites.data && sites.data.items && sites.data.items[0]) || null;
+  const data = tree.data || { tree: [], unattached: [], counts: {}, can_edit: false };
+  const canEdit = !!data.can_edit && app.can.editRefs;
+  const { zones, sections } = collect([...(data.tree || []), ...(data.unattached || [])],
+    { zones: [], sections: [] });
+  const counts = data.counts || {};
+
+  const mutate = async (fn, okText) => {
+    try { await fn(); toast(okText, 'ok'); tree.reload(); }
+    catch (e) { toast(errText(e), e && e.status === 409 ? 'warn' : 'err', 9000); tree.reload(); }
+  };
+  const toggle = (n) => setExpanded((p) => ({ ...p, [nodeKey(n)]: p[nodeKey(n)] === false }));
+  const isOpen = (n) => expanded[nodeKey(n)] !== false;
+
+  /* --- рендер узла дерева ------------------------------------------------ */
+  const renderNode = (n, depth) => {
+    const kids = n.children || [];
+    const hasKids = kids.length > 0;
+    const open = isOpen(n);
+    const row = [];
+    if (n.type === 'zone') {
+      row.push(
+        <div className="node" key={nodeKey(n)}>
+          {hasKids
+            ? <button type="button" className="btn sm ghost" onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
+            : <span style={{ width: 26, display: 'inline-block' }} />}
+          <Badge kind="brand">{n.kind || 'зона'}</Badge>
+          <b>{n.name}</b>
+          {n.code && <Badge>{n.code}</Badge>}
+          {!n.is_active && <Badge kind="err">неактивна</Badge>}
+          {n.facts != null && <span className="tiny muted">фактов: {n.facts}</span>}
+          <span className="tiny muted">#{n.id}</span>
+          {canEdit && (
+            <span className="btn-row" style={{ marginLeft: 'auto' }}>
+              <Btn sm onClick={() => setZoneForm({ parent_id: n.id })}>+ ветка</Btn>
+              <Btn sm onClick={() => setSectionForm({ zone_id: n.id })}>+ секция</Btn>
+              <Btn sm kind="ghost" onClick={() => setZoneForm({ zone: n })}>✎</Btn>
+              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить зону «${n.name}»?`)
+                && mutate(() => del(`/api/zones/${n.id}`), 'Зона удалена')}>✕</Btn>
+            </span>
+          )}
+        </div>);
+    } else if (n.type === 'section') {
+      row.push(
+        <div className="node" key={nodeKey(n)}>
+          {hasKids
+            ? <button type="button" className="btn sm ghost" onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
+            : <span style={{ width: 26, display: 'inline-block' }} />}
+          <span style={{ width: 22, display: 'inline-block' }}>📁</span>
+          <b>{n.name}</b>
+          {n.is_subobject && <Badge kind="info">подобъект</Badge>}
+          {n.code && <Badge>{n.code}</Badge>}
+          <span className="tiny muted">альбомов: {n.albums_count != null ? n.albums_count : (n.children || []).length}</span>
+          {n.concrete_volume != null && n.concrete_volume > 0
+            && <span className="tiny muted">бетон: {nf(n.concrete_volume, 1)} м³</span>}
+          {!n.is_active && <Badge kind="err">неактивна</Badge>}
+          {canEdit && (
+            <span className="btn-row" style={{ marginLeft: 'auto' }}>
+              <Btn sm onClick={() => setAlbumForm({ section_id: n.id })}>+ альбом</Btn>
+              <Btn sm kind="ghost" onClick={() => setSectionForm({ section: n })}>✎</Btn>
+              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить секцию «${n.name}»? Если используется — будет деактивирована.`)
+                && mutate(() => del(`/api/work-places/sections/${n.id}`), 'Секция удалена')}>✕</Btn>
+            </span>
+          )}
+        </div>);
+    } else { // album — конечный листик
+      row.push(
+        <div className="node" key={nodeKey(n)}>
+          <span style={{ width: 26, display: 'inline-block' }} />
+          <span style={{ width: 22, display: 'inline-block' }}>📄</span>
+          <a className="album-leaf" onClick={() => setAlbumOpen(n.id)}
+            style={{ cursor: 'pointer', textDecoration: 'none' }}>
+            <b>{n.code}</b>
+          </a>
+          {n.name && <span className="muted">{n.name}</span>}
+          {n.kind && <Badge kind="brand">{n.kind}</Badge>}
+          {n.boq_lines > 0 && <Badge kind="ok">ВОР: {n.boq_lines}</Badge>}
+          {n.concrete_volume > 0 && <span className="tiny muted">{nf(n.concrete_volume, 1)} м³</span>}
+          {n.rebar_positions > 0 && <span className="tiny muted">арм. {n.rebar_positions} поз.</span>}
+          {!n.is_active && <Badge kind="err">неактивен</Badge>}
+          {canEdit && (
+            <span className="btn-row" style={{ marginLeft: 'auto' }}>
+              <Btn sm onClick={() => setAlbumOpen(n.id)}>Открыть</Btn>
+              <Btn sm kind="ghost" onClick={() => setAlbumForm({ album: n })}>✎</Btn>
+              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить альбом «${n.code}»? Если используется — будет деактивирован.`)
+                && mutate(() => del(`/api/work-places/albums/${n.id}`), 'Альбом удалён')}>✕</Btn>
+            </span>
+          )}
+        </div>);
+    }
+    if (hasKids && open) {
+      row.push(<div key={nodeKey(n) + '-kids'} style={{ marginLeft: depth === 0 ? 10 : 18 }}>
+        {kids.map((k) => renderNode(k, depth + 1))}
+      </div>);
+    }
+    return <div key={nodeKey(n) + '-w'}>{row}</div>;
+  };
+
+  return (
+    <div>
+      <PageHeader title="Древо объекта"
+        subtitle={site ? `${site.name} · ${site.code}` : ''}
+        right={canEdit && (
+          <>
+            <Btn icon="+" onClick={() => setZoneForm({})}>Корневая зона</Btn>
+            <Btn kind="primary" icon="+" onClick={() => setSectionForm({})}>Секция</Btn>
+          </>
+        )} />
+
+      {site && (
+        <Card title="Площадка" flat
+          right={app.can.admin && (
+            <Btn sm kind="ghost" icon="✎" onClick={() => setSiteForm(true)}>Править паспорт</Btn>
+          )}>
+          <div className="pill-list">
+            <span className="chip">Заказчик: {site.customer || '—'}</span>
+            <span className="chip">Генподрядчик: {site.general_contractor || '—'}</span>
+            <span className="chip">Сроки: {dmy(site.start_date)} … {dmy(site.end_date)}</span>
+          </div>
+          <div className="small muted" style={{ marginTop: 8 }}>{site.address}</div>
+        </Card>
+      )}
+
+      <div className="grid cols-5" style={{ marginBottom: 12 }}>
+        <Kpi label="Зон (узлов)" value={counts.zones || 0} />
+        <Kpi label="Секций / подобъектов" value={counts.sections || 0} />
+        <Kpi label="Альбомов РД" value={counts.albums || 0}
+          sub="конечные листики древа" />
+        <Kpi label="Проектов" value={(projects.data && projects.data.items || []).length} />
+        <Kpi label="Договоров" value={(contracts.data && contracts.data.items || []).length}
+          sub="финансовый учёт не ведётся" />
+      </div>
+
+      <Card title="Древо объекта"
+        subtitle="Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.">
+        {data.tree && data.tree.length
+          ? data.tree.map((n) => renderNode(n, 0))
+          : <Notice kind="warn">Древо пусто. Добавьте корневую зону.</Notice>}
+        {data.unattached && data.unattached.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div className="tiny muted" style={{ marginBottom: 4 }}>Без привязки к зоне:</div>
+            {data.unattached.map((n) => renderNode(n, 0))}
+          </div>
+        )}
+      </Card>
+
+      <div className="grid cols-2">
+        <Card title="Проекты">
+          <Table compact rows={(projects.data && projects.data.items) || []} empty="Нет проектов" columns={[
+            { key: 'code', title: 'Код' },
+            { key: 'name', title: 'Название' },
+            { key: 'start_date', title: 'Начало', render: (r) => dmy(r.start_date) },
+            { key: 'end_date', title: 'Окончание', render: (r) => dmy(r.end_date) },
+            { key: 'is_active', title: '', render: (r) => (r.is_active ? <Badge kind="ok">активен</Badge> : <Badge>неактивен</Badge>) },
+          ]} />
+        </Card>
+        <Card title="Договоры (справочно)">
+          <Table compact rows={(contracts.data && contracts.data.items) || []} empty="Нет договоров" columns={[
+            { key: 'number', title: 'Номер' },
+            { key: 'subject', title: 'Предмет' },
+            { key: 'project', title: 'Проект' },
+            { key: 'signed_at', title: 'Подписан', render: (r) => dmy(r.signed_at) },
+            { key: 'valid_until', title: 'Действует до', render: (r) => dmy(r.valid_until) },
+          ]} />
+        </Card>
+      </div>
+
+      {zoneForm && (
+        <ZoneForm open zone={zoneForm.zone} parentId={zoneForm.parent_id} zones={zones}
+          onClose={() => setZoneForm(null)}
+          onSave={async (body) => {
+            if (zoneForm.zone) await mutate(() => patch(`/api/zones/${zoneForm.zone.id}`, body), 'Зона обновлена');
+            else await mutate(() => post('/api/zones', body), 'Зона создана');
+            setZoneForm(null);
+          }} />
+      )}
+      {sectionForm && (
+        <SectionForm open item={sectionForm.section} zoneId={sectionForm.zone_id} zones={zones}
+          onClose={() => setSectionForm(null)}
+          onSave={async (body) => {
+            await mutate(sectionForm.section
+              ? () => patch(`/api/work-places/sections/${sectionForm.section.id}`, body)
+              : () => post('/api/work-places/sections', body), 'Секция сохранена');
+            setSectionForm(null);
+          }} />
+      )}
+      {albumForm && (
+        <AlbumForm open item={albumForm.album} sectionId={albumForm.section_id} sections={sections}
+          onClose={() => setAlbumForm(null)}
+          onSave={async (body) => {
+            await mutate(albumForm.album
+              ? () => patch(`/api/work-places/albums/${albumForm.album.id}`, body)
+              : () => post('/api/work-places/albums', body), 'Альбом сохранён');
+            setAlbumForm(null);
+          }} />
+      )}
+      {siteForm && site && (
+        <SiteForm open site={site} onClose={() => setSiteForm(false)}
+          onSave={async (body) => {
+            try { await patch(`/api/sites/${site.id}`, body); toast('Паспорт площадки обновлён', 'ok'); sites.reload(); }
+            catch (e) { toast(errText(e), e && e.status === 409 ? 'warn' : 'err', 8000); }
+            setSiteForm(false);
+          }} />
+      )}
+      {albumOpen != null && (
+        <AlbumDrawer albumId={albumOpen} canEdit={canEdit}
+          onClose={() => { setAlbumOpen(null); tree.reload(); }} />
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Панель альбома: краткая информация + ведомость объёмов работ (ВОР)
+ * ------------------------------------------------------------------ */
+function AlbumDrawer({ albumId, canEdit, onClose }) {
+  const { toast } = useToast();
+  const [d, setD] = useState(null);
+  const [itemForm, setItemForm] = useState(null);   // null | {item?}
+  const load = () => get(`/api/work-places/albums/${albumId}`).then(setD).catch((e) => toast(errText(e), 'err'));
+  useEffect(() => { load(); }, [albumId]);           // eslint-disable-line
+  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), []);
+
+  const mutate = async (fn, okText) => {
+    try { await fn(); toast(okText, 'ok'); load(); }
+    catch (e) { toast(errText(e), e && e.status === 409 ? 'warn' : 'err', 9000); load(); }
+  };
+
+  if (!d) return <Modal open wide onClose={onClose} title="Альбом РД"><Loading /></Modal>;
+
+  const boq = d.boq || [];
+  const plannedSum = boq.reduce((s, x) => s + Number(x.planned_volume || 0), 0);
+  return (
+    <Modal open wide onClose={onClose}
+      title={`Альбом ${d.code}${d.name ? ` — ${d.name}` : ''}`}
+      footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
+      <div className="pill-list" style={{ marginBottom: 8 }}>
+        {d.kind && <span className="chip">Раздел: {d.kind}</span>}
+        {d.section && <span className="chip">Секция: {d.section}</span>}
+        {d.issued_at && <span className="chip">Выдан: {dmy(d.issued_at)}</span>}
+        <span className="chip">Бетон: {nf(d.concrete_volume, 2)} м³</span>
+        <span className="chip">Арматура: {d.rebar_positions} поз. · {nf(d.rebar_planned, 1)} кг</span>
+        {(d.former_codes || []).length > 0
+          && <span className="chip">Прежние шифры: {d.former_codes.join(', ')}</span>}
+      </div>
+
+      <div className="spread" style={{ alignItems: 'center', marginBottom: 6 }}>
+        <h3 style={{ margin: 0 }}>Ведомость объёмов работ</h3>
+        {canEdit && <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>}
+      </div>
+      <Table compact rows={boq} empty="Позиций пока нет — добавьте виды работ и объёмы." columns={[
+        { key: 'work_type', title: 'Вид работы', render: (r) => (<span>{r.work_type}{r.note ? <div className="tiny muted">{r.note}</div> : null}</span>) },
+        { key: 'unit', title: 'Ед.', render: (r) => r.unit || '—' },
+        { key: 'planned_volume', title: 'План', num: true, render: (r) => nf(r.planned_volume, 2) },
+        { key: 'fact_volume', title: 'Факт', num: true, render: (r) => nf(r.fact_volume, 2) },
+        { key: 'percent', title: '%', num: true, render: (r) => (r.percent == null ? '—'
+          : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
+        canEdit && { key: 'act', title: '', render: (r) => (
+          <span className="btn-row">
+            <Btn sm onClick={() => setItemForm({ item: r })}>✎</Btn>
+            <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
+              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}>✕</Btn>
+          </span>
+        ) },
+      ].filter(Boolean)} />
+      <div className="small muted" style={{ marginTop: 6 }}>
+        Позиций: {boq.length} · план всего: {nf(plannedSum, 2)} (в единицах видов работ).
+        Факт считается автоматически из отчётов прорабов по этому альбому.
+      </div>
+
+      {itemForm && (
+        <BoqItemForm open item={itemForm.item} workTypes={(workTypes.data && workTypes.data.items) || []}
+          onClose={() => setItemForm(null)}
+          onSave={async (body) => {
+            await mutate(itemForm.item
+              ? () => patch(`/api/work-places/album-work-items/${itemForm.item.id}`, body)
+              : () => post(`/api/work-places/albums/${albumId}/boq`, body), 'Позиция сохранена');
+            setItemForm(null);
+          }} />
+      )}
+    </Modal>
+  );
+}
+
+function BoqItemForm({ open, onClose, onSave, item, workTypes }) {
+  const [f, setF] = useState({
+    work_type_id: (item && item.work_type_id) || '',
+    planned_volume: (item && item.planned_volume) || 0,
+    note: (item && item.note) || '',
+    sort_order: (item && item.sort_order) || 0,
+    is_active: item ? item.is_active !== false : true,
+  });
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const wt = workTypes.find((w) => String(w.id) === String(f.work_type_id));
+  return (
+    <Modal open={open} onClose={onClose} narrow title={item ? 'Позиция ведомости' : 'Новая работа в альбом'}
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.work_type_id} onClick={() => onSave({
+            work_type_id: Number(f.work_type_id),
+            unit_id: wt ? wt.unit_id : null,
+            planned_volume: Number(f.planned_volume || 0),
+            note: f.note.trim() || null,
+            sort_order: Number(f.sort_order || 0),
+            is_active: !!f.is_active,
+          })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Вид работы *" hint={wt ? `Единица: ${wt.unit || '—'}` : undefined}>
+        <Select value={f.work_type_id} placeholder="— выберите —" onChange={(e) => set('work_type_id', e.target.value)}>
+          {workTypes.map((w) => (
+            <option key={w.id} value={w.id}>{w.name}{w.code ? ` (${w.code})` : ''}</option>
+          ))}
+        </Select>
+      </Field>
+      <div className="grid cols-2">
+        <Field label="Плановый объём"><Num value={f.planned_volume} onChange={(e) => set('planned_volume', e.target.value)} /></Field>
+        <Field label="Порядок"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
+      </div>
+      <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+      <Check label="Позиция активна" checked={f.is_active} onChange={(e) => set('is_active', e.target.checked)} />
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Формы зоны / секции / альбома / паспорта
+ * ------------------------------------------------------------------ */
+function ZoneForm({ open, onClose, onSave, zone, parentId, zones }) {
+  const [f, setF] = useState({
+    name: (zone && zone.name) || '', code: (zone && zone.code) || '',
+    kind: (zone && zone.kind) || '', sort_order: (zone && zone.sort_order) || 0,
+    parent_id: (zone && zone.parent_id) || parentId || '',
+  });
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  return (
+    <Modal open={open} onClose={onClose} narrow title={zone ? `Зона: ${zone.name}` : 'Новая зона'}
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
+            name: f.name.trim(), code: f.code.trim() || null, kind: f.kind.trim() || null,
+            sort_order: Number(f.sort_order || 0),
+            parent_id: f.parent_id ? Number(f.parent_id) : null,
+          })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>
+      <div className="grid cols-2">
+        <Field label="Код"><Input value={f.code} onChange={(e) => set('code', e.target.value)} placeholder="АВК-1" /></Field>
+        <Field label="Тип узла">
+          <Input list="zone-kinds" value={f.kind} onChange={(e) => set('kind', e.target.value)}
+            placeholder="объект / блок / участок" />
+        </Field>
+      </div>
+      <datalist id="zone-kinds">
+        {['объект', 'корпус', 'блок', 'секция', 'участок', 'захватка', 'ярус', 'зона'].map((k) => <option key={k} value={k} />)}
+      </datalist>
+      <Field label="Родительский узел">
+        <Select value={f.parent_id} placeholder="— корень —" onChange={(e) => set('parent_id', e.target.value)}>
+          {zones.filter((z) => !zone || z.id !== zone.id).map((z) => (
+            <option key={z.id} value={z.id}>{z.name}{z.code ? ` (${z.code})` : ''}</option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Порядок сортировки"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
+    </Modal>
+  );
+}
+
+function SectionForm({ open, onClose, onSave, item, zoneId, zones }) {
+  const [f, setF] = useState({
+    name: (item && item.name) || '', code: (item && item.code) || '',
+    zone_id: (item && item.zone_id) || zoneId || '', is_subobject: !!(item && item.is_subobject),
+    sort_order: (item && item.sort_order) || 0, is_active: item ? item.is_active !== false : true,
+  });
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  return (
+    <Modal open={open} onClose={onClose} narrow title={item ? `Секция: ${item.name}` : 'Новая секция / подобъект'}
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
+            name: f.name.trim(), code: f.code.trim() || null,
+            zone_id: f.zone_id ? Number(f.zone_id) : null,
+            is_subobject: !!f.is_subobject, sort_order: Number(f.sort_order || 0),
+            is_active: !!f.is_active,
+          })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Секция 5" /></Field>
+      <div className="grid cols-2">
+        <Field label="Код"><Input value={f.code} onChange={(e) => set('code', e.target.value)} /></Field>
+        <Field label="Ветка древа (зона)">
+          <Select value={f.zone_id} placeholder="—" onChange={(e) => set('zone_id', e.target.value)}>
+            {zones.map((z) => <option key={z.id} value={z.id}>{z.name}{z.code ? ` (${z.code})` : ''}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <Check label="Это подобъект (не секция)" checked={f.is_subobject} onChange={(e) => set('is_subobject', e.target.checked)} />
+      <div className="grid cols-2">
+        <Field label="Порядок"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
+        <Field label=" "><Check label="Активна" checked={f.is_active} onChange={(e) => set('is_active', e.target.checked)} /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+function AlbumForm({ open, onClose, onSave, item, sectionId, sections }) {
+  const [f, setF] = useState({
+    code: (item && item.code) || '', name: (item && item.name) || '', kind: (item && item.kind) || 'КЖ',
+    section_id: (item && item.section_id) || sectionId || '', former_codes: ((item && item.former_codes) || []).join(', '),
+    issued_at: (item && item.issued_at) || '', sort_order: (item && item.sort_order) || 0,
+    is_active: item ? item.is_active !== false : true,
+  });
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const normalized = f.code.trim().toUpperCase().replace(/^([А-ЯA-Z]+)\s*(\d)/, '$1-$2');
+  return (
+    <Modal open={open} onClose={onClose} title={item ? `Альбом: ${item.code}` : 'Новый альбом РД'}
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.code.trim()} onClick={() => onSave({
+            code: f.code.trim(), name: f.name.trim() || null, kind: f.kind.trim() || null,
+            section_id: f.section_id ? Number(f.section_id) : null,
+            former_codes: f.former_codes.split(',').map((x) => x.trim()).filter(Boolean),
+            issued_at: f.issued_at || null, sort_order: Number(f.sort_order || 0),
+            is_active: !!f.is_active,
+          })}>Сохранить</Btn>
+        </>
+      )}>
+      <div className="grid cols-2">
+        <Field label="Шифр альбома *" hint={`Сервер нормализует: ${normalized}`}>
+          <Input value={f.code} onChange={(e) => set('code', e.target.value)} placeholder="КЖ 15.1" />
+        </Field>
+        <Field label="Раздел">
+          <Input list="album-kinds" value={f.kind} onChange={(e) => set('kind', e.target.value)} placeholder="КЖ / КМ / АР" />
+        </Field>
+      </div>
+      <datalist id="album-kinds">
+        {['КЖ', 'КМ', 'АР', 'ОВ', 'ВК', 'ЭОМ', 'СС', 'ТХ'].map((k) => <option key={k} value={k} />)}
+      </datalist>
+      <Field label="Название альбома"><Input value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>
+      <div className="grid cols-3">
+        <Field label="Секция / подобъект (ветка древа)">
+          <Select value={f.section_id} placeholder="—" onChange={(e) => set('section_id', e.target.value)}>
+            {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Дата выдачи"><DateInput value={f.issued_at || ''} onChange={(e) => set('issued_at', e.target.value)} /></Field>
+        <Field label="Порядок"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
+      </div>
+      <Field label="Прежние шифры (через запятую)" hint="Участвуют в поиске и в отчётах как «ранее …»">
+        <Input value={f.former_codes} onChange={(e) => set('former_codes', e.target.value)} placeholder="КЖ-29, КЖ 29" />
+      </Field>
+      <Check label="Активен" checked={f.is_active} onChange={(e) => set('is_active', e.target.checked)} />
+    </Modal>
+  );
+}
+
+function SiteForm({ open, onClose, onSave, site }) {
+  const [f, setF] = useState({
+    name: site.name || '', code: site.code || '', address: site.address || '',
+    customer: site.customer || '', general_contractor: site.general_contractor || '',
+    start_date: site.start_date || '', end_date: site.end_date || '',
+    description: site.description || '', is_active: site.is_active !== false,
+  });
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  return (
+    <Modal open={open} onClose={onClose} title="Паспорт площадки"
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
+            name: f.name.trim(), code: f.code.trim() || null, address: f.address.trim() || null,
+            customer: f.customer.trim() || null, general_contractor: f.general_contractor.trim() || null,
+            start_date: f.start_date || null, end_date: f.end_date || null,
+            description: f.description.trim() || null, is_active: f.is_active,
+          })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Название объекта *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>
+      <div className="grid cols-2">
+        <Field label="Код"><Input value={f.code} onChange={(e) => set('code', e.target.value)} placeholder="ГОР-АВК" /></Field>
+        <Field label="Сроки строительства">
+          <div className="btn-row" style={{ gap: 6 }}>
+            <DateInput value={f.start_date || ''} onChange={(e) => set('start_date', e.target.value)} />
+            <span className="muted">…</span>
+            <DateInput value={f.end_date || ''} onChange={(e) => set('end_date', e.target.value)} />
+          </div>
+        </Field>
+      </div>
+      <Field label="Заказчик"><Input value={f.customer} onChange={(e) => set('customer', e.target.value)} /></Field>
+      <Field label="Генподрядчик"><Input value={f.general_contractor} onChange={(e) => set('general_contractor', e.target.value)} /></Field>
+      <Field label="Адрес"><Input value={f.address} onChange={(e) => set('address', e.target.value)} /></Field>
+      <Field label="Описание"><Area rows={3} value={f.description} onChange={(e) => set('description', e.target.value)} /></Field>
+      <Check checked={f.is_active} onChange={(e) => set('is_active', e.target.checked)}>Объект активен</Check>
+    </Modal>
+  );
+}

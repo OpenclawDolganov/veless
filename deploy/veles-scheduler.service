@@ -1,0 +1,35 @@
+# =============================================================================
+#  «ВелесстройМонтаж» — планировщик (отдельная единица systemd)
+#  Задачи: напоминания о просроченных отчётах, ночной бэкап БД,
+#          алерты о недоставленных уведомлениях (каждые 30 мин).
+#  Установка:  sudo cp deploy/veles-scheduler.service /etc/systemd/system/
+#              sudo systemctl daemon-reload
+#              sudo systemctl enable --now veles-scheduler
+#  Пути рассчитаны на установку в /opt/veles (см. deploy/install-ubuntu.sh).
+#  В /opt/veles/.env держите RUN_SCHEDULER=0, чтобы API-процесс НЕ дублировал
+#  планировщик; эта единица включает его переменной Environment ниже.
+# =============================================================================
+[Unit]
+Description=VelesstroyMontazh scheduler (overdue reminders, backups, alerts)
+After=network-online.target veles.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=veles
+Group=veles
+WorkingDirectory=/opt/veles/backend
+EnvironmentFile=-/opt/veles/.env
+Environment=PYTHONUNBUFFERED=1 RUN_SCHEDULER=1
+ExecStart=/opt/veles/backend/.venv/bin/python -m app.services.scheduler
+Restart=always
+RestartSec=5
+# --- безопасность (как у veles.service) ---------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/veles/backend/data
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

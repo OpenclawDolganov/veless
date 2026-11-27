@@ -1,0 +1,3 @@
+# Зависимости нагрузочного тестирования (Задача 7, этап 3).
+# Ставятся в окружение бэкенда: backend/.venv/bin/pip install -r loadtest/requirements.txt
+locust>=2.29

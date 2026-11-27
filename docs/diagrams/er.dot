@@ -1,0 +1,66 @@
+// ER-диаграмма «ВелесстройМонтаж» (сгенерировано из схемы БД: 44 таблиц, 103 FK)
+digraph ER {
+  graph [rankdir=LR, fontname="DejaVu Sans", labelloc=t, fontsize=20, label="ВелесстройМонтаж · ER-диаграмма (44 таблицы, 103 FK)"];
+  node [shape=record, fontname="DejaVu Sans", fontsize=10, style=filled];
+  edge [fontname="DejaVu Sans", fontsize=8, color="#5b6b82", arrowsize=.7];
+  subgraph cluster_org { label="Организации и персонал"; style=rounded; color="#c3ccd8"; bgcolor="#e8f1fb";
+    organizations [label="{organizations|<id> id|<created_at> created_at}", fillcolor=white];
+    positions [label="{positions|<id> id}", fillcolor=white];
+    specialities [label="{specialities|<id> id}", fillcolor=white];
+    workers [label="{workers|<id> id|<full_name> full_name|<created_at> created_at}", fillcolor=white];
+    users [label="{users|<id> id|<username> username|<full_name> full_name|<role> role|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_struct { label="Структура объекта"; style=rounded; color="#c3ccd8"; bgcolor="#eaf7ee";
+    sites [label="{sites|<id> id}", fillcolor=white];
+    projects [label="{projects|<id> id}", fillcolor=white];
+    contracts [label="{contracts|<id> id}", fillcolor=white];
+    zones [label="{zones|<id> id}", fillcolor=white];
+    sections [label="{sections|<id> id}", fillcolor=white];
+    drawing_albums [label="{drawing_albums|<id> id}", fillcolor=white];
+    concrete_structures [label="{concrete_structures|<id> id|<volume> volume|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_refs { label="Нормативные справочники"; style=rounded; color="#c3ccd8"; bgcolor="#fdf6e3";
+    units [label="{units|<id> id}", fillcolor=white];
+    work_types [label="{work_types|<id> id}", fillcolor=white];
+    material_types [label="{material_types|<id> id}", fillcolor=white];
+    materials [label="{materials|<id> id}", fillcolor=white];
+    machinery_types [label="{machinery_types|<id> id}", fillcolor=white];
+    machinery [label="{machinery|<id> id}", fillcolor=white];
+    rebar_positions [label="{rebar_positions|<id> id|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_prod { label="Планы и факты выполнения"; style=rounded; color="#c3ccd8"; bgcolor="#f3eafb";
+    work_plans [label="{work_plans|<id> id|<status> status|<created_at> created_at}", fillcolor=white];
+    work_facts [label="{work_facts|<id> id|<shift> shift|<volume> volume|<status> status|<created_at> created_at}", fillcolor=white];
+    fact_workers [label="{fact_workers|<id> id|<hours> hours}", fillcolor=white];
+    fact_machinery [label="{fact_machinery|<id> id}", fillcolor=white];
+    fact_materials [label="{fact_materials|<id> id}", fillcolor=white];
+    fact_rebar_items [label="{fact_rebar_items|<id> id}", fillcolor=white];
+    shop_records [label="{shop_records|<id> id|<shift> shift|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_daily { label="Ежедневный отчёт прораба"; style=rounded; color="#c3ccd8"; bgcolor="#fdeaea";
+    shift_reports [label="{shift_reports|<id> id|<report_date> report_date|<shift> shift|<status> status|<created_at> created_at}", fillcolor=white];
+    shift_rollcall [label="{shift_rollcall|<id> id|<present> present|<hours> hours}", fillcolor=white];
+    shift_work_items [label="{shift_work_items|<id> id|<volume> volume|<status> status|<hours> hours}", fillcolor=white];
+    shift_work_rebar_items [label="{shift_work_rebar_items|<id> id}", fillcolor=white];
+    shift_work_workers [label="{shift_work_workers|<id> id|<hours> hours}", fillcolor=white];
+    shift_material_items [label="{shift_material_items|<id> id}", fillcolor=white];
+    shift_machinery_items [label="{shift_machinery_items|<id> id}", fillcolor=white];
+    photos_archive [label="{photos_archive|<id> id|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_sign { label="Подписи, аудит, уведомления"; style=rounded; color="#c3ccd8"; bgcolor="#eef2f7";
+    signature_certificates [label="{signature_certificates|<id> id|<status> status|<created_at> created_at}", fillcolor=white];
+    signature_history [label="{signature_history|<id> id|<data_hash> data_hash|<created_at> created_at}", fillcolor=white];
+    audit_log [label="{audit_log|<id> id|<username> username|<action> action}", fillcolor=white];
+    notifications [label="{notifications|<id> id|<created_at> created_at}", fillcolor=white];
+    background_tasks [label="{background_tasks|<id> id|<created_at> created_at}", fillcolor=white];
+  }
+  subgraph cluster_rc { label="Центр отчётов"; style=rounded; color="#c3ccd8"; bgcolor="#e8fbf6";
+    report_templates [label="{report_templates|<id> id|<created_at> created_at}", fillcolor=white];
+    report_schedules [label="{report_schedules|<id> id|<created_at> created_at}", fillcolor=white];
+    report_deliveries [label="{report_deliveries|<id> id|<status> status}", fillcolor=white];
+  }
+  subgraph cluster_tg { label="Telegram-бот"; style=rounded; color="#c3ccd8"; bgcolor="#e8f8fd";
+    telegram_links [label="{telegram_links|<id> id|<created_at> created_at}", fillcolor=white];
+    telegram_link_codes [label="{telegram_link_codes|<id> id}", fillcolor=white];
+  }
+}

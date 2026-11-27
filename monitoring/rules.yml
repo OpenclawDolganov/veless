@@ -1,0 +1,27 @@
+# Базовые алерты veles.
+groups:
+  - name: veles.alerts
+    rules:
+      - alert: VelesApiDown
+        expr: up{job="veles-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "veles API недоступен (scrape /metrics не отвечает)"
+      - alert: VelesHighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 задержки API > 2 с за последние 5 минут"
+      - alert: VelesHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "доля 5xx ответов API > 5 % за последние 5 минут"

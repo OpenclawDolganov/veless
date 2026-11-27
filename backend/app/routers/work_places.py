@@ -1,0 +1,515 @@
+"""Место выполнения работ (модуль 3.3, этап 2): секции 1–4 и подобъекты,
+альбомы РД с текущим и прежним шифром, объёмы бетона из вкладки «Свод».
+
+Страница /work-places (CRUD инженера), страница /concrete.
+"""
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..audit import write_audit
+from ..database import get_db
+from ..deps import get_or_404
+from ..models import (
+    AlbumWorkItem,
+    ConcreteStructure,
+    DrawingAlbum,
+    RebarPosition,
+    Section,
+    Site,
+    Unit,
+    WorkFact,
+    WorkType,
+    Zone,
+)
+from ..schemas import AlbumIn, AlbumWorkItemIn, SectionIn
+from ..security import EDIT_REF_ROLES, current_user, require_roles
+from ..services.rebar import normalize_album_code
+
+router = APIRouter(tags=["work-places"])
+DbDep = Annotated[Session, Depends(get_db)]
+
+
+def _clean_former_codes(raw: list[str] | None, code: str | None = None) -> list[str]:
+    """Прежние шифры альбома: нормализация + защита от дублей и самоповтора."""
+    out: list[str] = []
+    for x in (raw or []):
+        n = normalize_album_code(x)
+        if n and n != code and n not in out:
+            out.append(n)
+    return out
+
+
+def album_dict(a: DrawingAlbum, db: Session | None = None) -> dict:
+    d = {
+        "id": a.id, "site_id": a.site_id, "code": a.code, "name": a.name, "kind": a.kind,
+        "former_codes": a.former_codes or [], "section_id": a.section_id,
+        "section": a.section.name if a.section else None,
+        "issued_at": a.issued_at.isoformat() if a.issued_at else None,
+        "sort_order": a.sort_order, "is_active": a.is_active,
+    }
+    if db is not None:
+        d["concrete_volume"] = round(float(db.scalar(
+            select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
+            .where(ConcreteStructure.album_id == a.id)) or 0), 2)
+        d["rebar_positions"] = db.scalar(select(func.count(RebarPosition.id))
+                                        .where(RebarPosition.album_id == a.id)) or 0
+        d["rebar_planned"] = round(float(db.scalar(
+            select(func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
+            .where(RebarPosition.album_id == a.id)) or 0), 1)
+    return d
+
+
+def section_dict(s: Section, db: Session | None = None) -> dict:
+    d = {
+        "id": s.id, "site_id": s.site_id, "name": s.name, "code": s.code,
+        "is_subobject": s.is_subobject, "sort_order": s.sort_order, "is_active": s.is_active,
+        "zone_id": s.zone_id, "zone": s.zone.name if s.zone else None,
+    }
+    if db is not None:
+        d["albums"] = db.scalar(select(func.count(DrawingAlbum.id))
+                                .where(DrawingAlbum.section_id == s.id)) or 0
+        d["concrete_volume"] = round(float(db.scalar(
+            select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
+            .where(ConcreteStructure.section_id == s.id)) or 0), 2)
+    return d
+
+
+@router.get("/work-places")
+def work_places(db: DbDep, user=Depends(current_user), site_id: int | None = None,
+                with_stats: bool = True):
+    """Места выполнения работ: секции/подобъекты и альбомы РД."""
+    site = db.get(Site, site_id) if site_id else db.scalar(select(Site).order_by(Site.id))
+    if not site:
+        return {"site": None, "sections": [], "albums": []}
+    sections = list(db.scalars(select(Section).where(Section.site_id == site.id)
+                              .order_by(Section.sort_order, Section.id)).all())
+    albums = list(db.scalars(select(DrawingAlbum).where(DrawingAlbum.site_id == site.id)
+                            .order_by(DrawingAlbum.code)).all())
+    return {
+        "site": {"id": site.id, "name": site.name},
+        "sections": [section_dict(s, db if with_stats else None) for s in sections],
+        "albums": [album_dict(a, db if with_stats else None) for a in albums],
+        "can_edit": user.role in EDIT_REF_ROLES,
+    }
+
+
+@router.get("/work-places/albums")
+def albums(db: DbDep, user=Depends(current_user), section_id: int | None = None,
+           search: str | None = None, active: bool | None = True):
+    q = select(DrawingAlbum)
+    if section_id:
+        q = q.where(DrawingAlbum.section_id == section_id)
+    if active is not None:
+        q = q.where(DrawingAlbum.is_active.is_(active))
+    items = list(db.scalars(q.order_by(DrawingAlbum.code)).all())
+    if search:
+        s = search.strip().casefold()
+        code_q = normalize_album_code(search)      # «кж 15.10» ищет альбом «КЖ-15.10»
+        items = [a for a in items
+                 if s in (a.code or "").casefold() or s in (a.name or "").casefold()
+                 or (code_q and (code_q == a.code
+                                 or code_q in [normalize_album_code(f)
+                                               for f in (a.former_codes or [])]))
+                 or any(s in (f or "").casefold() for f in (a.former_codes or []))]
+    return {"items": [album_dict(a) for a in items], "count": len(items)}
+
+
+@router.post("/work-places/sections", status_code=status.HTTP_201_CREATED)
+def create_section(payload: SectionIn, request: Request, db: DbDep,
+                   admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    site = db.scalar(select(Site).order_by(Site.id))
+    if not site:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Не определён объект")
+    name = payload.name.strip()
+    if db.scalar(select(Section).where(Section.site_id == site.id, Section.name == name)):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Секция «{name}» уже существует")
+    if payload.zone_id:
+        get_or_404(db, Zone, payload.zone_id, "Зона")
+    s = Section(site_id=site.id, name=name, code=payload.code, zone_id=payload.zone_id,
+                is_subobject=payload.is_subobject, sort_order=payload.sort_order,
+                is_active=payload.is_active)
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    write_audit(db, action="section_create", user=admin, request=request, entity="section",
+                entity_id=s.id, detail={"name": name})
+    return section_dict(s, db)
+
+
+@router.patch("/work-places/sections/{sid}")
+def update_section(sid: int, payload: SectionIn, request: Request, db: DbDep,
+                   admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    s = get_or_404(db, Section, sid, "Секция")
+    name = payload.name.strip()
+    dup = db.scalar(select(Section).where(Section.site_id == s.site_id, Section.name == name,
+                                          Section.id != sid))
+    if dup:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Секция «{name}» уже существует")
+    before = {"name": s.name, "code": s.code, "zone_id": s.zone_id,
+              "is_subobject": s.is_subobject, "is_active": s.is_active}
+    s.name, s.code, s.zone_id = name, payload.code, payload.zone_id
+    s.is_subobject, s.sort_order, s.is_active = payload.is_subobject, payload.sort_order, payload.is_active
+    db.commit()
+    write_audit(db, action="section_update", user=admin, request=request, entity="section",
+                entity_id=sid, detail={"before": before, "after": {"name": s.name}})
+    return section_dict(s, db)
+
+
+@router.delete("/work-places/sections/{sid}")
+def delete_section(sid: int, request: Request, db: DbDep,
+                   admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    s = get_or_404(db, Section, sid, "Секция")
+    used = {
+        "work_facts": db.scalar(select(func.count(WorkFact.id)).where(WorkFact.section_id == sid)) or 0,
+        "albums": db.scalar(select(func.count(DrawingAlbum.id)).where(DrawingAlbum.section_id == sid)) or 0,
+        "concrete": db.scalar(select(func.count(ConcreteStructure.id))
+                             .where(ConcreteStructure.section_id == sid)) or 0,
+        "rebar": db.scalar(select(func.count(RebarPosition.id)).where(RebarPosition.section_id == sid)) or 0,
+    }
+    if any(used.values()):
+        s.is_active = False
+        db.commit()
+        write_audit(db, action="section_deactivate", user=admin, request=request,
+                    entity="section", entity_id=sid, detail=used)
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Секция используется ({used}) — выполнена деактивация")
+    db.delete(s)
+    db.commit()
+    write_audit(db, action="section_delete", user=admin, request=request, entity="section", entity_id=sid)
+    return {"ok": True, "deleted": sid}
+
+
+@router.post("/work-places/albums", status_code=status.HTTP_201_CREATED)
+def create_album(payload: AlbumIn, request: Request, db: DbDep,
+                 admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    site = db.scalar(select(Site).order_by(Site.id))
+    if not site:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Не определён объект")
+    code = normalize_album_code(payload.code)
+    if not code:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Пустой шифр альбома")
+    if db.scalar(select(DrawingAlbum).where(DrawingAlbum.site_id == site.id, DrawingAlbum.code == code)):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Альбом с шифром «{code}» уже есть")
+    # шифр не должен конфликтовать с «прежними» других альбомов
+    for a in db.scalars(select(DrawingAlbum)).all():
+        if code in [normalize_album_code(x) for x in (a.former_codes or [])]:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"Шифр «{code}» числится прежним у альбома {a.code}")
+    if payload.section_id:
+        get_or_404(db, Section, payload.section_id, "Секция")
+    a = DrawingAlbum(site_id=site.id, code=code, name=payload.name, section_id=payload.section_id,
+                     former_codes=_clean_former_codes(payload.former_codes, code),
+                     kind=payload.kind or code.split("-")[0],
+                     issued_at=payload.issued_at, sort_order=payload.sort_order,
+                     is_active=payload.is_active)
+    db.add(a)
+    db.commit()
+    db.refresh(a)
+    write_audit(db, action="album_create", user=admin, request=request, entity="album",
+                entity_id=a.id, detail={"code": code})
+    return album_dict(a, db)
+
+
+@router.patch("/work-places/albums/{aid}")
+def update_album(aid: int, payload: AlbumIn, request: Request, db: DbDep,
+                 admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    code = normalize_album_code(payload.code)
+    before = {"code": a.code, "name": a.name, "former_codes": a.former_codes,
+              "section_id": a.section_id}
+    dup = db.scalar(select(DrawingAlbum).where(DrawingAlbum.code == code, DrawingAlbum.id != aid))
+    if dup:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Шифр «{code}» уже используется")
+    a.code = code
+    a.name = payload.name
+    a.section_id = payload.section_id
+    a.former_codes = _clean_former_codes(payload.former_codes, code)
+    a.kind = payload.kind or a.kind
+    a.issued_at = payload.issued_at
+    a.sort_order = payload.sort_order
+    a.is_active = payload.is_active
+    db.commit()
+    # позиции свода и журнал наследуют актуальный шифр
+    db.query(RebarPosition).filter(RebarPosition.album_id == aid).update({"album_code": code})
+    db.commit()
+    write_audit(db, action="album_update", user=admin, request=request, entity="album",
+                entity_id=aid, detail={"before": before, "after": {"code": code,
+                                                                   "former_codes": a.former_codes}})
+    return album_dict(a, db)
+
+
+@router.delete("/work-places/albums/{aid}")
+def delete_album(aid: int, request: Request, db: DbDep,
+                 admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    used = {
+        "work_facts": db.scalar(select(func.count(WorkFact.id)).where(WorkFact.album_id == aid)) or 0,
+        "rebar": db.scalar(select(func.count(RebarPosition.id)).where(RebarPosition.album_id == aid)) or 0,
+        "concrete": db.scalar(select(func.count(ConcreteStructure.id))
+                             .where(ConcreteStructure.album_id == aid)) or 0,
+    }
+    if any(used.values()):
+        a.is_active = False
+        db.commit()
+        write_audit(db, action="album_deactivate", user=admin, request=request,
+                    entity="album", entity_id=aid, detail=used)
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Альбом используется ({used}) — выполнена деактивация")
+    # каскад: позиции ведомости объёмов принадлежат альбому
+    db.query(AlbumWorkItem).filter(AlbumWorkItem.album_id == aid).delete()
+    db.delete(a)
+    db.commit()
+    write_audit(db, action="album_delete", user=admin, request=request, entity="album", entity_id=aid)
+    return {"ok": True, "deleted": aid}
+
+
+# --------------------------------------------------------------------------- #
+# Древо объекта: зоны → секции → альбомы РД (листики) + ведомость объёмов
+# --------------------------------------------------------------------------- #
+def _album_stats_map(db: Session, album_ids: list[int]) -> dict[int, dict]:
+    """Сводка по альбомам одним набором групповых запросов (для дерева)."""
+    if not album_ids:
+        return {}
+    ids = tuple(album_ids)
+    concrete = dict(db.execute(
+        select(ConcreteStructure.album_id, func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
+        .where(ConcreteStructure.album_id.in_(ids)).group_by(ConcreteStructure.album_id)).all())
+    rebar_pos = dict(db.execute(
+        select(RebarPosition.album_id, func.count(RebarPosition.id))
+        .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id)).all())
+    rebar_w = dict(db.execute(
+        select(RebarPosition.album_id, func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
+        .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id)).all())
+    boq_lines = dict(db.execute(
+        select(AlbumWorkItem.album_id, func.count(AlbumWorkItem.id))
+        .where(AlbumWorkItem.album_id.in_(ids), AlbumWorkItem.is_active.is_(True))
+        .group_by(AlbumWorkItem.album_id)).all())
+    planned = dict(db.execute(
+        select(AlbumWorkItem.album_id, func.coalesce(func.sum(AlbumWorkItem.planned_volume), 0.0))
+        .where(AlbumWorkItem.album_id.in_(ids), AlbumWorkItem.is_active.is_(True))
+        .group_by(AlbumWorkItem.album_id)).all())
+    fact_vol = dict(db.execute(
+        select(WorkFact.album_id, func.coalesce(func.sum(WorkFact.volume), 0.0))
+        .where(WorkFact.album_id.in_(ids)).group_by(WorkFact.album_id)).all())
+    out: dict[int, dict] = {}
+    for aid in album_ids:
+        out[aid] = {
+            "concrete_volume": round(float(concrete.get(aid, 0) or 0), 2),
+            "rebar_positions": int(rebar_pos.get(aid, 0) or 0),
+            "rebar_planned": round(float(rebar_w.get(aid, 0) or 0), 1),
+            "boq_lines": int(boq_lines.get(aid, 0) or 0),
+            "planned_total": round(float(planned.get(aid, 0) or 0), 2),
+            "fact_volume": round(float(fact_vol.get(aid, 0) or 0), 2),
+        }
+    return out
+
+
+@router.get("/object-tree")
+def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = None,
+                with_stats: bool = True, include_inactive: bool = False):
+    """Единое древо объекта: зоны (ветки) → секции (уровень) → альбомы РД (листики).
+
+    Альбом — конечный листик ветки; у листика краткая сводка (бетон/арматура/
+    число позиций ведомости). Секции и альбомы без привязки попадают в `unattached`.
+    """
+    site = db.get(Site, site_id) if site_id else db.scalar(select(Site).order_by(Site.id))
+    can_edit = user.role in EDIT_REF_ROLES
+    if not site:
+        return {"site": None, "tree": [], "unattached": [], "can_edit": can_edit}
+
+    zq = select(Zone).where(Zone.site_id == site.id)
+    sq = select(Section).where(Section.site_id == site.id)
+    aq = select(DrawingAlbum).where(DrawingAlbum.site_id == site.id)
+    if not include_inactive:
+        zq = zq.where(Zone.is_active.is_(True))
+        sq = sq.where(Section.is_active.is_(True))
+        aq = aq.where(DrawingAlbum.is_active.is_(True))
+    zones = list(db.scalars(zq.order_by(Zone.sort_order, Zone.id)).all())
+    sections = list(db.scalars(sq.order_by(Section.sort_order, Section.id)).all())
+    albums = list(db.scalars(aq.order_by(DrawingAlbum.sort_order, DrawingAlbum.code)).all())
+
+    stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
+    # факты/объём по зонам (для веток)
+    zone_stats: dict[int, dict] = {}
+    if with_stats:
+        for zid, c, v in db.execute(
+                select(WorkFact.zone_id, func.count(WorkFact.id),
+                       func.coalesce(func.sum(WorkFact.volume), 0.0))
+                .group_by(WorkFact.zone_id)).all():
+            if zid:
+                zone_stats[zid] = {"facts": int(c), "volume": round(float(v or 0), 2)}
+
+    zones_by_parent: dict[int | None, list[Zone]] = {}
+    for z in zones:
+        zones_by_parent.setdefault(z.parent_id, []).append(z)
+    sections_by_zone: dict[int, list[Section]] = {}
+    orphan_sections: list[Section] = []
+    zone_ids = {z.id for z in zones}
+    for s in sections:
+        if s.zone_id is not None and s.zone_id in zone_ids:
+            sections_by_zone.setdefault(s.zone_id, []).append(s)
+        else:
+            orphan_sections.append(s)
+    albums_by_section: dict[int, list[DrawingAlbum]] = {}
+    orphan_albums: list[DrawingAlbum] = []
+    section_ids = {s.id for s in sections}
+    for a in albums:
+        if a.section_id is not None and a.section_id in section_ids:
+            albums_by_section.setdefault(a.section_id, []).append(a)
+        else:
+            orphan_albums.append(a)
+
+    def album_node(a: DrawingAlbum) -> dict:
+        n = {"type": "album", "id": a.id, "code": a.code, "name": a.name, "kind": a.kind,
+             "section_id": a.section_id, "former_codes": a.former_codes or [],
+             "issued_at": a.issued_at.isoformat() if a.issued_at else None,
+             "is_active": a.is_active, "children": []}
+        if with_stats:
+            n.update(stats.get(a.id, {}))
+        return n
+
+    def section_node(s: Section) -> dict:
+        kids = [album_node(a) for a in albums_by_section.get(s.id, [])]
+        n = {"type": "section", "id": s.id, "name": s.name, "code": s.code,
+             "is_subobject": s.is_subobject, "zone_id": s.zone_id,
+             "sort_order": s.sort_order, "is_active": s.is_active, "children": kids}
+        if with_stats:
+            n["albums_count"] = len(kids)
+            n["concrete_volume"] = round(float(db.scalar(
+                select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
+                .where(ConcreteStructure.section_id == s.id)) or 0), 2)
+        return n
+
+    def zone_node(z: Zone) -> dict:
+        child_zones = [zone_node(c) for c in zones_by_parent.get(z.id, [])]
+        child_sections = [section_node(s) for s in sections_by_zone.get(z.id, [])]
+        n = {"type": "zone", "id": z.id, "name": z.name, "code": z.code, "kind": z.kind,
+             "parent_id": z.parent_id, "sort_order": z.sort_order, "is_active": z.is_active,
+             "children": child_zones + child_sections}
+        if with_stats:
+            st = zone_stats.get(z.id)
+            if st is None:
+                # агрегат от потомков-зон
+                agg_f = sum(c.get("facts", 0) for c in child_zones)
+                agg_v = round(sum(c.get("volume", 0) for c in child_zones), 2)
+                st = {"facts": agg_f, "volume": agg_v}
+            n.update(st)
+        return n
+
+    roots = [zone_node(z) for z in zones
+             if z.parent_id is None or z.parent_id not in zone_ids]
+    unattached = ([section_node(s) for s in orphan_sections]
+                  + [album_node(a) for a in orphan_albums])
+    return {
+        "site": {"id": site.id, "name": site.name, "code": site.code},
+        "tree": roots, "unattached": unattached, "can_edit": can_edit,
+        "counts": {"zones": len(zones), "sections": len(sections), "albums": len(albums)},
+    }
+
+
+def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
+    unit = it.unit or (it.work_type.unit if it.work_type else None)
+    fact = round(float(db.scalar(
+        select(func.coalesce(func.sum(WorkFact.volume), 0.0))
+        .where(WorkFact.album_id == it.album_id,
+               WorkFact.work_type_id == it.work_type_id)) or 0), 2)
+    planned = round(float(it.planned_volume or 0), 2)
+    return {
+        "id": it.id, "album_id": it.album_id, "work_type_id": it.work_type_id,
+        "work_type": it.work_type.name if it.work_type else None,
+        "work_type_code": it.work_type.code if it.work_type else None,
+        "unit_id": it.unit_id, "unit": unit.name if unit else None,
+        "planned_volume": planned, "fact_volume": fact,
+        "percent": round(fact / planned * 100, 1) if planned else None,
+        "note": it.note, "sort_order": it.sort_order, "is_active": it.is_active,
+    }
+
+
+def _album_boq(db: Session, album_id: int) -> list[dict]:
+    items = list(db.scalars(
+        select(AlbumWorkItem).where(AlbumWorkItem.album_id == album_id)
+        .order_by(AlbumWorkItem.sort_order, AlbumWorkItem.id)).all())
+    return [_boq_item_dict(it, db) for it in items]
+
+
+@router.get("/work-places/albums/{aid}")
+def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
+    """Альбом РД: краткая информация + ведомость объёмов работ (план/факт)."""
+    a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    d = album_dict(a, db)
+    d["boq"] = _album_boq(db, aid)
+    d["can_edit"] = user.role in EDIT_REF_ROLES
+    return d
+
+
+@router.post("/work-places/albums/{aid}/boq", status_code=status.HTTP_201_CREATED)
+def add_boq_item(aid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep,
+                 admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работы")
+    dup = db.scalar(select(AlbumWorkItem).where(
+        AlbumWorkItem.album_id == aid, AlbumWorkItem.work_type_id == payload.work_type_id))
+    if dup:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Вид работы «{wt.name}» уже есть в ведомости альбома")
+    if payload.unit_id:
+        get_or_404(db, Unit, payload.unit_id, "Единица измерения")
+    it = AlbumWorkItem(album_id=aid, work_type_id=payload.work_type_id,
+                       unit_id=payload.unit_id or wt.unit_id,
+                       planned_volume=payload.planned_volume, note=payload.note,
+                       sort_order=payload.sort_order, is_active=payload.is_active)
+    db.add(it)
+    db.commit()
+    db.refresh(it)
+    write_audit(db, action="album_boq_create", user=admin, request=request,
+                entity="album_work_item", entity_id=it.id,
+                detail={"album_id": aid, "work_type_id": it.work_type_id,
+                        "planned_volume": it.planned_volume})
+    return _boq_item_dict(it, db)
+
+
+@router.patch("/work-places/album-work-items/{iid}")
+def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep,
+                    admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
+    if payload.work_type_id != it.work_type_id:
+        dup = db.scalar(select(AlbumWorkItem).where(
+            AlbumWorkItem.album_id == it.album_id,
+            AlbumWorkItem.work_type_id == payload.work_type_id,
+            AlbumWorkItem.id != iid))
+        if dup:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Такой вид работы уже есть в ведомости этого альбома")
+    before = {"work_type_id": it.work_type_id, "planned_volume": it.planned_volume,
+              "note": it.note}
+    it.work_type_id = payload.work_type_id
+    it.unit_id = payload.unit_id
+    it.planned_volume = payload.planned_volume
+    it.note = payload.note
+    it.sort_order = payload.sort_order
+    it.is_active = payload.is_active
+    db.commit()
+    db.refresh(it)
+    write_audit(db, action="album_boq_update", user=admin, request=request,
+                entity="album_work_item", entity_id=iid,
+                detail={"before": before,
+                        "after": {"work_type_id": it.work_type_id,
+                                  "planned_volume": it.planned_volume}})
+    return _boq_item_dict(it, db)
+
+
+@router.delete("/work-places/album-work-items/{iid}")
+def delete_boq_item(iid: int, request: Request, db: DbDep,
+                    admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
+    aid = it.album_id
+    db.delete(it)
+    db.commit()
+    write_audit(db, action="album_boq_delete", user=admin, request=request,
+                entity="album_work_item", entity_id=iid, detail={"album_id": aid})
+    return {"ok": True, "deleted": iid}

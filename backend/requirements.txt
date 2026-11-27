@@ -1,0 +1,37 @@
+# ВелесстройМонтаж — backend (Python 3.11+)
+# Ядро
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-multipart==0.0.20
+
+# БД / ORM (SQLite — локально, PostgreSQL — прод-контур)
+SQLAlchemy==2.0.36
+psycopg2-binary==2.9.10 ; platform_python_implementation == "CPython"
+alembic==1.14.0
+
+# Безопасность
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+PyJWT==2.10.1
+
+# Excel / PDF / объекты хранения
+openpyxl==3.1.5
+reportlab==4.2.5
+minio==7.2.12
+
+# Планировщик рассылок центра отчётов
+APScheduler==3.11.0
+
+# Служебное
+python-dateutil==2.9.0.post0
+email-validator==2.2.0
+httpx==0.28.1
+alembic>=1.13,<2.0
+celery>=5.4,<6.0
+redis>=5.0
+packaging>=21.0        # требуется kombu (redis-транспорт) для celery
+prometheus-fastapi-instrumentator>=6.0
+sentry-sdk[fastapi]>=2.0
+python-telegram-bot>=21.0

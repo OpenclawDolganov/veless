@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="ВелесстройМонтаж">
+  <!-- Фирменный знак (mark): оранжевый круг с синей каплей -->
+  <circle cx="48" cy="48" r="46" fill="#ef7b00"/>
+  <rect x="42" y="0" width="12" height="10" rx="3" fill="#ffffff"/>
+  <path d="M48 20 C 36 38 28 46 28 58 a20 20 0 0 0 40 0 C 68 46 60 38 48 20 Z" fill="#01509d"/>
+</svg>

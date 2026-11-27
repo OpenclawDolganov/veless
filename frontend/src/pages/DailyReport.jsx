@@ -1,0 +1,1174 @@
+/* Ежедневный отчёт прораба — главный экран этапа 1.
+ *
+ * Цикл: перекличка → работы за смену → техника → материалы → табель →
+ * простая электронная подпись → отправка. Заполняется за несколько сессий:
+ * всё сохраняется на сервере сразу, а без связи — в офлайн-очередь устройства.
+ * После отправки данные за дату заморожены (409) до возврата офисом.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link , useSearchParams } from 'react-router-dom';
+import { del, download, get, isOffline, nf, patch, post, todayIso, errText, dt } from '../api';
+import { useApp, useToast } from '../store';
+import { useI18n } from '../i18n';
+import { useRefs, useWorkerSearch, flattenZones } from '../data';
+import { enqueue } from '../offline/queue';
+import {
+  Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Kpi, Loading,
+  Modal, Notice, Num, PageHeader, Select, Table, cx,
+} from '../components/ui';
+
+const WEATHER = ['ясно', 'облачно', 'пасмурно', 'дождь', 'снег', 'ветер', 'гололёд', 'туман'];
+const STATUSES = [
+  { id: 'in_progress', title: 'В работе' }, { id: 'done', title: 'Выполнено' },
+  { id: 'accepted', title: 'Принята' }, { id: 'rejected', title: 'Отклонена' },
+];
+
+const STAGE_TITLES = {
+  rollcall: 'Перекличка', works: 'Работы за смену', timesheet: 'Табель (часы)',
+  machinery: 'Техника', materials: 'Материалы', signed: 'Подпись', submitted: 'Отправлен',
+  verified: 'Проверен офисом', returned: 'Возвращён на доработку',
+};
+
+/* ------------------------------------------------------------------ работа */
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, reportId }) {
+  const empty = {
+    work_type_id: '', section_id: '', album_id: '', zone_id: '', volume: '',
+    planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
+    deviation_reason: '', description: '', workers: [], rebar_items: [],
+  };
+  const [f, setF] = useState(empty);
+  const [pq, setPq] = useState('');
+  const [pfound, setPfound] = useState([]);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const [devBusy, setDevBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    if (item) {
+      setF({
+        ...empty,
+        work_type_id: item.work_type_id || '', section_id: item.section_id || '',
+        album_id: item.album_id || '', zone_id: item.zone_id || '',
+        volume: item.volume ?? '', planned_volume: item.planned_volume ?? '',
+        status: item.status || 'in_progress', is_hidden: !!item.is_hidden,
+        hours: item.hours ?? '', deviation_reason: item.deviation_reason || '',
+        description: item.description || '',
+        workers: (item.workers || []).map((w) => ({ worker_id: w.worker_id, hours: w.hours ?? 0 })),
+        rebar_items: (item.rebar_items || []).map((r) => ({
+          position_id: r.position_id, count: r.count, length: r.length,
+          weight_per_meter: r.weight_per_meter, title: r.title || r.material_type || '',
+        })),
+      });
+    } else setF(empty);
+    setPq(''); setPfound([]);
+    // eslint-disable-next-line
+  }, [open, item]);
+
+  const wt = refs.workTypes.find((w) => w.id === Number(f.work_type_id));
+  const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
+  const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
+
+  useEffect(() => {
+    if (!showRebar || pq.trim().length < 2) { setPfound([]); return; }
+    const id = setTimeout(() => {
+      get('/api/rebar/shop/positions-search', { q: pq.trim(), limit: 12 })
+        .then((d) => setPfound(d.items || [])).catch(() => setPfound([]));
+    }, 300);
+    return () => clearTimeout(id);
+  }, [pq, showRebar]);
+
+  const setWorker = (workerId, hours) => {
+    const wid = Number(workerId);
+    setF((p) => {
+      const has = p.workers.find((w) => w.worker_id === wid);
+      if (hours === '' || hours === null) return { ...p, workers: p.workers.filter((w) => w.worker_id !== wid) };
+      if (has) return { ...p, workers: p.workers.map((w) => (w.worker_id === wid ? { ...w, hours } : w)) };
+      return { ...p, workers: [...p.workers, { worker_id: wid, hours }] };
+    });
+  };
+
+  const payload = () => {
+    const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+    return {
+      work_type_id: Number(f.work_type_id),
+      section_id: f.section_id ? Number(f.section_id) : null,
+      album_id: f.album_id ? Number(f.album_id) : null,
+      zone_id: f.zone_id ? Number(f.zone_id) : null,
+      volume: Number(f.volume || 0),
+      planned_volume: num(f.planned_volume),
+      status: f.status,
+      is_hidden: wt ? (wt.is_hidden ? true : f.is_hidden) : f.is_hidden,
+      hours: num(f.hours),
+      deviation_reason: f.deviation_reason.trim() || null,
+      description: f.description.trim() || null,
+      workers: f.workers.filter((w) => w.worker_id),
+      rebar_items: f.rebar_items.filter((r) => r.position_id).map((r) => ({
+        position_id: Number(r.position_id), count: Number(r.count || 0),
+        length: r.length === '' || r.length === null ? null : Number(r.length),
+        weight_per_meter: r.weight_per_meter === '' || r.weight_per_meter === null
+          ? null : Number(r.weight_per_meter),
+      })),
+    };
+  };
+
+  const rebarKg = f.rebar_items.reduce((s, r) => s + (Number(r.count || 0) * Number(r.length || 0)
+    * Number(r.weight_per_meter || 0)), 0);
+
+  return (
+    <Modal open={open} onClose={onClose} wide
+      title={item ? `Работа №${item.no}: ${item.work_type}` : 'Новая работа за смену'}
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.work_type_id || (needDeviation && !f.deviation_reason.trim())}
+            onClick={() => onSave(payload())}>Сохранить</Btn>
+        </>
+      )}>
+      <div className="grid cols-3">
+        <Field label="Вид работ *">
+          <Select value={f.work_type_id} onChange={(e) => set('work_type_id', e.target.value)} placeholder="Выберите…">
+            {refs.workTypes.filter((w) => w.is_active !== false && !w.is_shop).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}{w.unit ? ` · ${w.unit}` : ''}{w.is_hidden ? ' · скрытые' : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Секция / подобъект">
+          <Select value={f.section_id} onChange={(e) => set('section_id', e.target.value)} placeholder="—">
+            {refs.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Альбом РД">
+          <Select value={f.album_id} onChange={(e) => set('album_id', e.target.value)} placeholder="—">
+            {refs.albums.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.code}{a.former_codes && a.former_codes.length ? ` (ранее ${a.former_codes.join(', ')})` : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Зона">
+          <Select value={f.zone_id} onChange={(e) => set('zone_id', e.target.value)} placeholder="—">
+            {zones.map((z) => <option key={z.id} value={z.id}>{z.title}</option>)}
+          </Select>
+        </Field>
+        <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
+          <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
+        </Field>
+        <Field label="Плановый объём" hint="Если факт меньше плана — причина обязательна">
+          <Num value={f.planned_volume} min="0" onChange={(e) => set('planned_volume', e.target.value)} />
+        </Field>
+        <Field label="Статус">
+          <Select value={f.status} options={STATUSES} onChange={(e) => set('status', e.target.value)} />
+        </Field>
+        <Field label="Часы на работу (нормо-часы)">
+          <Num value={f.hours} min="0" max="24" onChange={(e) => set('hours', e.target.value)} />
+        </Field>
+        <Field label=" ">
+          <Check label="Скрытые работы" checked={!!f.is_hidden}
+            onChange={(e) => set('is_hidden', e.target.checked)} />
+        </Field>
+      </div>
+
+      {needDeviation && (
+        <Notice kind="warn">
+          Объём меньше планового — укажите причину отклонения (п. 5.7 ТЗ). Без причины отчёт
+          не отправится.
+        </Notice>
+      )}
+      <Field label="Причина отклонения">
+        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+          <div style={{ flex: 1 }}>
+            <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)}
+              placeholder="Например: отсутствие фронта работ / задержка бетона / погода" />
+          </div>
+          <Btn kind="ghost" busy={devBusy} onClick={async () => {
+            setDevBusy(true);
+            try {
+              const d = await post('/api/assistant/draft', {
+                kind: 'deviation',
+                work_item_id: item && item.id ? item.id : undefined,
+                report_id: reportId,
+                volume: Number(f.volume) || 0,
+                planned_volume: Number(f.planned_volume) || 0,
+              });
+              set('deviation_reason', d.draft);
+            } catch { /* помощник деградирует молча */ }
+            finally { setDevBusy(false); }
+          }}>✨ Черновик</Btn>
+        </div>
+      </Field>
+      <Field label="Описание / примечание">
+        <Area value={f.description} onChange={(e) => set('description', e.target.value)} />
+      </Field>
+
+      {showRebar && (
+        <div className="card flat" style={{ marginBottom: 12 }}>
+          <h4 style={{ marginBottom: 6 }}>Арматурные позиции (шт → кг)</h4>
+          <Field label="Поиск позиции свода: номер, диаметр, альбом">
+            <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Например: 188 или Ø14 КЖ-15.12" />
+          </Field>
+          {!!pfound.length && (
+            <div className="pill-list" style={{ marginBottom: 8 }}>
+              {pfound.map((p) => (
+                <button type="button" className="chip" key={p.id}
+                  onClick={() => setF((s) => ({
+                    ...s,
+                    rebar_items: s.rebar_items.some((r) => Number(r.position_id) === p.id)
+                      ? s.rebar_items
+                      : [...s.rebar_items, {
+                        position_id: p.id, count: 1, length: p.length,
+                        weight_per_meter: p.weight_per_meter,
+                        title: `${p.album_code} · поз. ${p.position_no} · Ø${p.diameter} ${p.grade}`,
+                      }],
+                  }))}>
+                  + {p.album_code} поз.{p.position_no} Ø{p.diameter} {p.grade}
+                </button>
+              ))}
+            </div>
+          )}
+          {f.rebar_items.map((r, i) => (
+            <div className="row tight" key={`${r.position_id}-${i}`}>
+              <div style={{ flex: 1, minWidth: 160 }} className="small">
+                {r.title || `Позиция #${r.position_id}`}
+              </div>
+              <Num style={{ width: 80 }} value={r.count} title="Штуки"
+                onChange={(e) => setF((s) => ({
+                  ...s,
+                  rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, count: e.target.value } : x)),
+                }))} />
+              <Num style={{ width: 90 }} value={r.length ?? ''} title="Длина, м"
+                onChange={(e) => setF((s) => ({
+                  ...s,
+                  rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, length: e.target.value } : x)),
+                }))} />
+              <Num style={{ width: 100 }} value={r.weight_per_meter ?? ''} title="кг/м"
+                onChange={(e) => setF((s) => ({
+                  ...s,
+                  rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, weight_per_meter: e.target.value } : x)),
+                }))} />
+              <span className="small mono nowrap">
+                = {nf(Number(r.count || 0) * Number(r.length || 0) * Number(r.weight_per_meter || 0), 1)} кг
+              </span>
+              <Btn sm kind="ghost" onClick={() => setF((s) => ({
+                ...s, rebar_items: s.rebar_items.filter((x, j) => j !== i),
+              }))}>✕</Btn>
+            </div>
+          ))}
+          {!!f.rebar_items.length && (
+            <div className="small muted" style={{ marginTop: 6 }}>
+              Итого по позициям: <b>{nf(rebarKg, 1)} кг</b>. Если объём работы не указан,
+              сервер примет сумму веса как объём в кг.
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="card flat">
+        <h4 style={{ marginBottom: 6 }}>Исполнители (из бригады переклички)</h4>
+        {!brigade.length && <div className="muted small">Сначала подайте перекличку — тогда здесь появится бригада.</div>}
+        {brigade.map((b) => {
+          const w = f.workers.find((x) => Number(x.worker_id) === Number(b.worker_id));
+          return (
+            <div className="row tight" key={b.id}>
+              <div style={{ flex: 1 }} className="small">
+                {b.full_name} <span className="muted tiny">{b.speciality || b.position || ''}</span>
+              </div>
+              <Num style={{ width: 90 }} value={w ? w.hours : ''} placeholder="часы"
+                onChange={(e) => setWorker(b.worker_id, e.target.value)} />
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
+/* ----------------------------------------------------------------- техника */
+function MachineryModal({ open, onClose, onSave, item, refs }) {
+  const empty = { machinery_id: '', hours_work: '', hours_idle: '', idle_reason: '', driver_id: '', note: '' };
+  const [f, setF] = useState(empty);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  useEffect(() => {
+    if (!open) return;
+    setF(item ? {
+      machinery_id: item.machinery_id || '', hours_work: item.hours_work ?? '',
+      hours_idle: item.hours_idle ?? '', idle_reason: item.idle_reason || '',
+      driver_id: item.driver_id || '', note: item.note || '',
+    } : empty);
+    // eslint-disable-next-line
+  }, [open, item]);
+  return (
+    <Modal open={open} onClose={onClose} title={item ? 'Техника: правка' : 'Техника на смене'} narrow
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.machinery_id}
+            onClick={() => onSave({
+              machinery_id: Number(f.machinery_id),
+              hours_work: Number(f.hours_work || 0), hours_idle: Number(f.hours_idle || 0),
+              idle_reason: f.idle_reason.trim() || null,
+              driver_id: f.driver_id ? Number(f.driver_id) : null,
+              note: f.note.trim() || null,
+            })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Единица техники *">
+        <Select value={f.machinery_id} onChange={(e) => set('machinery_id', e.target.value)} placeholder="Выберите…">
+          {refs.machinery.map((m) => (
+            <option key={m.id} value={m.id}>{m.plate_number} · {m.model || ''} ({m.type || ''})</option>
+          ))}
+        </Select>
+      </Field>
+      <div className="grid cols-2">
+        <Field label="Часы работы"><Num value={f.hours_work} min="0" max="24" onChange={(e) => set('hours_work', e.target.value)} /></Field>
+        <Field label="Часы простоя"><Num value={f.hours_idle} min="0" max="24" onChange={(e) => set('hours_idle', e.target.value)} /></Field>
+      </div>
+      <Field label="Причина простоя"><Input value={f.idle_reason} onChange={(e) => set('idle_reason', e.target.value)} /></Field>
+      <Field label="Машинист (из базы сотрудников)">
+        <Select value={f.driver_id} onChange={(e) => set('driver_id', e.target.value)} placeholder="—">
+          {refs.drivers.map((w) => <option key={w.id} value={w.id}>{w.full_name} · {w.speciality || w.position || ''}</option>)}
+        </Select>
+      </Field>
+      <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+    </Modal>
+  );
+}
+
+/* -------------------------------------------------------------- материалы */
+function MaterialModal({ open, onClose, onSave, refs, items }) {
+  const empty = { material_id: '', quantity: '', unit_id: '', work_item_id: '', note: '' };
+  const [f, setF] = useState(empty);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  useEffect(() => { if (open) setF(empty); /* eslint-disable-next-line */ }, [open]);
+  const mat = refs.materials.find((m) => m.id === Number(f.material_id));
+  return (
+    <Modal open={open} onClose={onClose} title="Материал за смену" narrow
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!f.material_id}
+            onClick={() => onSave({
+              material_id: Number(f.material_id), quantity: Number(f.quantity || 0),
+              unit_id: f.unit_id ? Number(f.unit_id) : (mat && mat.unit_id) || null,
+              work_item_id: f.work_item_id ? Number(f.work_item_id) : null,
+              note: f.note.trim() || null,
+            })}>Сохранить</Btn>
+        </>
+      )}>
+      <Field label="Материал *">
+        <Select value={f.material_id} onChange={(e) => set('material_id', e.target.value)} placeholder="Выберите…">
+          {refs.materials.map((m) => <option key={m.id} value={m.id}>{m.name}{m.code ? ` (${m.code})` : ''}</option>)}
+        </Select>
+      </Field>
+      {!refs.materials.length && (
+        <Notice kind="warn">Справочник материалов пуст — добавьте записи в «Справочниках» или импортом из Excel.</Notice>
+      )}
+      <div className="grid cols-2">
+        <Field label="Количество"><Num value={f.quantity} min="0" onChange={(e) => set('quantity', e.target.value)} /></Field>
+        <Field label="Единица">
+          <Select value={f.unit_id} onChange={(e) => set('unit_id', e.target.value)} placeholder={mat ? (mat.unit || '—') : '—'}>
+            {refs.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <Field label="Привязать к работе">
+        <Select value={f.work_item_id} onChange={(e) => set('work_item_id', e.target.value)} placeholder="—">
+          {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
+        </Select>
+      </Field>
+      <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+    </Modal>
+  );
+}
+
+/* ---------------------------------------------------------------- страница */
+export default function DailyReport() {
+  const app = useApp();
+  const { toast } = useToast();
+  const { t } = useI18n();
+  const { refs: refsRaw, loading: refsLoading } = useRefs();
+  const [date, setDate] = useState(todayIso());
+  const [shift, setShift] = useState('day');
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [workModal, setWorkModal] = useState(null);   // null | {item?}
+  const [machModal, setMachModal] = useState(null);
+  const [matModal, setMatModal] = useState(false);
+  const [signModal, setSignModal] = useState(false);
+  const [replyDraft, setReplyDraft] = useState(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [replySaving, setReplySaving] = useState(false);
+  const [signName, setSignName] = useState('');
+  const [signNote, setSignNote] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [sp] = useSearchParams();
+  const initialTab = ['weather', 'rollcall', 'works', 'machinery', 'materials', 'timesheet', 'sign']
+    .includes(sp.get('tab')) ? sp.get('tab') : 'works';
+  const [tab, setTab] = useState(initialTab);
+  const [hoursDraft, setHoursDraft] = useState({});
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const search = useWorkerSearch(2);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const d = await get('/api/daily-report', { on_date: date, shift });
+      setData(d);
+      setError(null);
+      setHoursDraft({});
+    } catch (e) { setError(e); } finally { setLoading(false); }
+  }, [date, shift]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const [drivers, setDrivers] = useState([]);
+  const refs = useMemo(() => (refsRaw ? { ...refsRaw, drivers } : null), [refsRaw, drivers]);
+
+  /* водители/машинисты — короткий список для выбора машиниста */
+  useEffect(() => {
+    if (!refsRaw) return;
+    get('/api/refs/workers', { limit: 1500, active: true }).then((d) => {
+      const items = d.items || [];
+      const isDriver = (w) => /машинист|водитель|крановщик|тракторист|экскаваторщик/i
+        .test(`${w.position || ''} ${w.speciality || ''}`);
+      const found = items.filter(isDriver);
+      setDrivers(found.length ? found : items.slice(0, 60));
+    }).catch(() => setDrivers([]));
+  }, [refsRaw]);
+
+  const zones = useMemo(() => flattenZones(refs && refs.zones), [refs]);
+  const rid = data && data.id;
+
+  /* Единая точка записи: онлайн — сразу на сервер, офлайн — в очередь устройства. */
+  const send = useCallback(async (op) => {
+    setBusy(true);
+    try {
+      if (isOffline()) {
+        await enqueue(op);
+        app.refreshQueue();
+        if (!op.silent) toast('Нет связи — сохранено в офлайн-очередь, уйдёт на сервер автоматически', 'warn', 6000);
+        return null;
+      }
+      let res;
+      if (op.method === 'DELETE') res = await del(op.path);
+      else if (op.method === 'PATCH') res = await patch(op.path, op.body);
+      else res = await post(op.path, op.body);
+      if (res && res.id && res.stages) setData(res);
+      else await load();
+      if (!op.silent) toast(op.okText || 'Сохранено', 'ok');
+      return res;
+    } catch (e) {
+      toast(errText(e), 'err', 8000);
+      if (e && e.status === 409) await load();
+      return null;
+    } finally { setBusy(false); }
+  }, [app, load, toast]);
+
+  if (loading) return <Loading text={t('common.loading')} />;
+  if (error) return <Notice kind="err">{errText(error)}</Notice>;
+  if (!data) return null;
+
+  if (data.office_view) {
+    return (
+      <div>
+        <PageHeader title="Ежедневный отчёт" subtitle="Офисный режим" />
+        <Notice kind="warn">
+          {data.message}. Выберите отчёт прораба для проверки.
+        </Notice>
+        <Card title={`Отчёты за ${data.date}`}>
+          <Table columns={[
+            { key: 'foreman', title: 'Прораб' },
+            { key: 'shift', title: 'Смена', render: (r) => t(`shift.${r.shift}`) },
+            { key: 'status_title', title: 'Статус', render: (r) => <Badge kind={r.status === 'draft' ? 'warn' : 'ok'}>{r.status_title}</Badge> },
+            { key: 'works', title: 'Работ', num: true },
+            { key: 'brigade', title: 'Бригада', num: true },
+            { key: 'id', title: '', render: (r) => <Link className="btn sm" to={`/reports/${r.id}`}>Открыть</Link> },
+          ]} rows={data.reports} empty="За эту дату отчётов нет" />
+        </Card>
+      </div>
+    );
+  }
+
+  const st = data.stages || {};
+  const frozen = data.frozen;
+  const canEdit = !frozen;
+  const brigade = (data.rollcall || []).filter((r) => r.present);
+  const next = data.next_actions || [];
+
+  const stageList = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'signed', 'submitted'];
+
+  const exportFile = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
+    .then((n) => toast(`Файл сохранён: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
+
+  return (
+    <div>
+      <PageHeader
+        title={t('nav.daily')}
+        subtitle={`${data.site || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
+        right={(
+          <>
+            <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
+            <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
+              options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
+            <Btn kind="ghost" onClick={load} icon="⟳">{t('common.refresh')}</Btn>
+            <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
+              {t('report.printform')}
+            </Btn>
+            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')} icon="🖨">
+              {t('common.print')}
+            </Btn>
+          </>
+        )}
+      />
+
+      {frozen && (
+        <Notice kind="warn" title={t('report.frozen')}>
+          Отчёт отправлен {dt(data.submitted_at)}. Правки недоступны до возврата офисом
+          {data.return_count ? ` (возвратов: ${data.return_count})` : ''}.
+        </Notice>
+      )}
+      {data.status === 'returned' && (
+        <Notice kind="err" title="Отчёт возвращён на доработку">
+          {data.return_reason} · вернул: {data.verified_by || 'офис'} {dt(data.returned_at)}
+        </Notice>
+      )}
+      {data.status === 'returned' && (
+        <div style={{ marginBottom: 12 }}>
+          <Btn kind="ghost" busy={replyBusy} onClick={async () => {
+            setReplyBusy(true);
+            try {
+              const d = await post('/api/assistant/draft',
+                { kind: 'reply_return', report_id: data.id });
+              setReplyDraft(d.draft);
+            } catch { /* помощник деградирует молча */ }
+            finally { setReplyBusy(false); }
+          }}>✨ Черновик ответа офису</Btn>
+          {replyDraft !== null && (
+            <div style={{ marginTop: 8 }}>
+              <Area value={replyDraft} onChange={(e) => setReplyDraft(e.target.value)} />
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <Btn kind="primary" busy={replySaving} onClick={async () => {
+                  setReplySaving(true);
+                  try {
+                    await patch(`/api/reports/${data.id}`, { note: replyDraft.trim() });
+                    setData((p) => ({ ...p, note: replyDraft.trim() }));
+                    setReplyDraft(null);
+                    toast('Ответ сохранён в примечание отчёта', 'ok');
+                  } catch (e) { toast(errText(e), 'err'); }
+                  finally { setReplySaving(false); }
+                }}>Принять: в примечание отчёта</Btn>
+                <Btn kind="ghost" onClick={() => setReplyDraft(null)}>Отмена</Btn>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {data.status === 'verified' && (
+        <Notice kind="ok" title="Отчёт проверен офисом">
+          {data.office_signature ? `${data.office_signature.name || ''} · ${dt(data.office_signature.at)}` : ''}
+        </Notice>
+      )}
+
+      <div className="grid cols-6" style={{ marginBottom: 12 }}>
+        <Kpi label="Статус" value={data.status_title} sub={`Дедлайн: ${data.deadline}${data.late ? ' · ОПОЗДАНИЕ' : ''}`}
+          kind={data.late ? 'err' : (data.status === 'draft' ? 'warn' : 'ok')} />
+        <Kpi extra label="Бригада" value={`${data.totals.brigade_present} / ${data.totals.brigade_total}`} sub="человек по перекличке" />
+        <Kpi extra label={t('report.works')} value={data.totals.works} sub={`скрытых: ${data.totals.hidden_works}`} />
+        <Kpi extra label="Часы (табель)" value={nf(data.totals.timesheet_hours, 1)} sub={`по работам: ${nf(data.totals.matrix_hours, 1)}`} />
+        <Kpi extra label="Техника" value={nf(data.totals.machinery_hours, 1)} sub={`простой: ${nf(data.totals.idle_hours, 1)} м-ч`} />
+        <Kpi extra label="Отклонения" value={data.totals.deviations} sub={data.totals.rebar_kg ? `арматура: ${nf(data.totals.rebar_kg, 1)} кг` : 'арматура: 0 кг'}
+          kind={data.totals.deviations ? 'warn' : undefined} />
+      </div>
+
+      <Card title={t('report.next')} flat>
+        <div className="pill-list">
+          {stageList.map((s) => {
+            const done = !!st[s];
+            const isNext = next.includes(s);
+            return (
+              <span key={s} className={cx('chip')} style={{
+                borderColor: done ? 'rgba(31,122,77,.5)' : (isNext ? 'rgba(184,134,11,.6)' : undefined),
+                background: done ? 'rgba(31,122,77,.10)' : (isNext ? 'rgba(184,134,11,.10)' : undefined),
+                fontWeight: isNext ? 650 : 400,
+              }}>
+                {done ? '✓' : isNext ? '→' : '·'} {STAGE_TITLES[s] || s}
+              </span>
+            );
+          })}
+        </div>
+        <div className="bar" style={{ marginTop: 8 }}>
+          <i style={{ width: `${Math.round((stageList.filter((s) => st[s]).length / stageList.length) * 100)}%` }} />
+        </div>
+      </Card>
+
+      {!frozen && (
+        <div style={{ marginTop: 12 }}>
+          <ReportAssistant data={data} st={st}
+            gotoTab={(tb) => { setTab(tb); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+            openSign={() => {
+              setTab('sign');
+              setSignName((data.signature && data.signature.name) || (app.user && app.user.full_name) || '');
+              setSignModal(true);
+            }} />
+        </div>
+      )}
+
+      <div className="tabs" style={{ marginTop: 12 }}>
+        {[
+          { id: 'weather', title: 'Смена и погода' },
+          { id: 'rollcall', title: `${t('report.rollcall')} (${data.totals.brigade_present})` },
+          { id: 'works', title: `${t('report.works')} (${data.totals.works})` },
+          { id: 'machinery', title: `${t('report.machinery')} (${data.machinery_items.length})` },
+          { id: 'materials', title: `${t('report.materials')} (${data.material_items.length})` },
+          { id: 'timesheet', title: t('report.timesheet') },
+          { id: 'sign', title: t('report.sign') },
+        ].map((x) => (
+          <button key={x.id} type="button" className={cx(tab === x.id && 'active')} onClick={() => setTab(x.id)}>
+            {x.title}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'weather' && (
+        <Card title="Смена, погода, проект" subtitle="Поля идут в форму «Отчёт за смену»">
+          <WeatherForm data={data} refs={refs} disabled={!canEdit}
+            onSave={(body, opts) => send({ method: 'PATCH', path: `/api/reports/${rid}`, body, title: 'Погода/смена', okText: 'Сохранено', silent: !!(opts && opts.silent) })} />
+        </Card>
+      )}
+
+      {tab === 'rollcall' && (
+        <Card title={t('report.rollcall')}
+          subtitle={`Подана: ${data.rollcall_at ? dt(data.rollcall_at) : 'нет'} · в бригаде ${data.totals.brigade_present} из ${data.totals.brigade_total}`}
+          right={canEdit && (
+            <>
+              <Btn kind="primary" icon="+" onClick={() => setPickerOpen(true)}>Добавить сотрудника</Btn>
+              {!!brigade.length && (
+                <Btn onClick={() => send({
+                  method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
+                  body: { entries: brigade.map((b) => ({ worker_id: b.worker_id, hours: 8 })) },
+                  title: 'Табель: 8 часов всем', okText: 'Всем поставлено 8 часов',
+                })}>Всем 8 ч</Btn>
+              )}
+            </>
+          )}>
+          <Table compact columns={[
+            { key: 'full_name', title: 'Сотрудник' },
+            { key: 'speciality', title: 'Специальность' },
+            { key: 'organization', title: 'Организация', cls: 'detailed' },
+            { key: 'work_place', title: 'Место работ' },
+            {
+              key: 'present',
+              title: 'Явка',
+              render: (r) => (canEdit ? (
+                <Check checked={!!r.present} label={r.present ? 'на смене' : (r.absence_reason || 'не вышел')}
+                  onChange={(e) => send({
+                    method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
+                    body: { present: e.target.checked, absence_reason: e.target.checked ? null : 'не вышел' },
+                    title: `Перекличка: ${r.full_name}`,
+                  })} />
+              ) : <Badge kind={r.present ? 'ok' : 'err'}>{r.present ? 'на смене' : (r.absence_reason || 'не вышел')}</Badge>),
+            },
+            {
+              key: 'hours',
+              title: 'Часы',
+              num: true,
+              render: (r) => (canEdit ? (
+                <Num style={{ width: 74 }} defaultValue={r.hours ?? 0} min="0" max="24"
+                  onBlur={(e) => {
+                    const v = Number(e.target.value || 0);
+                    if (v !== Number(r.hours || 0)) {
+                      send({
+                        method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`, body: { hours: v },
+                        title: `Табель: ${r.full_name}`,
+                      });
+                    }
+                  }} />
+              ) : nf(r.hours, 1)),
+            },
+            {
+              key: 'work_item_id',
+              title: 'Работа',
+              render: (r) => (canEdit ? (
+                <Select value={r.work_item_id || ''} onChange={(e) => send({
+                  method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
+                  body: { work_item_id: e.target.value ? Number(e.target.value) : null },
+                  title: `Привязка к работе: ${r.full_name}`,
+                })} placeholder="—">
+                  {data.work_items.map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
+                </Select>
+              ) : '—'),
+            },
+            canEdit && {
+              key: 'del', title: '', render: (r) => (
+                <Btn sm kind="ghost" onClick={() => send({
+                  method: 'DELETE', path: `/api/reports/${rid}/rollcall/${r.id}`,
+                  title: `Убрать из бригады: ${r.full_name}`, okText: 'Убран из бригады',
+                })}>✕</Btn>
+              ),
+            },
+          ].filter(Boolean)} rows={data.rollcall} empty="Бригада пуста — добавьте сотрудников" />
+        </Card>
+      )}
+
+      {tab === 'works' && (
+        <Card title={t('report.works')}
+          subtitle="Объёмы, проценты, отклонения, исполнители. Факт синхронизируется с журналом автоматически."
+          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setWorkModal({})}>Добавить работу</Btn>}>
+          <Table compact columns={[
+            { key: 'no', title: '№', num: true },
+            { key: 'work_type', title: t('fact.worktype'), render: (r) => (
+              <>
+                {r.work_type}
+                {r.is_hidden && <Badge kind="info">скрытые</Badge>}
+                {r.is_auto && <Badge kind="brand">цех</Badge>}
+                {r.unit && <span className="muted tiny"> · {r.unit}</span>}
+              </>
+            ) },
+            { key: 'work_place', title: t('fact.place') },
+            { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
+            { key: 'planned_volume', title: t('fact.planned'), num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
+            { key: 'percent', title: '%', num: true, render: (r) => (
+              <div style={{ minWidth: 70 }}>
+                <div>{nf(r.percent, 0)} %</div>
+                <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? '' : 'warn')} />
+              </div>
+            ) },
+            { key: 'status', title: 'Статус', render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{r.status}</Badge> },
+            { key: 'workers', title: 'Исполнители', num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
+            { key: 'rebar_total_kg', title: 'Арматура, кг', num: true, render: (r) => (r.rebar_total_kg ? nf(r.rebar_total_kg, 1) : '—') },
+            { key: 'deviation_reason', title: t('fact.deviation'), render: (r) => (r.deviation_reason
+              ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—') },
+            canEdit && { key: 'act', title: '', render: (r) => (
+              <span className="btn-row">
+                <Btn sm onClick={() => setWorkModal({ item: r })}>✎</Btn>
+                {!r.is_auto && (
+                  <Btn sm kind="ghost" onClick={() => send({
+                    method: 'DELETE', path: `/api/reports/${rid}/work-items/${r.id}`,
+                    title: `Удалить работу: ${r.work_type}`, okText: 'Работа удалена',
+                  })}>✕</Btn>
+                )}
+              </span>
+            ) },
+          ].filter(Boolean)} rows={data.work_items} empty="Работ за смену пока нет" />
+          {!!data.work_items.length && (
+            <div className="muted small" style={{ marginTop: 8 }}>
+              Итого: {data.totals.works} работ · часы по работам {nf(data.totals.work_hours, 1)} ·
+              матрица «люди × работы» {nf(data.totals.matrix_hours, 1)} ч ·
+              отклонений {data.totals.deviations}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {tab === 'machinery' && (
+        <Card title={t('report.machinery')}
+          subtitle="Машино-часы и простой с причиной"
+          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMachModal({})}>Добавить технику</Btn>}>
+          <Table compact columns={[
+            { key: 'plate_number', title: 'Гос. номер' },
+            { key: 'model', title: 'Марка' },
+            { key: 'type', title: 'Тип' },
+            { key: 'driver', title: 'Машинист' },
+            { key: 'hours_work', title: 'Часы работы', num: true, render: (r) => nf(r.hours_work, 1) },
+            { key: 'hours_idle', title: 'Простой', num: true, render: (r) => nf(r.hours_idle, 1) },
+            { key: 'idle_reason', title: 'Причина простоя', render: (r) => r.idle_reason || '—' },
+            { key: 'note', title: 'Примечание', render: (r) => r.note || '—' },
+            canEdit && { key: 'act', title: '', render: (r) => (
+              <span className="btn-row">
+                <Btn sm onClick={() => setMachModal({ item: r })}>✎</Btn>
+                <Btn sm kind="ghost" onClick={() => send({
+                  method: 'DELETE', path: `/api/reports/${rid}/machinery/${r.id}`,
+                  title: `Удалить технику: ${r.plate_number}`, okText: 'Запись удалена',
+                })}>✕</Btn>
+              </span>
+            ) },
+          ].filter(Boolean)} rows={data.machinery_items} empty="Техника не заполнена" />
+        </Card>
+      )}
+
+      {tab === 'materials' && (
+        <Card title={t('report.materials')}
+          subtitle="Расход за смену (включая арматурные позиции в кг)"
+          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMatModal(true)}>Добавить материал</Btn>}>
+          <Table compact columns={[
+            { key: 'material', title: 'Материал' },
+            { key: 'material_type', title: 'Тип' },
+            { key: 'quantity', title: 'Количество', num: true, render: (r) => nf(r.quantity, 2) },
+            { key: 'unit', title: 'Ед.' },
+            { key: 'work_item_id', title: 'Работа', render: (r) => {
+              const it = data.work_items.find((x) => x.id === r.work_item_id);
+              return it ? `№${it.no} ${it.work_type}` : '—';
+            } },
+            { key: 'note', title: 'Примечание', render: (r) => r.note || '—' },
+            canEdit && { key: 'act', title: '', render: (r) => (
+              <Btn sm kind="ghost" onClick={() => send({
+                method: 'DELETE', path: `/api/reports/${rid}/materials/${r.id}`,
+                title: `Удалить материал: ${r.material}`, okText: 'Запись удалена',
+              })}>✕</Btn>
+            ) },
+          ].filter(Boolean)} rows={data.material_items} empty="Материалы не указаны" />
+          {!!data.material_summary.length && (
+            <div className="detailed" style={{ marginTop: 10 }}>
+              <div className="tiny muted" style={{ marginBottom: 4 }}>Сводка по типам материалов:</div>
+              <div className="pill-list">
+                {data.material_summary.map((m, i) => (
+                  <span className="chip" key={i}>{m.material_type || m.material}: {nf(m.quantity, 2)} {m.unit || ''}</span>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {tab === 'timesheet' && (
+        <Card title={t('report.timesheet')}
+          subtitle="Часы по людям и привязка к работам. Сохраняется одним пакетом."
+          right={canEdit && (
+            <Btn kind="primary" onClick={() => send({
+              method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
+              body: {
+                entries: (data.rollcall || []).map((r) => ({
+                  worker_id: r.worker_id,
+                  hours: hoursDraft[r.id] !== undefined ? Number(hoursDraft[r.id] || 0) : Number(r.hours || 0),
+                })),
+              },
+              title: 'Табель смены', okText: 'Табель сохранён',
+            })}>{t('common.save')}</Btn>
+          )}>
+          <Table compact columns={[
+            { key: 'full_name', title: 'Сотрудник' },
+            { key: 'speciality', title: 'Специальность' },
+            { key: 'work_place', title: 'Место работ' },
+            { key: 'present', title: 'Явка', render: (r) => (r.present ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
+            { key: 'hours', title: 'Часы', num: true, render: (r) => (canEdit ? (
+              <Num style={{ width: 80 }} min="0" max="24"
+                value={hoursDraft[r.id] !== undefined ? hoursDraft[r.id] : (r.hours ?? 0)}
+                onChange={(e) => setHoursDraft((p) => ({ ...p, [r.id]: e.target.value }))} />
+            ) : nf(r.hours, 1)) },
+            { key: 'work_item_id', title: 'Работа', render: (r) => {
+              const it = data.work_items.find((x) => x.id === r.work_item_id);
+              return it ? `№${it.no} ${it.work_type}` : '—';
+            } },
+          ]} rows={data.rollcall} empty="Бригада пуста"
+            total={{ full_name: 'Итого', hours: nf(data.totals.timesheet_hours, 1) }} />
+          <div className="muted small" style={{ marginTop: 8 }}>
+            Часы в табеле: {nf(data.totals.timesheet_hours, 1)} · в матрице «люди × работы»:
+            {' '}{nf(data.totals.matrix_hours, 1)}
+            {Math.abs(data.totals.timesheet_hours - data.totals.matrix_hours) > 0.05 && (
+              <span style={{ color: 'var(--warn)' }}> — расхождение: привяжите людей к работам</span>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {tab === 'sign' && (
+        <Card title={t('report.signature')}
+          subtitle="Простая электронная подпись: ФИО + момент времени + запись в журнале аудита (без криптографии)">
+          <div className="stack">
+            {data.signature ? (
+              <div className="signature">
+                <b>{data.signature.name}</b> · {dt(data.signature.at)}
+                {data.signature.role && <div className="tiny muted">{data.signature.role}</div>}
+                {data.signature.note && <div className="small">Примечание: {data.signature.note}</div>}
+              </div>
+            ) : <Notice kind="warn">Отчёт не подписан — без подписи отправка невозможна.</Notice>}
+
+            {data.office_signature && (
+              <div className="signature" style={{ borderLeftColor: 'var(--info)' }}>
+                Проверено офисом: <b>{data.office_signature.name}</b> · {dt(data.office_signature.at)}
+              </div>
+            )}
+
+            <div className="btn-row">
+              {canEdit && (
+                <>
+                  <Btn onClick={() => { setSignName((data.signature && data.signature.name) || (app.user && app.user.full_name) || ''); setSignModal(true); }}>
+                    {data.signature ? 'Переподписать' : 'Подписать'}
+                  </Btn>
+                  <Btn kind="primary" disabled={!data.signature} busy={busy}
+                    onClick={() => send({ method: 'POST', path: `/api/reports/${rid}/submit`, title: 'Отправка отчёта', okText: 'Отчёт отправлен в офис' })}>
+                    {t('report.submit')}
+                  </Btn>
+                </>
+              )}
+              {app.can.office && data.status === 'submitted' && (
+                <>
+                  <Btn kind="primary" busy={busy}
+                    onClick={() => send({ method: 'POST', path: `/api/reports/${rid}/verify`, title: 'Проверка отчёта', okText: 'Отчёт проверен' })}>
+                    {t('report.verify')}
+                  </Btn>
+                  <Btn kind="danger" onClick={() => setReturnOpen(true)}>{t('report.return')}</Btn>
+                </>
+              )}
+              {app.can.office && data.status === 'returned' && (
+                <Btn kind="ghost" onClick={() => setReturnOpen(true)}>Изменить причину возврата</Btn>
+              )}
+            </div>
+
+            <div className="detailed">
+              <h4 style={{ marginTop: 6 }}>Выгрузки</h4>
+              <div className="btn-row">
+                <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')}>{t('report.printform')} (XLSX)</Btn>
+                <Btn kind="ghost" onClick={() => exportFile('full.xlsx', 'otchet-polnyy.xlsx')}>Полный отчёт (XLSX)</Btn>
+                <Btn kind="ghost" onClick={() => exportFile('machinery.xlsx', 'mashino-chasy.xlsx')}>Машино-часы (XLSX)</Btn>
+                <Btn kind="ghost" onClick={() => exportFile('timesheet.xlsx', 'tabel.xlsx')}>Табель (XLSX)</Btn>
+                <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать (A4)</Btn>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {/* модалки */}
+      {refs && workModal && (
+        <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} zones={zones}
+          brigade={brigade} item={workModal.item} reportId={data && data.id}
+          onSave={async (body) => {
+            const isEdit = !!workModal.item;
+            await send({
+              method: isEdit ? 'PATCH' : 'POST',
+              path: isEdit ? `/api/reports/${rid}/work-items/${workModal.item.id}` : `/api/reports/${rid}/work-items`,
+              body, title: `Работа: ${body.work_type_id}`, okText: isEdit ? 'Работа обновлена' : 'Работа добавлена',
+            });
+            setWorkModal(null);
+          }} />
+      )}
+      {refs && machModal && (
+        <MachineryModal open onClose={() => setMachModal(null)} refs={refs} item={machModal.item}
+          onSave={async (body) => {
+            const isEdit = !!machModal.item;
+            await send({
+              method: isEdit ? 'PATCH' : 'POST',
+              path: isEdit ? `/api/reports/${rid}/machinery/${machModal.item.id}` : `/api/reports/${rid}/machinery`,
+              body, title: `Техника: ${body.machinery_id}`, okText: 'Записано',
+            });
+            setMachModal(null);
+          }} />
+      )}
+      {refs && matModal && (
+        <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items}
+          onSave={async (body) => {
+            await send({ method: 'POST', path: `/api/reports/${rid}/materials`, body, title: `Материал: ${body.material_id}`, okText: 'Материал добавлен' });
+            setMatModal(false);
+          }} />
+      )}
+
+      <Modal open={signModal} onClose={() => setSignModal(false)} narrow title={t('report.signature')}
+        footer={(
+          <>
+            <Btn kind="ghost" onClick={() => setSignModal(false)}>Отмена</Btn>
+            <Btn kind="primary" onClick={async () => {
+              await send({
+                method: 'POST', path: `/api/reports/${rid}/sign`,
+                body: { full_name: signName.trim() || undefined, note: signNote.trim() || undefined },
+                title: 'Подпись отчёта', okText: 'Отчёт подписан',
+              });
+              setSignModal(false);
+            }}>Подписать</Btn>
+          </>
+        )}>
+        <Notice>
+          Подписывая отчёт, вы подтверждаете достоверность объёмов, табеля и данных о технике.
+          Подпись — это ФИО, роль и момент времени; действие фиксируется в журнале аудита.
+        </Notice>
+        <Field label="ФИО *"><Input value={signName} onChange={(e) => setSignName(e.target.value)} /></Field>
+        <Field label="Примечание к подписи"><Area value={signNote} onChange={(e) => setSignNote(e.target.value)} /></Field>
+      </Modal>
+
+      <Modal open={returnOpen} onClose={() => setReturnOpen(false)} narrow title={t('report.return')}
+        footer={(
+          <>
+            <Btn kind="ghost" onClick={() => setReturnOpen(false)}>Отмена</Btn>
+            <Btn kind="danger" disabled={returnReason.trim().length < 3} onClick={async () => {
+              await send({
+                method: 'POST', path: `/api/reports/${rid}/return`, body: { reason: returnReason.trim() },
+                title: 'Возврат отчёта', okText: 'Отчёт возвращён прорабу',
+              });
+              setReturnOpen(false);
+            }}>Вернуть прорабу</Btn>
+          </>
+        )}>
+        <Field label="Причина возврата *" hint="Минимум 3 символа; прораб увидит её в отчёте">
+          <Area value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
+        </Field>
+      </Modal>
+
+      <Modal open={pickerOpen} onClose={() => setPickerOpen(false)} title="Подбор бригады" narrow
+        footer={<Btn kind="ghost" onClick={() => setPickerOpen(false)}>Готово</Btn>}>
+        <Field label="Поиск по ФИО (минимум 2 символа)">
+          <Input value={search.q} onChange={(e) => search.setQ(e.target.value)} autoFocus
+            placeholder="Например: Иванов" />
+        </Field>
+        {search.loading && <Loading />}
+        <div className="table-wrap" style={{ maxHeight: 340 }}>
+          <table className="data compact">
+            <tbody>
+              {search.items.map((w) => {
+                const inBrigade = (data.rollcall || []).some((r) => r.worker_id === w.id);
+                return (
+                  <tr key={w.id}>
+                    <td>
+                      <div>{w.full_name}</div>
+                      <div className="tiny muted">{w.speciality || w.position || ''} · {w.organization || ''}</div>
+                    </td>
+                    <td className="num">
+                      <Btn sm disabled={inBrigade} onClick={async () => {
+                        await send({
+                          method: 'POST', path: `/api/reports/${rid}/rollcall`,
+                          body: { worker_id: w.id, present: true, hours: 8,
+                            section_id: (data.foreman && data.foreman.section_id) || null },
+                          title: `Перекличка: ${w.full_name}`, okText: `${w.full_name} в бригаде`,
+                        });
+                      }}>{inBrigade ? 'в бригаде' : '+ в бригаду'}</Btn>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!search.items.length && !search.loading && (
+                <tr><td><Empty>Ничего не найдено. Новый сотрудник добавляется через «Справочники → Персонал» или быстрым добавлением.</Empty></td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------ погода/смена */
+const WEATHER_AUTOSAVE_KEY = 'veles_weather_autosave';
+
+function WeatherForm({ data, refs, disabled, onSave }) {
+  const [f, setF] = useState({
+    shift: data.shift || 'day', weather: data.weather || '', temperature_min: data.temperature_min ?? '',
+    temperature_max: data.temperature_max ?? '', wind: data.wind ?? '', project_id: data.project_id || '',
+    contract_id: data.contract_id || '', note: data.note || '',
+  });
+  const [auto, setAuto] = useState(() => localStorage.getItem(WEATHER_AUTOSAVE_KEY) !== '0');
+  const [dirty, setDirty] = useState(false);
+  const [savedAt, setSavedAt] = useState(null);
+  const set = (k, v) => { setDirty(true); setF((p) => ({ ...p, [k]: v })); };
+  const num = (v) => (v === '' || v === null ? null : Number(v));
+  const buildBody = () => ({
+    shift: f.shift, weather: (f.weather || '').trim() || null, wind: num(f.wind),
+    temperature_min: num(f.temperature_min), temperature_max: num(f.temperature_max),
+    project_id: f.project_id ? Number(f.project_id) : null,
+    contract_id: f.contract_id ? Number(f.contract_id) : null,
+    note: (f.note || '').trim() || null,
+  });
+  /* Автосохранение (этап D): через 2 с после последней правки, без тостов.
+   * Замёрзший отчёт (disabled) не трогаем; 409 обработает send() — он
+   * перезагрузит данные, и форма станет read-only. */
+  const bodyJson = JSON.stringify(buildBody());
+  const lastSent = useRef(bodyJson);
+  useEffect(() => {
+    if (disabled || !auto || !dirty || bodyJson === lastSent.current) return undefined;
+    const t = setTimeout(() => {
+      lastSent.current = bodyJson;
+      Promise.resolve(onSave(JSON.parse(bodyJson), { silent: true }))
+        .then(() => { setSavedAt(new Date()); setDirty(false); });
+    }, 2000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line
+  }, [bodyJson, auto, disabled, dirty]);
+  const manualSave = () => {
+    lastSent.current = bodyJson;
+    onSave(buildBody());
+    setSavedAt(new Date());
+    setDirty(false);
+  };
+  return (
+    <div>
+      <div className="grid cols-3">
+        <Field label="Смена">
+          <Select value={f.shift} disabled={disabled} options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]}
+            onChange={(e) => set('shift', e.target.value)} />
+        </Field>
+        <Field label="Погода">
+          <Input list="weather-list" value={f.weather} disabled={disabled}
+            onChange={(e) => set('weather', e.target.value)} placeholder="ясно / дождь / ветер" />
+        </Field>
+        <Field label="Ветер, м/с"><Num value={f.wind} disabled={disabled} onChange={(e) => set('wind', e.target.value)} /></Field>
+        <Field label="Температура мин., °C"><Num value={f.temperature_min} disabled={disabled} onChange={(e) => set('temperature_min', e.target.value)} /></Field>
+        <Field label="Температура макс., °C"><Num value={f.temperature_max} disabled={disabled} onChange={(e) => set('temperature_max', e.target.value)} /></Field>
+        <Field label="Проект">
+          <Select value={f.project_id} disabled={disabled} placeholder="—"
+            onChange={(e) => set('project_id', e.target.value)}>
+            {refs.projects.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Договор">
+          <Select value={f.contract_id} disabled={disabled} placeholder="—"
+            onChange={(e) => set('contract_id', e.target.value)}>
+            {refs.contracts.map((c) => <option key={c.id} value={c.id}>{c.number} · {c.subject || ''}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <datalist id="weather-list">
+        {WEATHER.map((w) => <option key={w} value={w} />)}
+      </datalist>
+      <Field label="Примечание к смене"><Area value={f.note} disabled={disabled} onChange={(e) => set('note', e.target.value)} /></Field>
+      {!disabled && (
+        <div className="btn-row" style={{ alignItems: 'center', gap: 14 }}>
+          <Btn kind="primary" onClick={manualSave}>Сохранить</Btn>
+          <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input type="checkbox" checked={auto}
+              onChange={(e) => {
+                setAuto(e.target.checked);
+                localStorage.setItem(WEATHER_AUTOSAVE_KEY, e.target.checked ? '1' : '0');
+              }} />
+            Автосохранение
+          </label>
+          {dirty && <span className="tiny muted">редактируется…</span>}
+          {!dirty && savedAt && (
+            <span className="tiny muted">Сохранено в {savedAt.toLocaleTimeString('ru-RU')}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Помощник прораба (этап D): живой чек-лист шагов отчёта с подсказками.
+ * Строится из stages/totals — тем же контрактом, что и чипы этапов. */
+function ReportAssistant({ data, st, gotoTab, openSign }) {
+  /* Этап D: живой чек-лист шагов отчёта. Показываем только следующий шаг —
+   * короткий ответ «что делать сейчас», остальные — счётчиком справа. */
+  const steps = [];
+  if (!st.rollcall) steps.push({ tab: 'rollcall', title: 'Перекличка', hint: 'Отметьте явку бригады — она основа табеля и начислений.' });
+  if (!data.weather) steps.push({ tab: 'weather', title: 'Погода', hint: 'Укажите погоду и температуру — они попадают в форму «Отчёт за смену».' });
+  if (!st.works) steps.push({ tab: 'works', title: 'Работы', hint: 'Добавьте выполненные работы с объёмами; для скрытых работ приложите акт.' });
+  if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: 'Простой техники', hint: `Зафиксирован простой ${nf(data.totals.idle_hours, 1)} м-ч — укажите причину по каждой машине.` });
+  if (data.totals.deviations > 0) steps.push({ tab: 'works', title: 'Отклонения от плана', hint: `Отклонений: ${data.totals.deviations} — поясните причину в описании работ.` });
+  if (!st.timesheet) steps.push({ tab: 'timesheet', title: 'Табель', hint: 'Проставьте часы по работам — часы бригады сверяются с явкой по перекличке.' });
+  if (!st.machinery) steps.push({ tab: 'machinery', title: 'Техника', hint: 'Если техника работала — зафиксируйте машино-часы (и простой с причиной).', optional: true });
+  if (!st.materials) steps.push({ tab: 'materials', title: 'Материалы', hint: 'Отметьте израсходованные за смену материалы — они нужны для сводов.', optional: true });
+  if (!st.signed) steps.push({ tab: 'sign', title: 'Подпись отчёта', hint: 'Подпишите простой ЭП (ФИО + время + запись в журнале аудита).', act: openSign, actTitle: 'Подписать' });
+  if (!st.submitted) steps.push({ tab: 'sign', title: 'Отправка в офис', hint: 'После подписи отправьте отчёт — данные дня заморозятся до возврата офисом.', primary: true });
+  const next = steps[0];
+  return (
+    <Card title="Помощник прораба" subtitle="Следующий шаг отчёта" flat
+      right={steps.length > 1 ? <span className="tiny muted">осталось шагов: {steps.length}</span> : null}>
+      {!next ? (
+        <Notice kind="ok">Отчёт собран: все обязательные шаги закрыты.</Notice>
+      ) : (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+          <span style={{ width: 22, textAlign: 'center', fontSize: 16 }}>{next.primary ? '➤' : next.optional ? '·' : '→'}</span>
+          <div style={{ flex: 1 }}>
+            <b>{next.title}</b>{next.optional && <span className="tiny muted"> · если применимо</span>}
+            <div className="small muted">{next.hint}</div>
+          </div>
+          <Btn sm kind={next.primary ? 'primary' : 'ghost'}
+            onClick={() => (next.act ? next.act() : gotoTab(next.tab))}>
+            {next.actTitle || 'Перейти'}
+          </Btn>
+        </div>
+      )}
+    </Card>
+  );
+}

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 441 100" role="img" aria-label="ВелесстройМонтаж">
+  <!-- Реплика фирменного знака ООО «ВелесстройМонтаж»: синий словесный блок,
+       оранжевый круг с синей каплей вместо «О», оранжевая плашка «МОНТАЖ».
+       Фирменные цвета: синий #01509d, оранжевый #ef7b00. -->
+  <g font-family="Arial, 'Helvetica Neue', Helvetica, sans-serif" font-weight="800">
+    <text x="2" y="52" font-size="47" fill="#01509d" letter-spacing="1">ВЕЛЕССТР</text>
+    <!-- круг-«О» с каплей -->
+    <circle cx="292" cy="34" r="28" fill="#ef7b00"/>
+    <rect x="287" y="4" width="10" height="7" rx="2" fill="#ffffff"/>
+    <path d="M292 15 C 284 27 278 33 278 42 a14 14 0 0 0 28 0 C 306 33 300 27 292 15 Z" fill="#01509d"/>
+    <text x="326" y="52" font-size="47" fill="#01509d">Й</text>
+    <text x="356" y="20" font-size="13" fill="#01509d">&#174;</text>
+    <!-- плашка МОНТАЖ -->
+    <rect x="2" y="66" width="212" height="28" rx="4" fill="#ef7b00"/>
+    <g fill="#ffffff">
+      <circle cx="22" cy="80" r="7"/>
+      <circle cx="194" cy="80" r="7"/>
+    </g>
+    <g stroke="#ef7b00" stroke-width="2.4" stroke-linecap="round">
+      <path d="M18 76 l8 8 M26 76 l-8 8"/>
+      <path d="M190 76 l8 8 M198 76 l-8 8"/>
+    </g>
+    <text x="108" y="87" font-size="17" fill="#ffffff" letter-spacing="3" text-anchor="middle">МОНТАЖ</text>
+  </g>
+</svg>

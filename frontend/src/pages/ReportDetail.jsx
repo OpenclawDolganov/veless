@@ -1,0 +1,272 @@
+/* Карточка отчёта за смену: просмотр всеми блоками, проверка/возврат офисом,
+ * выгрузки в Excel и печать A4. */
+import React, { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { download, dt, get, nf, post, errText } from '../api';
+import { useApp, useLoad, useToast } from '../store';
+import {
+  Area, Badge, Bar, Btn, Card, Field, Kpi, Loading, Modal, Notice, PageHeader, Table,
+} from '../components/ui';
+
+const KIND = { draft: 'warn', submitted: 'info', verified: 'ok', returned: 'err' };
+
+/* Лента статусов (этап D): значки событий таймлайна отчёта */
+const TL_ICONS = {
+  create: '✚', rollcall: '☰', weather: '☂', submit: '➤', verify: '✓', return: '↩',
+  sign_foreman: '✍', sign_office: '🖋',
+};
+
+export default function ReportDetail() {
+  const { rid } = useParams();
+  const app = useApp();
+  const nav = useNavigate();
+  const { toast } = useToast();
+  const { data, loading, error, reload } = useLoad(() => get(`/api/reports/${rid}`), [rid]);
+  const tl = useLoad(() => get(`/api/reports/${rid}/timeline`), [rid]);
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [draftBusy, setDraftBusy] = useState(false);
+
+  if (loading) return <Loading />;
+  if (error) return <Notice kind="err">{errText(error)}</Notice>;
+  if (!data) return null;
+  const d = data;
+
+  const act = async (path, body, okText) => {
+    setBusy(true);
+    try { await post(path, body || {}); toast(okText, 'ok'); reload(); } catch (e) { toast(errText(e), 'err', 8000); }
+    finally { setBusy(false); }
+  };
+  const file = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
+    .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
+
+  return (
+    <div>
+      <PageHeader
+        title={`Отчёт за смену · ${d.report_date} (${d.shift === 'night' ? 'ночь' : 'день'})`}
+        subtitle={`${d.site || ''} · ${d.foreman || ''}${d.foreman_code ? ` · ${d.foreman_code}` : ''}`}
+        right={(
+          <>
+            <Badge kind={KIND[d.status]}>{d.status_title}</Badge>
+            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn icon="⬇" onClick={() => file('shift.xlsx', 'otchet-za-smenu.xlsx')}>Отчёт за смену (XLSX)</Btn>
+            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать A4</Btn>
+            {d.can_edit && (
+              <Btn kind="primary" onClick={() => nav(`/daily-report?date=${d.report_date}&shift=${d.shift}`)}>
+                Редактировать
+              </Btn>
+            )}
+            {d.can_verify && <Btn kind="primary" busy={busy} onClick={() => act(`/api/reports/${rid}/verify`, {}, 'Отчёт проверен')}>Проверить</Btn>}
+            {d.can_return && <Btn kind="danger" onClick={() => setReturnOpen(true)}>Вернуть на доработку</Btn>}
+          </>
+        )}
+      />
+
+      {d.status === 'returned' && (
+        <Notice kind="err" title="Возвращён на доработку">
+          {d.return_reason} · {dt(d.returned_at)} · возвратов: {d.return_count}
+        </Notice>
+      )}
+      {d.frozen && (
+        <Notice kind="warn">
+          Данные за {d.report_date} заморожены: факты и работы этого дня доступны только для просмотра
+          до возврата отчёта офисом (409 при попытке правки).
+        </Notice>
+      )}
+      {d.late && <Notice kind="err">Отчёт отправлен после дедлайна ({d.deadline}).</Notice>}
+
+      <div className="grid cols-6" style={{ marginBottom: 12 }}>
+        <Kpi label="Бригада" value={`${d.totals.brigade_present} / ${d.totals.brigade_total}`} sub="явка / в перекличке" />
+        <Kpi label="Работ" value={d.totals.works} sub={`скрытых: ${d.totals.hidden_works}`} />
+        <Kpi label="Часы табеля" value={nf(d.totals.timesheet_hours, 1)} sub={`матрица: ${nf(d.totals.matrix_hours, 1)}`} />
+        <Kpi label="Машино-часы" value={nf(d.totals.machinery_hours, 1)} sub={`простой: ${nf(d.totals.idle_hours, 1)}`} />
+        <Kpi label="Арматура" value={`${nf(d.totals.rebar_kg, 1)} кг`} sub="по позициям свода" />
+        <Kpi label="Отклонения" value={d.totals.deviations} kind={d.totals.deviations ? 'warn' : 'ok'} sub="с причиной" />
+      </div>
+
+      <Card title="Смена и погода" flat>
+        <div className="pill-list">
+          <span className="chip">Смена: {d.shift === 'night' ? 'ночь' : 'день'}</span>
+          <span className="chip">Погода: {d.weather || '—'}</span>
+          <span className="chip">t°: {d.temperature_min ?? '—'} … {d.temperature_max ?? '—'}</span>
+          <span className="chip">Ветер: {d.wind ?? '—'} м/с</span>
+          <span className="chip">Проект: {d.project || '—'}</span>
+          <span className="chip">Договор: {d.contract || '—'}</span>
+          <span className="chip">Дедлайн: {d.deadline}</span>
+          <span className="chip">Перекличка: {d.rollcall_at ? dt(d.rollcall_at) : 'не подана'}</span>
+          <span className="chip">Отправлен: {d.submitted_at ? dt(d.submitted_at) : '—'}</span>
+          <span className="chip">Проверил: {d.verified_by || '—'} {d.verified_at ? dt(d.verified_at) : ''}</span>
+        </div>
+        {d.note && <div className="small" style={{ marginTop: 8 }}>Примечание: {d.note}</div>}
+      </Card>
+
+      <Card title="Лента статусов и подписи"
+        subtitle="Хронология событий отчёта: аудит + записи электронной подписи"
+        right={tl.data && tl.data.chain ? (
+          <Badge kind={tl.data.chain.ok ? 'ok' : 'err'}>
+            {tl.data.chain.ok
+              ? `Хеш-цепочка цела (${tl.data.chain.checked})`
+              : 'Целостность цепочки подписей нарушена!'}
+          </Badge>
+        ) : null}>
+        {tl.loading ? <Loading /> : (
+          <div>
+            {((tl.data && tl.data.items) || []).map((x, i) => (
+              <div key={i} style={{
+                display: 'flex', gap: 10, padding: '7px 0', alignItems: 'flex-start',
+                borderBottom: '1px dashed rgba(120,130,150,.25)',
+              }}>
+                <span style={{ width: 22, textAlign: 'center' }}>{TL_ICONS[x.kind] || '•'}</span>
+                <div style={{ flex: 1 }}>
+                  <b>{x.title}</b>
+                  {x.actor && <span className="small muted"> · {x.actor}</span>}
+                  {x.detail && <div className="small">{x.detail}</div>}
+                  {x.data_hash && (
+                    <div className="tiny muted" style={{ fontFamily: 'monospace' }}>
+                      хэш: {String(x.data_hash).slice(0, 12)}… → цепочка: {String(x.chain_hash).slice(0, 12)}…
+                      {x.provider ? ` · ${x.provider}` : ''}
+                    </div>
+                  )}
+                </div>
+                <span className="tiny muted" style={{ whiteSpace: 'nowrap' }}>{dt(x.ts)}</span>
+              </div>
+            ))}
+            {tl.data && tl.data.count === 0 && <div className="muted">Событий пока нет</div>}
+          </div>
+        )}
+      </Card>
+
+      <div className="grid cols-2">
+        <Card title="Подписи">
+          {d.signature ? (
+            <div className="signature">
+              <b>{d.signature.name}</b> · {dt(d.signature.at)}
+              <div className="tiny muted">{d.signature.role || ''} · простая электронная подпись</div>
+              {d.signature.note && <div className="small">{d.signature.note}</div>}
+            </div>
+          ) : <Notice kind="warn">Отчёт не подписан.</Notice>}
+          {d.office_signature && (
+            <div className="signature" style={{ borderLeftColor: 'var(--info)', marginTop: 8 }}>
+              Проверено офисом: <b>{d.office_signature.name}</b> · {dt(d.office_signature.at)}
+            </div>
+          )}
+        </Card>
+        <Card title="Выгрузки" flat>
+          <div className="btn-row">
+            <Btn onClick={() => file('shift.xlsx', 'otchet-za-smenu.xlsx')}>Форма «Отчёт за смену»</Btn>
+            <Btn kind="ghost" onClick={() => file('full.xlsx', 'otchet-polnyy.xlsx')}>Полный отчёт</Btn>
+            <Btn kind="ghost" onClick={() => file('machinery.xlsx', 'mashino-chasy.xlsx')}>Машино-часы</Btn>
+            <Btn kind="ghost" onClick={() => file('timesheet.xlsx', 'tabel.xlsx')}>Табель</Btn>
+            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать</Btn>
+          </div>
+          <div className="tiny muted" style={{ marginTop: 8 }}>
+            Форма «Отчёт за смену» — мастер-шаблон заказчика: сквозная нумерация, субпозиции в кг,
+            матрица «профессия × работы», машино-часы, подписи.
+          </div>
+        </Card>
+      </div>
+
+      <Card title={`Работы за смену (${d.totals.works})`}>
+        <Table compact rows={d.work_items} empty="Работ нет" columns={[
+          { key: 'no', title: '№', num: true },
+          { key: 'work_type', title: 'Вид работ', render: (r) => (
+            <>{r.work_type}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
+          ) },
+          { key: 'work_place', title: 'Место выполнения' },
+          { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
+          { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
+          { key: 'percent', title: '%', num: true, render: (r) => (
+            <div style={{ minWidth: 74 }}>
+              <div>{nf(r.percent, 0)} %</div>
+              <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : 'warn'} />
+            </div>
+          ) },
+          { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
+          { key: 'hours', title: 'Часы', num: true, render: (r) => nf(r.hours, 1) },
+          { key: 'workers', title: 'Исполнители', render: (r) => (r.workers.length
+            ? <span className="tiny">{r.workers.map((w) => `${w.full_name} (${nf(w.hours, 1)}ч)`).join(', ')}</span> : '—') },
+          { key: 'rebar_total_kg', title: 'Арматура, кг', num: true, render: (r) => (r.rebar_total_kg ? nf(r.rebar_total_kg, 1) : '—') },
+          { key: 'deviation_reason', title: 'Причина отклонения', render: (r) => r.deviation_reason
+            ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—' },
+          { key: 'description', title: 'Описание', cls: 'detailed', render: (r) => r.description || '—' },
+          { key: 'fact_id', title: 'Факт', render: (r) => (r.fact_id ? <Link to={`/facts/${r.fact_id}`}>#{r.fact_id}</Link> : '—') },
+        ]} />
+      </Card>
+
+      <div className="grid cols-2">
+        <Card title={`Перекличка и табель (${d.rollcall.length})`}>
+          <Table compact rows={d.rollcall} empty="Бригада пуста" columns={[
+            { key: 'full_name', title: 'Сотрудник' },
+            { key: 'speciality', title: 'Специальность' },
+            { key: 'organization', title: 'Организация', cls: 'detailed' },
+            { key: 'work_place', title: 'Место работ' },
+            { key: 'present', title: 'Явка', render: (r) => (r.present
+              ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
+            { key: 'hours', title: 'Часы', num: true, render: (r) => nf(r.hours, 1) },
+          ]} />
+        </Card>
+        <Card title={`Техника (${d.machinery_items.length})`}>
+          <Table compact rows={d.machinery_items} empty="Техника не заполнена" columns={[
+            { key: 'plate_number', title: 'Гос. номер' },
+            { key: 'model', title: 'Марка' },
+            { key: 'type', title: 'Тип' },
+            { key: 'driver', title: 'Машинист', render: (r) => r.driver || '—' },
+            { key: 'hours_work', title: 'Работа, ч', num: true, render: (r) => nf(r.hours_work, 1) },
+            { key: 'hours_idle', title: 'Простой, ч', num: true, render: (r) => nf(r.hours_idle, 1) },
+            { key: 'idle_reason', title: 'Причина', render: (r) => r.idle_reason || '—' },
+          ]} />
+        </Card>
+      </div>
+
+      <Card title={`Материалы (${d.material_items.length})`}>
+        <Table compact rows={d.material_items} empty="Материалы не указаны" columns={[
+          { key: 'material', title: 'Материал' },
+          { key: 'material_type', title: 'Тип' },
+          { key: 'quantity', title: 'Количество', num: true, render: (r) => nf(r.quantity, 2) },
+          { key: 'unit', title: 'Ед.' },
+          { key: 'note', title: 'Примечание', render: (r) => r.note || '—' },
+        ]} />
+        {!!d.material_summary.length && (
+          <div className="pill-list" style={{ marginTop: 8 }}>
+            {d.material_summary.map((m, i) => (
+              <span className="chip" key={i}>{m.material_type}: {nf(m.quantity, 2)} {m.unit}</span>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Modal open={returnOpen} onClose={() => setReturnOpen(false)} narrow title="Возврат отчёта на доработку"
+        footer={(
+          <>
+            <Btn kind="ghost" onClick={() => setReturnOpen(false)}>Отмена</Btn>
+            <Btn kind="danger" busy={busy} disabled={reason.trim().length < 3} onClick={async () => {
+              await act(`/api/reports/${rid}/return`, { reason: reason.trim() }, 'Отчёт возвращён прорабу');
+              setReturnOpen(false);
+            }}>Вернуть</Btn>
+          </>
+        )}>
+        <Notice>
+          Возврат размораживает день: прораб сможет править работы и факты, затем снова подписать
+          и отправить отчёт. Офис не редактирует чужие данные — только возвращает с причиной.
+        </Notice>
+        <Field label="Причина возврата *">
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+            <div style={{ flex: 1 }}>
+              <Area value={reason} onChange={(e) => setReason(e.target.value)} />
+            </div>
+            <Btn kind="ghost" busy={draftBusy} onClick={async () => {
+              setDraftBusy(true);
+              try {
+                const d = await post('/api/assistant/draft',
+                  { kind: 'return_reason', report_id: rid });
+                setReason(d.draft);
+              } catch { /* помощник деградирует молча */ }
+              finally { setDraftBusy(false); }
+            }}>✨ Черновик</Btn>
+          </div>
+        </Field>
+      </Modal>
+    </div>
+  );
+}
