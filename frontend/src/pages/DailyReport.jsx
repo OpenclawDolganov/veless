@@ -29,7 +29,7 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, reportId }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, reportId, reportPlace }) {
   const empty = {
     work_type_id: '', section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
@@ -40,6 +40,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
   const [pfound, setPfound] = useState([]);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const [devBusy, setDevBusy] = useState(false);
+  /* дублирование убрано: место работ задаётся один раз в шапке отчёта;
+   * карточка работы показывает его только когда у работы своего места нет */
+  const inheritsPlace = !item || (!item.section_id && !item.album_id && !!reportPlace);
 
   useEffect(() => {
     if (!open) return;
@@ -133,20 +136,27 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
             ))}
           </Select>
         </Field>
-        <Field label="Секция / подобъект">
-          <Select value={f.section_id} onChange={(e) => set('section_id', e.target.value)} placeholder="—">
-            {refs.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </Select>
-        </Field>
-        <Field label="Альбом РД">
-          <Select value={f.album_id} onChange={(e) => set('album_id', e.target.value)} placeholder="—">
-            {refs.albums.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.code}{a.former_codes && a.former_codes.length ? ` (ранее ${a.former_codes.join(', ')})` : ''}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {/* Секция и альбом РД выбираются ОДИН раз в шапке отчёта и наследуются
+            всеми работами — повторный выбор в каждой карточке убран как дубль.
+            Индивидуальное место задаётся только если работа идёт вне общего. */}
+        {!inheritsPlace && (
+          <>
+            <Field label="Секция / подобъект">
+              <Select value={f.section_id} onChange={(e) => set('section_id', e.target.value)} placeholder="—">
+                {refs.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Альбом РД">
+              <Select value={f.album_id} onChange={(e) => set('album_id', e.target.value)} placeholder="—">
+                {refs.albums.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code}{a.former_codes && a.former_codes.length ? ` (ранее ${a.former_codes.join(', ')})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </>
+        )}
         <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
@@ -158,6 +168,11 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
             onChange={(e) => set('is_hidden', e.target.checked)} />
         </Field>
       </div>
+      {inheritsPlace && (
+        <div className="small muted" style={{ marginBottom: 8 }}>
+          Место выполнения работ — из шапки отчёта{reportPlace ? `: ${reportPlace}` : ''}. Меняйте его в шапке, а не в каждой работе.
+        </div>
+      )}
 
       {needDeviation && (
         <Notice kind="warn">
@@ -781,7 +796,12 @@ export default function DailyReport() {
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
               </>
             ) },
-            { key: 'work_place', title: t('fact.place') },
+            { key: 'work_place', title: t('fact.place'), render: (r) => (
+              /* место из шапки отчёта не дублируется в каждой строке — показываем только индивидуальное */
+              r.inherits_place || (!r.work_place && data.work_place)
+                ? <span className="muted tiny" title={`Место работ из шапки отчёта: ${data.work_place}`}>из шапки</span>
+                : (r.work_place || '—')
+            ) },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
             /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
                 списка убраны — эти данные доступны в карточке работы (✎). */
@@ -978,6 +998,7 @@ export default function DailyReport() {
       {refs && workModal && (
         <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} zones={zones}
           brigade={brigade} item={workModal.item} reportId={data && data.id}
+          reportPlace={data.work_place || ''}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
             await send({
