@@ -125,7 +125,8 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
 <title>Извештај о пословима · Отчёт за смену · {_ru_date(report.report_date)}</title>
 <style>{CSS}</style></head><body>
 <div class="toolbar"><button onclick="window.print()">Печать (A4)</button></div>
-<h1>Извештај о обављеним пословима за смјену · Отчёт о выполненных работах за смену</h1>
+<h1>Отчёт за смену — Извештај о обављеним пословима за смјену
+· Отчёт о выполненных работах за смену</h1>
 <div class="sub">ВЕЛЕССТРОЈМОНТАЖ · ВЕЛЕССТРОЙМОНТАЖ — система учёта строительных работ</div>
 <table class="hdr">
 <tr><td style="width:17%">Објекат<span class="hr">Объект</span></td><td class="v" style="width:33%">{object_name}</td>
@@ -276,7 +277,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     sig = report.signature or {}
     office = report.office_signature or {}
     parts.append(f"""<div class="sign">
-<div><div class="line"></div><div class="small">Потпис пословође (мастера) · Подпись прораба (мастера):
+<div><div class="line"></div><div class="small">Потпис пословође (мастера) · Подпись Прораба (мастера):
 {report.foreman.full_name if report.foreman else ''}
 (шифр {(report.foreman.code if report.foreman else '') or '—'})
 {'· подписано ' + sig['signed_at'][:16].replace('T', ' ') if sig else '· не подписан'}</div></div>
