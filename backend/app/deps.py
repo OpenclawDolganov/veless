@@ -255,6 +255,8 @@ def machinery_brief(m: Machinery) -> dict:
 def report_brief(r: ShiftReport) -> dict:
     return {
         "id": r.id, "report_date": _v(r.report_date), "shift": r.shift, "status": r.status,
+        "section_id": r.section_id, "section": r.section.name if r.section else None,
+        "album_id": r.album_id, "album": r.album.code if r.album else None,
         "foreman": r.foreman.full_name if r.foreman else None,
         "foreman_id": r.foreman_id,
         "foreman_code": (r.foreman.code if r.foreman else None),

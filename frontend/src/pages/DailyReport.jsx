@@ -518,6 +518,27 @@ export default function DailyReport() {
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
+            {/* Место выполнения работ — выбор из базы (секции и альбомы РД), сохраняется на сервер */}
+            <Select value={data.section_id || ''} disabled={!canEdit} style={{ width: 170 }}
+              title="Место выполнения работ — секция" placeholder="Секция"
+              onChange={(e) => send({
+                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
+                body: { section_id: e.target.value ? Number(e.target.value) : null },
+                title: 'Секция', okText: 'Секция сохранена',
+              })}>
+              {(refs?.sections || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+            <Select value={data.album_id || ''} disabled={!canEdit} style={{ width: 190 }}
+              title="Место выполнения работ — альбом РД" placeholder="Альбом РД"
+              onChange={(e) => send({
+                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
+                body: { album_id: e.target.value ? Number(e.target.value) : null },
+                title: 'Альбом РД', okText: 'Альбом РД сохранён',
+              })}>
+              {(refs?.albums || []).map((a) => (
+                <option key={a.id} value={a.id}>{a.code}{a.name ? ` · ${a.name}` : ''}</option>
+              ))}
+            </Select>
             <Input list="weather-list" defaultValue={data.weather || ''} disabled={!canEdit}
               style={{ width: 130 }} placeholder={t('fact.weather')}
               onBlur={(e) => {
