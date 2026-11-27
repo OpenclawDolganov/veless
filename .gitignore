@@ -79,3 +79,4 @@ uploads/
 logs/
 *.log
 .npm/
+.cache/
