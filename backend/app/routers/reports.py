@@ -141,11 +141,17 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["signature"] = r.signature
     d["office_signature"] = r.office_signature
     d["rollcall_submitted"] = bool(r.rollcall_at)
+    d["shift_hours"] = float(settings.shift_hours)
     d["stages"] = {
         "rollcall": bool(r.rollcall_at),
         "works": len(r.work_items or []) > 0,
         "machinery": len(r.machinery_items or []) > 0,
-        "timesheet": any((x.hours or 0) > 0 for x in (r.rollcall or [])),
+        # «табель закрыт» считается по нормативу смены: если все вышедшие
+        # авто-закрыты полной сменой (см. settings.shift_hours) — этап пройден,
+        # даже когда явные часы не проставлены (столбцы «Часы»/«Работа»
+        # из переклички убраны, система помнит длительность смены сама)
+        "timesheet": any(float(x.hours or 0) > 0 for x in (r.rollcall or []) if x.present)
+        or (bool(r.rollcall_at) and any(x.present for x in (r.rollcall or []))),
         "materials": len(r.material_items or []) > 0,
         "signed": bool(r.signature),
         "submitted": bool(r.submitted_at),
@@ -334,6 +340,21 @@ def daily_history(db: DbDep, user=Depends(current_user), days: int = 14):
     return {"items": [report_dict(db, r, full=False) for r in items], "count": len(items)}
 
 
+@router.get("/weather/auto")
+def weather_auto(user=Depends(current_user), day: str | None = None):
+    """Погода на объекте (Аэропорт Горно-Алтайск, с. Майма) из открытого
+    источника Open-Meteo — для автозаполнения поля «Погода» в ежедневном
+    отчёте. `day` — ISO-дата смены; по умолчанию сегодня. При недоступности
+    источника отвечает {ok: false} — поле остаётся ручным."""
+    from ..services.weather import fetch_weather
+    if not settings.weather_auto:
+        return {"ok": False, "message": "Автозаполнение погоды отключено (WEATHER_AUTO=0)"}
+    d = fetch_weather(day)
+    if d is None:
+        return {"ok": False, "message": "Открытый источник погоды недоступен"}
+    return {"ok": True, **d}
+
+
 # --------------------------------------------------------------------------- #
 # реестр отчётов (офис)
 # --------------------------------------------------------------------------- #
@@ -417,6 +438,15 @@ def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depen
             updated += 1
         rc.present = item.present
         rc.absence_reason = None if item.present else (item.absence_reason or "не вышел")
+        if not item.present:
+            rc.hours = 0
+        elif item.hours is not None:
+            # явные часы (табель / старый клиент) имеют приоритет
+            rc.hours = float(item.hours)
+        elif rc.hours in (None, 0):
+            # перекличка больше не спрашивает часы у прораба: система помнит
+            # норматив смены (SHIFT_HOURS, по умолчанию 10 ч) и ставит его сама
+            rc.hours = float(settings.shift_hours)
         rc.section_id = item.section_id if item.section_id is not None else (
             payload.section_id if not rc.section_id else rc.section_id)
         rc.album_id = item.album_id if item.album_id is not None else (

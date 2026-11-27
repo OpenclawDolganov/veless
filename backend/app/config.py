@@ -8,6 +8,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
@@ -101,6 +102,10 @@ class Settings(BaseSettings):
     # --- отчётность / дедлайны (docs/DAILY_REPORT.md) ---
     day_shift_deadline: str = "08:30"        # отчёт за ночную смену
     night_shift_deadline: str = "20:00"      # отчёт за дневную смену
+    # нормативная длительность смены, часов (SHIFT_HOURS). Перекличка больше не
+    # показывает столбцы «Часы»/«Работа»: система ПОМНИТ этот норматив и сама
+    # применяет его в расчётах (табель, своды, выгрузки) для вышедших на смену.
+    shift_hours: float = Field(default=10.0, ge=0, le=24)
     report_mail_from: str = "noreply@velesstroy.local"
     smtp_host: str = ""
     smtp_port: int = 587
@@ -121,6 +126,16 @@ class Settings(BaseSettings):
 
     # --- CORS ---
     cors_origins: str = "*"
+
+    # --- автозаполнение погоды (открытый источник Open-Meteo, без ключа) ---
+    # Место выполнения работ: Аэровокзальный комплекс «Аэропорт Горно-Алтайск»,
+    # с. Майма (Республика Алтай). Координаты площадки — аэропорт/Майма.
+    weather_auto: bool = True                # WEATHER_AUTO=0 — только ручной ввод
+    weather_lat: float = 51.9049             # аэропорт Горно-Алтайск (с. Майма)
+    weather_lon: float = 85.8882
+    weather_place: str = "с. Майма (Аэропорт Горно-Алтайск)"
+    weather_timezone: str = "Asia/Barnaul"   # часовой пояс площадки (UTC+7)
+    weather_timeout: int = 6                 # секунд на запрос к открытому API
 
     @property
     def cors_list(self) -> list[str]:
