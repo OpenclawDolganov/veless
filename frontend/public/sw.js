@@ -11,7 +11,7 @@
  *     IndexedDB на стороне приложения (src/offline/queue.js) и повторяются при связи.
  */
 // veles-v18: единая страница «Древо объекта» + ведомость объёмов работ альбома РД
-const VERSION = 'veles-v18';
+const VERSION = 'veles-v19';
 const SHELL_CACHE = `${VERSION}-shell`;
 const API_CACHE = `${VERSION}-api`;
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/logo.svg', '/logo-mark.svg'];
