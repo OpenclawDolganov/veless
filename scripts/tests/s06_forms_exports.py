@@ -121,9 +121,11 @@ def body(s: Suite) -> None:
     s.check("в шапке есть прораб", "Прораб" in joined)
     s.check("в шапке есть погода и температура", "ясно" in joined and "-12" in joined.replace(" ", ""),
             joined[:400])
-    for section in ("1. Выполнение работ за смену", "2. Итоги под каждый вид работ",
-                    "3. Работа строительной техники"):
-        s.check(f"раздел «{section}»", section in joined, "")
+    for section in ("1. Выполнение работ за смену", "2. Работа строительной техники"):
+        s.check(f"раздел «{section}»", any(section in t for t in text), "")
+    # блок «Итоги под каждый вид работ» удалён из формы по требованию заказчика
+    s.check("блок «Итоги под каждый вид работ» исключён из формы",
+            "Итоги под каждый вид работ" not in joined)
     # сквозная нумерация работ в первом столбце
     nums = [c.value for c in ws["A"] if isinstance(c.value, (int, float))]
     s.check("нумерация работ 1…12 в первом столбце",
@@ -182,6 +184,25 @@ def body(s: Suite) -> None:
         s.eq("лист «Табель»", wb4.sheetnames, ["Табель"])
         t_text = "\n".join(cells_text(wb4["Табель"]))
         s.check("в табеле 48 часов (6 × 8)", "48" in t_text, t_text[:300])
+
+    s.section("логотип заказчика в форме — сверху слева (как в образце)")
+    wb_logo = wb_of(pro.get(f"/api/reports/{rid}/shift.xlsx"))
+    if s.check("форма сохранилась для проверки логотипа", wb_logo is not None):
+        ws_logo = wb_logo[wb_logo.sheetnames[0]]
+        imgs = list(ws_logo._images)
+        s.check("в XLSX-форме есть логотип", len(imgs) >= 1, str(len(imgs)))
+        if imgs:
+            a = imgs[0].anchor
+            frm = getattr(a, "_from", None) or getattr(a, "col", None)
+            col = getattr(frm, "col", 0)
+            row = getattr(frm, "row", 0)
+            s.check("логотип расположен сверху слева (область A1)",
+                    col == 0 and row == 0, f"col={col} row={row}")
+    html_logo = pro.get(f"/api/reports/{rid}/print").text
+    s.check("в HTML-печати есть логотип", 'class="logo"' in html_logo
+            and "data:image/png;base64," in html_logo)
+    s.check("шапка печати: логотип слева, заголовок справа",
+            'class="headband"' in html_logo)
 
     s.section("печать A4 (HTML)")
     r = pro.get(f"/api/reports/{rid}/print")
