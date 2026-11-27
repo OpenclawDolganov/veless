@@ -13,7 +13,7 @@ import { useI18n } from '../i18n';
 import { useRefs, useWorkerSearch, flattenZones } from '../data';
 import { enqueue } from '../offline/queue';
 import {
-  Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Kpi, Loading,
+  Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
   Modal, Notice, Num, PageHeader, Select, Table, cx,
 } from '../components/ui';
 
@@ -518,6 +518,27 @@ export default function DailyReport() {
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
+            {/* Место выполнения работ — выбор из базы (секции и альбомы РД), сохраняется на сервер */}
+            <Select value={data.section_id || ''} disabled={!canEdit} style={{ width: 170 }}
+              title="Место выполнения работ — секция" placeholder="Секция"
+              onChange={(e) => send({
+                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
+                body: { section_id: e.target.value ? Number(e.target.value) : null },
+                title: 'Секция', okText: 'Секция сохранена',
+              })}>
+              {(refs?.sections || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+            <Select value={data.album_id || ''} disabled={!canEdit} style={{ width: 190 }}
+              title="Место выполнения работ — альбом РД" placeholder="Альбом РД"
+              onChange={(e) => send({
+                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
+                body: { album_id: e.target.value ? Number(e.target.value) : null },
+                title: 'Альбом РД', okText: 'Альбом РД сохранён',
+              })}>
+              {(refs?.albums || []).map((a) => (
+                <option key={a.id} value={a.id}>{a.code}{a.name ? ` · ${a.name}` : ''}</option>
+              ))}
+            </Select>
             <Input list="weather-list" defaultValue={data.weather || ''} disabled={!canEdit}
               style={{ width: 130 }} placeholder={t('fact.weather')}
               onBlur={(e) => {
@@ -588,17 +609,6 @@ export default function DailyReport() {
           {data.office_signature ? `${data.office_signature.name || ''} · ${dt(data.office_signature.at)}` : ''}
         </Notice>
       )}
-
-      <div className="grid cols-6" style={{ marginBottom: 12 }}>
-        <Kpi label="Статус" value={data.status_title} sub={`Дедлайн: ${data.deadline}${data.late ? ' · ОПОЗДАНИЕ' : ''}`}
-          kind={data.late ? 'err' : (data.status === 'draft' ? 'warn' : 'ok')} />
-        <Kpi extra label="Бригада" value={`${data.totals.brigade_present} / ${data.totals.brigade_total}`} sub="человек по перекличке" />
-        <Kpi extra label={t('report.works')} value={data.totals.works} sub={`скрытых: ${data.totals.hidden_works}`} />
-        <Kpi extra label="Часы (табель)" value={nf(data.totals.timesheet_hours, 1)} sub={`по работам: ${nf(data.totals.matrix_hours, 1)}`} />
-        <Kpi extra label="Техника" value={nf(data.totals.machinery_hours, 1)} sub={`простой: ${nf(data.totals.idle_hours, 1)} м-ч`} />
-        <Kpi extra label="Отклонения" value={data.totals.deviations} sub={data.totals.rebar_kg ? `арматура: ${nf(data.totals.rebar_kg, 1)} кг` : 'арматура: 0 кг'}
-          kind={data.totals.deviations ? 'warn' : undefined} />
-      </div>
 
       <Card title={t('report.next')} flat>
         <div className="pill-list">

@@ -234,6 +234,8 @@ class RollcallIn(BaseModel):
 
 class ReportPatch(BaseModel):
     shift: SHIFT | None = None
+    section_id: int | None = None
+    album_id: int | None = None
     weather: str | None = None
     temperature_min: float | None = None
     temperature_max: float | None = None

@@ -136,6 +136,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["contract"] = r.contract.number if r.contract else None
     d["contract_id"] = r.contract_id
     d["wind"] = r.wind
+    d["work_place"] = work_place(r.section, r.album) or None
     d["note"] = r.note
     d["signature"] = r.signature
     d["office_signature"] = r.office_signature
@@ -257,11 +258,18 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
         if site else None
     contract = db.scalar(select(Contract).where(Contract.site_id == site.id).order_by(Contract.id)) \
         if site else None
+    # место выполнения работ по умолчанию — секция прораба из базы (если назначена)
+    last = db.scalar(select(ShiftReport).where(
+        ShiftReport.foreman_id == user.id, ShiftReport.shift == shift)
+        .order_by(ShiftReport.report_date.desc()).limit(1))
+    section_id = user.section_id or (last.section_id if last else None)
+    album_id = last.album_id if last else None
     r = ShiftReport(
         site_id=site.id if site else 1,
         project_id=project.id if project else None,
         contract_id=contract.id if contract else None,
         foreman_id=user.id, report_date=day, shift=shift,
+        section_id=section_id, album_id=album_id,
         status="draft", started_at=utcnow(),
     )
     db.add(r)

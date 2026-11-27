@@ -752,6 +752,9 @@ class ShiftReport(Base):
     foreman_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     report_date: Mapped[datetime] = mapped_column(Date, index=True)
     shift: Mapped[str] = mapped_column(String(8), default="day")  # day | night
+    # место выполнения работ по отчёту: секция и альбом РД (выбор в шапке страницы)
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"), index=True)
+    album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
     weather: Mapped[str | None] = mapped_column(String(32))
     temperature_min: Mapped[float | None] = mapped_column(Float)
     temperature_max: Mapped[float | None] = mapped_column(Float)
@@ -774,6 +777,8 @@ class ShiftReport(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     foreman: Mapped[User] = relationship(lazy="joined", foreign_keys=[foreman_id])
+    section: Mapped[Section | None] = relationship(lazy="joined")
+    album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
     verified_by: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[verified_by_id])
     returned_by: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[returned_by_id])
     site: Mapped[Site] = relationship(lazy="joined")
