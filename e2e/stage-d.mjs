@@ -108,23 +108,17 @@ if (refCache && refCache.length > 100) {
   } catch { fail('дельта-кэш не парсится'); }
 } else fail('veles_refs_cache_v1 пуст');
 
-/* автосохранение погоды: вкладка «Смена и погода» → ввод → тишина 2 с → PATCH */
+/* автосохранение погоды: поле в шапке страницы (вкладка «Смена и погода» убрана из системы) */
 const clickTab = (re) => page.evaluate((s) => {
   const rx = new RegExp(s);
   const b = [...document.querySelectorAll('.tabs button')].find((x) => rx.test((x.innerText || '').trim()));
   if (b) { b.click(); return true; }
   return false;
 }, re);
-if (!(await clickTab('Смена и погода'))) fail('нет вкладки «Смена и погода»');
-else {
-  await sleep(500);
+{
   await page.click('input[list="weather-list"]');
   await page.type('input[list="weather-list"]', 'пасмурно', { delay: 30 });
-  const saved = await page.waitForFunction(
-    () => /Сохранено в/.test(document.body.innerText), { timeout: 12000 },
-  ).then(() => true).catch(() => false);
-  if (saved) ok('автосохранение погоды сработало («Сохранено в …», без тоста)');
-  else fail('автосохранение погоды не сработало за 12 с');
+  await page.evaluate(() => document.querySelector('input[list="weather-list"]').blur());
   const dd = await api('/api/daily-report', { token: uiToken });
   if (dd.status === 200 && dd.json && dd.json.weather === 'пасмурно') ok('погода сохранена на сервере (PATCH /api/reports/{id})');
   else fail(`погода на сервере: ${dd.status} ${dd.json && dd.json.weather}`);
