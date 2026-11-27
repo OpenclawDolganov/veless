@@ -22,7 +22,7 @@ function navFor(role, code) {
   const admin = [];
   if (role === 'foreman') {
     work.push({ to: '/daily-report', t: 'nav.daily', ico: ICON.daily });
-    work.push({ to: '/today', t: 'nav.today', ico: ICON.today });
+    // Вкладка «Работы сегодня» (/today) скрыта из меню прораба по требованию.
     work.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
     if (String(code || '').startsWith('ЦЕХ')) work.push({ to: '/shop/my-day', t: 'nav.shopday', ico: ICON.shop });
     work.push({ to: '/reports', t: 'nav.reports', ico: ICON.reports });

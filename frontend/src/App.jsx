@@ -15,7 +15,6 @@ import Login from './pages/Login';
 import DailyReport from './pages/DailyReport';
 import ReportsList from './pages/ReportsList';
 import ReportDetail from './pages/ReportDetail';
-import FactsToday from './pages/FactsToday';
 import FactsJournal from './pages/FactsJournal';
 import FactDetail from './pages/FactDetail';
 import Headcount from './pages/Headcount';
@@ -116,7 +115,6 @@ function Shell() {
           <Route path="/daily-report" element={<Require><DailyReport /></Require>} />
           <Route path="/reports" element={<Require><ReportsList /></Require>} />
           <Route path="/reports/:rid" element={<Require><ReportDetail /></Require>} />
-          <Route path="/today" element={<Require><FactsToday /></Require>} />
           <Route path="/facts" element={<Require><FactsJournal /></Require>} />
           <Route path="/facts/:fid" element={<Require><FactDetail /></Require>} />
           <Route path="/shop/my-day" element={<Require roles={['foreman', 'admin']}><ShopMyDay /></Require>} />
