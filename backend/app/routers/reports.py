@@ -440,6 +440,32 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
 # --------------------------------------------------------------------------- #
 # этап 1 — перекличка
 # --------------------------------------------------------------------------- #
+def _present_worker_ids(db: Session, report_id: int) -> set[int]:
+    """worker_id сотрудников с отметкой «вышел» в перекличке отчёта."""
+    return set(db.scalars(select(ShiftRollcall.worker_id).where(
+        ShiftRollcall.report_id == report_id,
+        ShiftRollcall.present.is_(True))).all())
+
+
+def _ensure_present_workers(db: Session, report_id: int, worker_ids: list[int]) -> None:
+    """Баг-фикс: в работы нельзя добавлять сотрудников без явки в перекличке.
+
+    Если сотрудник из бригады не вышел на работу (present=False) или отсутствует
+    в перекличке — попытка назначить его исполнителем работы отклоняется (422).
+    """
+    ids = {int(w) for w in worker_ids if w is not None}
+    if not ids:
+        return
+    present = _present_worker_ids(db, report_id)
+    missing = sorted(ids - present)
+    if missing:
+        names = ", ".join(str(w.full_name) for w in db.scalars(
+            select(Worker).where(Worker.id.in_(missing))).all()) or ", ".join(map(str, missing))
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Нельзя добавить в работы сотрудников без явки в перекличке: " + names)
+
+
 @router.post("/reports/rollcall", status_code=status.HTTP_201_CREATED)
 def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depends(current_user)):
     """«Перекличка» в начале смены: бригада выбором из базы сотрудников."""
@@ -526,6 +552,16 @@ def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request
         rc.hours = float(settings.shift_hours)
     if not rc.present and "hours" not in data:
         rc.hours = 0
+    # баг-фикс: сотрудник «не вышел» — не может числиться исполнителем работ.
+    # снимаем его со всех работ отчёта и убираем привязку к работе в табеле,
+    # иначе в работах остаются неявившиеся люди (данные рассинхронизируются)
+    if not rc.present:
+        item_ids = [x.id for x in (r.work_items or [])]
+        if item_ids:
+            db.query(ShiftWorkWorker).filter(
+                ShiftWorkWorker.work_item_id.in_(item_ids),
+                ShiftWorkWorker.worker_id == rc.worker_id).delete(synchronize_session=False)
+        rc.work_item_id = None
     db.commit()
     write_audit(db, action="rollcall_update", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"rollcall": rcid, **data})
@@ -650,6 +686,8 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
     wt = _validate_item_payload(db, payload)
+    # исполнители работы — только сотрудники с явкой в перекличке
+    _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
 
     # если прораб не выбрал место для работы — наследуем из шапки отчёта
     # (один выбор на весь отчёт вместо повторного ввода в каждой карточке)
@@ -720,6 +758,9 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Авто-позиция цеха: объём живёт только из журнала изготовления")
     wt = _validate_item_payload(db, payload)
+    # исполнители работы — только сотрудники с явкой в перекличке
+    if payload.workers is not None:
+        _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
     item.work_type_id = wt.id
     for k in ("section_id", "album_id", "zone_id", "volume", "planned_volume", "percent",
               "status", "deviation_reason", "description", "hours", "sort_order"):
@@ -984,6 +1025,14 @@ def _submit_checks(db: Session, r: ShiftReport) -> list[str]:
         if item.planned_volume and (item.volume or 0) < item.planned_volume and not item.deviation_reason:
             problems.append(f"«{item.work_type.name if item.work_type else item.id}»: "
                             "объём меньше планового без причины отклонения")
+    # баг-фикс: в работах не должно оставаться сотрудников без явки в перекличке
+    present_ids = _present_worker_ids(db, r.id)
+    for item in (r.work_items or []):
+        absent = [w.worker.full_name for w in (item.workers or [])
+                  if w.worker_id not in present_ids]
+        if absent:
+            problems.append(f"«{item.work_type.name if item.work_type else item.id}»: "
+                            "в исполнителях без явки — " + ", ".join(absent))
     return problems
 
 

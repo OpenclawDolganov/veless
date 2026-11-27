@@ -103,7 +103,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
       hours: num(f.hours),
       deviation_reason: f.deviation_reason.trim() || null,
       description: f.description.trim() || null,
-      workers: f.workers.filter((w) => w.worker_id),
+      workers: f.workers.filter((w) => w.worker_id
+        // баг-фикс: в работы попадают только сотрудники с явкой в перекличке
+        && brigade.some((b) => Number(b.worker_id) === Number(w.worker_id))),
       rebar_items: f.rebar_items.filter((r) => r.position_id).map((r) => ({
         position_id: Number(r.position_id), count: Number(r.count || 0),
         length: r.length === '' || r.length === null ? null : Number(r.length),
