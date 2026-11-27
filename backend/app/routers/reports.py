@@ -306,6 +306,24 @@ def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = No
                     .order_by(ShiftReport.foreman_id)).all()],
                 "message": "Офис работает со сводным дашбордом и реестром отчётов"}
     report = get_or_create_report(db, user, day, shift)
+    # автозаполнение погоды из открытого источника (Open-Meteo):
+    # место выполнения работ — Аэропорт Горно-Алтайск, с. Майма.
+    # Только для черновиков и только если поле пустое — ручной ввод приоритетнее.
+    if settings.weather_auto and report.status == "draft" and not report.weather:
+        try:
+            from ..services.weather import fetch_weather
+            w = fetch_weather(day.isoformat())
+            if w and w.get("weather"):
+                report.weather = w["weather"][:32]
+                if report.temperature_min is None:
+                    report.temperature_min = w.get("temperature_min")
+                if report.temperature_max is None:
+                    report.temperature_max = w.get("temperature_max")
+                if report.wind is None:
+                    report.wind = w.get("wind")
+                db.commit()
+        except Exception:  # noqa: BLE001 — внешний источник не должен ломать страницу
+            db.rollback()
     d = report_dict(db, report)
     d["office_view"] = False
     d["foreman"] = {"id": user.id, "full_name": user.full_name, "code": user.code,
@@ -483,6 +501,14 @@ def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request
         rc.absence_reason = None
     for k, v in data.items():
         setattr(rc, k, v)
+    # система помнит норматив смены (SHIFT_HOURS): при явке часы проставляются
+    # автоматически, если явно не заданы (столбцы «Часы»/«Работа» из переклички
+    # убраны, но расчёты — табель, своды, выгрузки — используют норматив 10 ч)
+    if rc.present and (rc.hours is None or float(rc.hours or 0) == 0) \
+            and "hours" not in data:
+        rc.hours = float(settings.shift_hours)
+    if not rc.present and "hours" not in data:
+        rc.hours = 0
     db.commit()
     write_audit(db, action="rollcall_update", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"rollcall": rcid, **data})
@@ -502,7 +528,11 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
                                             ShiftRollcall.worker_id == worker_id)):
         raise HTTPException(status.HTTP_409_CONFLICT, "Сотрудник уже в бригаде")
     rc = ShiftRollcall(report_id=rid, worker_id=w.id, present=present,
-                       section_id=section_id, album_id=album_id, hours=hours or 0)
+                       section_id=section_id, album_id=album_id,
+                       # норматив смены (SHIFT_HOURS): при явке часы ставятся
+                       # автоматически, если явно не переданы
+                       hours=(float(hours) if hours else
+                              (float(settings.shift_hours) if present else 0)))
     db.add(rc)
     if not r.rollcall_at:
         r.rollcall_at = utcnow()
