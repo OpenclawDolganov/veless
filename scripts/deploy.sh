@@ -48,7 +48,11 @@ echo "==> 6. Рестарт"
 systemctl restart veles veles-scheduler
 
 echo "==> 7. Проверка"
-sleep 4
 systemctl is-active veles veles-scheduler
-curl -fsS http://127.0.0.1:8000/api/health; echo
+for i in $(seq 1 40); do
+  curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -fsS http://127.0.0.1:8000/api/health || { echo "!! API не поднялся. Смотри: journalctl -u veles -n 50 --no-pager"; exit 1; }
+echo
 echo "Готово: $(git rev-parse --short HEAD). Откат: git reset --hard \$(cat /root/veles-prev-commit.txt)"
