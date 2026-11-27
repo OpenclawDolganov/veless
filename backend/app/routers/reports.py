@@ -1357,6 +1357,9 @@ def print_report(rid: int, db: DbDep, user=Depends(current_user)):
     d = report_dict(db, r)
     from ..services.print_html import render_shift_report
 
+    # no-store: браузер не должен подставлять в новую вкладку HTML-кэш
+    # предыдущей версии формы (частая причина «изменений нет» после деплоя)
     html = render_shift_report(d, r)
     write_audit(db, action="report_print", user=user, entity="shift_report", entity_id=rid)
-    return HTMLResponse(html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate",
+                                       "Pragma": "no-cache"})
