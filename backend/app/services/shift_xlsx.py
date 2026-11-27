@@ -1,16 +1,25 @@
 """ЭТАЛОННАЯ ФОРМА ЗАКАЗЧИКА: «Отчёт за смену» (GET /api/reports/{id}/shift.xlsx).
 
+Визуальный облик повторяет эталонный бланк заказчика
+(«отчёт Терзич Горан 19.06.26 (1).xlsx»): двухязычные шапки колонок
+(сербохорватский / русский), одна таблица смены, в которой ПОД каждой
+работой идут её подпозиции-детали (арматура) и привязанные к работе
+материалы; справа — список рабочих с матрицей занятости по номерам
+работ, использованная техника и примечания; внизу — «Укупно сати за
+смену / Сумма часов за смену», «По карнету» и подпись прораба.
+
 Состав формы (по требованию заказчика):
-  * шапка — дата, подрядчик, ДЕНЬ/НОЧЬ, ФИО и шифр прораба;
-  * колонка A — «№ позиции по порядку» (сквозная нумерация);
+  * шапка — объект, дата, подрядчик, ДЕНЬ/НОЧЬ (ДАН/НОЋ), ФИО и шифр прораба;
+  * колонка A — «№ позиции по контракту» (сквозная нумерация);
   * работы с подпозициями-деталями «Ф16 А500 = 2170 кг (поз., альбом, шт)»
     и автосуммой объёма из деталей;
+  * материалы, привязанные к работе, отображаются под этой работой;
   * отраб. часы за смену;
   * матрица занятости рабочих по номерам работ (при >10 работ продолжается
     на том же листе — без ограничения в 10 колонок);
   * всего часов, специальность;
   * техника с гос. номером и машино-часами (и простоем);
-  * итоги под каждый вид работ, сумма часов;
+  * сумма часов; блок «Итоги под каждый вид работ» ИСКЛЮЧЁН из формы;
   * подписи прораба и начальника участка.
 
 A4, альбомная ориентация, нормализованные шрифты (Arial).
@@ -29,7 +38,6 @@ from sqlalchemy.orm import Session
 from ..models import ShiftReport, User
 from .print_html import weather_line
 from .xlsx import (
-    ALT_FILL,
     BODY_BOLD,
     BODY_FONT,
     BOX,
@@ -103,9 +111,26 @@ def _detail_text(ri) -> str:
     return f"{head} = {fmt_num(ri.weight, 1)} кг ({', '.join(bits)}, {fmt_num(ri.count, 0)} шт)"
 
 
+def _material_text(mi) -> str:
+    """Материал, привязанный к работе: «Материал — 25.0 шт · примечание»."""
+    name = ((mi.material.name if mi.material else None) or mi.manual_name
+            or (mi.material_type.name if mi.material_type else None) or "Материал")
+    unit = mi.unit.name if mi.unit else ""
+    txt = f"{name} — {fmt_num(mi.quantity, 3)} {unit}".rstrip()
+    if mi.note:
+        txt += f" · {mi.note}"
+    return txt
+
+
+def _materials_of(item) -> list:
+    """Материалы, привязанные к этой работе (отображаются под ней в форме)."""
+    report = item.report
+    return [m for m in (report.material_items or []) if m.work_item_id == item.id]
+
+
 # --------------------------------------------------------------------------- #
 def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | None = None) -> Workbook:
-    """Сборка книги «Отчёт за смену»."""
+    """Сборка книги «Отчёт за смену» — по образцу бланка заказчика."""
     foreman: User = report.foreman
     site_name = site_name or (report.site.name if report.site else "—")
     contractor = (foreman.organization.name if foreman.organization else site_name)
@@ -119,6 +144,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     has_matrix = bool(items)
     matrix_first = 1 + (1 if has_matrix else 0)   # сквозная нумерация + колонка ФИО
     n_cols = max(6, matrix_first + len(items) + 1)  # №, работа, объём, ед., ч + матрица + всего
+    n_cols = max(n_cols, 8)                        # справа — техника и примечания
 
     widths = [10, 46, 12, 8, 10]
     if has_matrix:
@@ -126,32 +152,42 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         widths += [7] * len(items)             # номера работ
         widths.append(9)                       # всего часов
         widths.append(22)                      # специальность
+        widths.append(26)                      # использованная техника
+        widths.append(11)                      # машино-часы
+        widths.append(24)                      # примечания
+    while len(widths) < n_cols:
+        widths.append(12)
     ws.column_dimensions["A"].width = widths[0]
     for i, w in enumerate(widths[1:], start=2):
         ws.column_dimensions[get_column_letter(i)].width = w
 
-    last_col = get_column_letter(max(len(widths), 6))
+    last_col = get_column_letter(max(len(widths), n_cols))
     r = 1
 
     # --- шапка -------------------------------------------------------------
     ws.merge_cells(f"A{r}:{last_col}{r}")
     _style(ws.cell(row=r, column=1,
-                   value="ВЕЛЕССТРОЙМОНТАЖ · ОТЧЁТ ЗА СМЕНУ"), font=TITLE_FONT, align=CENTER, border=None)
+                   value="Извештај о обављеним пословима за смјену · "
+                         "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ"),
+           font=TITLE_FONT, align=CENTER, border=None)
     ws.row_dimensions[r].height = 22
     r += 1
     ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1, value=site_name), font=SUB_FONT, align=CENTER, border=None)
+    _style(ws.cell(row=r, column=1,
+                   value=f"ВЕЛЕССТРОЈМОНТАЖ · ВЕЛЕССТРОЙМОНТАЖ — {site_name}"),
+           font=SUB_FONT, align=CENTER, border=None)
     r += 2
 
+    shift_mark = ("☑ ДАН / ДЕНЬ      ☐ НОЋ / НОЧЬ" if report.shift == "day"
+                  else "☐ ДАН / ДЕНЬ      ☑ НОЋ / НОЧЬ")
     head_rows = [
-        ("Дата смены", _ru_date(report.report_date),
-         "Смена", SHIFT_TITLE.get(report.shift, report.shift)),
-        ("Подрядчик", contractor,
-         "Отчёт сформирован", (report.submitted_at.strftime("%d.%m.%Y %H:%M") if report.submitted_at
-                               else "черновик")),
-        ("Прораб (ФИО)", foreman.full_name,
-         "Шифр прораба", foreman.code or "—"),
-        ("Погода", weather_line(report),
+        ("Објекат · Объект", site_name,
+         "Означити · Обозначить", shift_mark),
+        ("Датум смјене · Дата смены", _ru_date(report.report_date),
+         "Подрядчик", contractor),
+        ("Име и презиме пословође (мастера) · Ф.И.О. прораба (мастера)", foreman.full_name,
+         "Шифра пословође · Шифр прораба", foreman.code or "—"),
+        ("Време · Погода", weather_line(report),
          "Статус отчёта", {"draft": "черновик", "submitted": "отправлен",
                            "verified": "проверен", "returned": "возвращён"}.get(report.status, report.status)),
     ]
@@ -172,66 +208,83 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
 
     # --- работы ------------------------------------------------------------
     ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1, value="1. Выполнение работ за смену"), font=BODY_BOLD, align=LEFT, border=None)
+    _style(ws.cell(row=r, column=1, value="1. Выполнение работ за смену "
+                                          "(материалы указаны под своей работой)"),
+           font=BODY_BOLD, align=LEFT, border=None)
     r += 1
     head_row = r
-    headers = ["№ позиции\nпо порядку", "Наименование работ, место выполнения работ",
-               "Объём", "Ед.\nизм.", "Отраб.\nчасы"]
+    headers = ["№ позиције\nпо договору /\n№ позиции\nпо контракту",
+               "Наименование вида строительных работ, оси, отметки",
+               "Јединица\nЕд. изм.", "Укупно урађено\nИтого выполнено",
+               "Отраб. часы\nза смену"]
     if has_matrix:
-        headers += ["ФИО рабочего"] + [str(i) for i in range(1, len(items) + 1)] + ["Всего\nчасов", "Специальность"]
+        headers += ["Списак радника\nСписок рабочих"] + [str(i) for i in range(1, len(items) + 1)] \
+                   + ["К-во отработанных\nчасов", "Специальность\nрабочих",
+                      "Коришћена техника\nИспользованная техника",
+                      "К-во часова\nв технике", "Коментари\nПримечания"]
     for i, h in enumerate(headers, start=1):
         _style(ws.cell(row=r, column=i, value=h), font=HEAD_FONT, align=CENTER, fill=HEAD_FILL)
-    ws.row_dimensions[r].height = 34
+    ws.row_dimensions[r].height = 44
     r += 1
 
     hours_by_worker: dict[int, dict[int, float]] = {}   # worker_id → {номер работы: часы}
     worker_names: dict[int, str] = {}
     worker_specs: dict[int, str] = {}
     total_hours = 0.0
-    volume_by_type: dict[str, float] = {}
-    hours_by_type: dict[str, float] = {}
     no = 0
-    fill_toggle = False
+    # правые колонки (техника) заполняются после основного тела таблицы
+    machinery_start_row = None
 
     for item in items:
         no += 1
         wt = item.work_type
         unit = (wt.unit.name if wt and wt.unit else "") or ""
         details = list(item.rebar_items or [])
+        materials = _materials_of(item)
         volume = float(item.volume or 0)
         if details:                       # автосумма объёма из деталей
             volume = round(sum(float(d.weight or 0) for d in details), 3)
         hours = float(item.hours or 0)
         place = _work_place(item)
         title = (wt.name if wt else "Работа") + (f" ({place})" if place else "")
-        fill = ALT_FILL if fill_toggle else None
-        fill_toggle = not fill_toggle
+        if item.is_hidden:
+            title += " · скрытые работы"
 
-        _style(ws.cell(row=r, column=1, value=no), align=CENTER, fill=fill)
-        _style(ws.cell(row=r, column=2, value=title), align=LEFT, fill=fill)
-        _style(ws.cell(row=r, column=3, value=fmt_num(volume, 2)), align=RIGHT, fill=fill)
-        _style(ws.cell(row=r, column=4, value=unit), align=CENTER, fill=fill)
-        _style(ws.cell(row=r, column=5, value=fmt_num(hours, 1)), align=RIGHT, fill=fill)
+        _style(ws.cell(row=r, column=1, value=no), align=CENTER)
+        _style(ws.cell(row=r, column=2, value=title),
+               align=LEFT, font=BODY_BOLD, fill=WARN_FILL if item.is_hidden else None)
+        _style(ws.cell(row=r, column=3, value=fmt_num(volume, 2)), align=RIGHT)
+        _style(ws.cell(row=r, column=4, value=unit), align=CENTER)
+        _style(ws.cell(row=r, column=5, value=fmt_num(hours, 1)), align=RIGHT)
         if has_matrix:
             for c in range(6, n_cols + 1):
-                _style(ws.cell(row=r, column=c, value=None), align=CENTER, fill=fill)
-        if item.is_hidden:
-            _style(ws.cell(row=r, column=2), fill=WARN_FILL, font=BODY_BOLD)
+                _style(ws.cell(row=r, column=c, value=None), align=CENTER)
         if item.deviation_reason:
             r += 1
             ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
             _style(ws.cell(row=r, column=2,
                            value=f"Причина отклонения: {item.deviation_reason}"),
                    font=SMALL_FONT, align=LEFT, fill=WARN_FILL)
-            _style(ws.cell(row=r, column=1, value=None), fill=fill)
+            _style(ws.cell(row=r, column=1, value=None))
         r += 1
 
-        # подпозиции-детали (арматура)
-        for d in details:
-            ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=max(2, n_cols))
-            _style(ws.cell(row=r, column=1, value=f"{no}.{list(details).index(d) + 1}"),
+        # подпозиции-детали (арматура) — под своей работой
+        for k, d in enumerate(details, start=1):
+            ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
+            _style(ws.cell(row=r, column=1, value=f"{no}.{k}"),
                    font=SMALL_FONT, align=CENTER)
             _style(ws.cell(row=r, column=2, value=_detail_text(d)), font=SMALL_FONT, align=LEFT)
+            for c in range(3, n_cols + 1):
+                _style(ws.cell(row=r, column=c, value=None), font=SMALL_FONT)
+            r += 1
+
+        # материалы, привязанные к работе, — сразу под ней (как детали)
+        for k, m in enumerate(materials, start=1):
+            ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
+            _style(ws.cell(row=r, column=1, value=f"м.{no}.{k}"),
+                   font=SMALL_FONT, align=CENTER)
+            _style(ws.cell(row=r, column=2, value="Материал: " + _material_text(m)),
+                   font=SMALL_FONT, align=LEFT)
             for c in range(3, n_cols + 1):
                 _style(ws.cell(row=r, column=c, value=None), font=SMALL_FONT)
             r += 1
@@ -245,9 +298,20 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             worker_specs[ww.worker_id] = spec
         # табель (перекличка) — часы без привязки к работе попадают в «всего часов»
         total_hours += hours
-        key = (wt.name if wt else "Прочее")
-        volume_by_type[key] = volume_by_type.get(key, 0.0) + volume
-        hours_by_type[key] = hours_by_type.get(key, 0.0) + hours
+
+    # материалы без привязки к работе — общим списком после работ
+    loose_materials = [m for m in (report.material_items or []) if not m.work_item_id]
+    for k, m in enumerate(loose_materials, start=1):
+        ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=n_cols)
+        _style(ws.cell(row=r, column=1, value=f"м.{k}"), font=SMALL_FONT, align=CENTER)
+        _style(ws.cell(row=r, column=2, value="Материал (без привязки к работе): "
+                                              + _material_text(m)),
+               font=SMALL_FONT, align=LEFT)
+        for c in range(3, n_cols + 1):
+            _style(ws.cell(row=r, column=c, value=None), font=SMALL_FONT)
+        r += 1
+    if loose_materials:
+        r += 1
 
     # строки матрицы занятости рабочих
     if has_matrix:
@@ -282,33 +346,15 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         _style(ws.cell(row=r, column=8 + len(items), value=None), fill=TOTAL_FILL)
         r += 1
 
-    # --- итоги под каждый вид работ ---------------------------------------
-    r += 1
-    ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1, value="2. Итоги под каждый вид работ"), font=BODY_BOLD, align=LEFT, border=None)
-    r += 1
-    for i, h in enumerate(["№", "Вид работ", "Объём за смену", "Отраб. часы"], start=1):
-        _style(ws.cell(row=r, column=i, value=h), font=HEAD_FONT, align=CENTER, fill=HEAD_FILL)
-    r += 1
-    k = 0
-    for name, vol in sorted(volume_by_type.items()):
-        k += 1
-        _style(ws.cell(row=r, column=1, value=k), align=CENTER)
-        _style(ws.cell(row=r, column=2, value=name), align=LEFT)
-        _style(ws.cell(row=r, column=3, value=fmt_num(vol, 2)), align=RIGHT)
-        _style(ws.cell(row=r, column=4, value=fmt_num(hours_by_type.get(name, 0.0), 1)), align=RIGHT)
-        r += 1
-    _style(ws.cell(row=r, column=1, value=None), fill=TOTAL_FILL)
-    _style(ws.cell(row=r, column=2, value="ИТОГО"), font=BODY_BOLD, align=LEFT, fill=TOTAL_FILL)
-    _style(ws.cell(row=r, column=3, value=fmt_num(sum(volume_by_type.values()), 2)),
-           font=BODY_BOLD, align=RIGHT, fill=TOTAL_FILL)
-    _style(ws.cell(row=r, column=4, value=fmt_num(sum(hours_by_type.values()), 1)),
-           font=BODY_BOLD, align=RIGHT, fill=TOTAL_FILL)
-    r += 2
+    # «2. Итоги под каждый вид работ» — блок исключён из формы по требованию
+    # заказчика: объём и часы уже показаны в строке каждой работы, а материалы
+    # выводятся под той работой, к которой привязаны.
 
-    # --- техника -----------------------------------------------------------
+    # --- техника (справочный блок под таблицей смены) ----------------------
     ws.merge_cells(f"A{r}:{last_col}{r}")
-    _style(ws.cell(row=r, column=1, value="3. Работа строительной техники"), font=BODY_BOLD, align=LEFT, border=None)
+    _style(ws.cell(row=r, column=1, value="2. Работа строительной техники "
+                                          "(Коришћена техника · Использованная техника)"),
+           font=BODY_BOLD, align=LEFT, border=None)
     r += 1
     for i, h in enumerate(["№", "Тип техники", "Гос. номер", "Машино-часы", "Простой, ч", "Причина простоя"], start=1):
         _style(ws.cell(row=r, column=i, value=h), font=HEAD_FONT, align=CENTER, fill=HEAD_FILL)
@@ -344,16 +390,25 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     rollcall = list(report.rollcall or [])
     present = [x for x in rollcall if x.present]
     timesheet_hours = sum(float(x.hours or 0) for x in present)
-    ws.merge_cells(f"A{r}:{last_col}{r}")
+    ws.merge_cells(f"A{r}:B{r}")
     _style(ws.cell(row=r, column=1,
-                   value=(f"СУММА ЧАСОВ ЗА СМЕНУ: {fmt_num(max(total_hours, timesheet_hours), 1)} ч "
-                          f"(бригада — {len(present)} чел. из {len(rollcall)}; "
-                          f"табель — {fmt_num(timesheet_hours, 1)} ч)")),
+                   value="Укупно сати за смену · Сумма часов за смену"),
            font=BODY_BOLD, align=LEFT, fill=TOTAL_FILL)
+    _style(ws.cell(row=r, column=2, value=None), fill=TOTAL_FILL)
+    _style(ws.cell(row=r, column=3, value=fmt_num(max(total_hours, timesheet_hours), 1)),
+           font=TITLE_FONT, align=CENTER, fill=TOTAL_FILL)
+    ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=n_cols)
+    _style(ws.cell(row=r, column=4,
+                   value=f"(работы — {fmt_num(total_hours, 1)} ч; табель / по карнету — "
+                         f"{fmt_num(timesheet_hours, 1)} ч; явка — {len(present)} чел. из "
+                         f"{len(rollcall)}; техника — {fmt_num(total_mh, 1)} маш.-ч, простой "
+                         f"{fmt_num(total_idle, 1)} ч)"),
+           font=SMALL_FONT, align=LEFT, fill=TOTAL_FILL)
     r += 2
 
     # --- подписи -----------------------------------------------------------
-    _style(ws.cell(row=r, column=1, value="Прораб"), font=BODY_BOLD, align=LEFT, border=None)
+    _style(ws.cell(row=r, column=1, value="Потпис пословође\nПодпись прораба"),
+           font=BODY_BOLD, align=LEFT, border=None)
     _style(ws.cell(row=r, column=2, value=foreman.full_name), align=LEFT, border=None)
     sig = report.signature or {}
     _style(ws.cell(row=r, column=3,

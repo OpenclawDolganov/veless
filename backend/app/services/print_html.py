@@ -1,10 +1,15 @@
 """Печать A4: HTML-версия формы «Отчёт за смену» (браузерная печать).
 
-Состав — тот же, что в эталонном Excel-шаблоне заказчика:
-шапка (дата, подрядчик, ДЕНЬ/НОЧЬ, ФИО и шифр прораба), работы с колонкой
-«№ позиции по порядку» и подпозициями-деталями, матрица занятости рабочих по
-номерам работ (без ограничения в 10 колонок), итоги под каждый вид работ,
-техника с гос. номером и машино-часами, сумма часов, подписи.
+Визуальный облик повторяет эталонный бланк заказчика
+(«отчёт Терзич Горан 19.06.26.xlsx»): двухязычные шапки колонок
+(сербохорватский / русский), одна таблица смены, в которой под каждой
+работой идут её детали (арматура) и привязанные материалы, справа —
+список рабочих с матрицей занятости по номерам работ, техника и
+примечания; внизу — «Укупно сати за смену / Сумма часов за смену»,
+«По карнету» и подпись прораба.
+
+Блок «Итоги под каждый вид работ» из формы исключён по требованию
+заказчика.
 """
 from __future__ import annotations
 
@@ -12,28 +17,35 @@ from datetime import date as _date
 
 from ..models import ShiftReport
 
-SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
+SHIFT_TITLE = {"day": "ДЕНЬ · ДАН", "night": "НОЧЬ · НОЋ"}
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
           "июля", "августа", "сентября", "октября", "ноября", "декабря"]
 STATUS = {"draft": "черновик", "submitted": "отправлен",
           "verified": "проверен", "returned": "возвращён"}
 
 CSS = """
-@page { size: A4 landscape; margin: 10mm; }
+@page { size: A4 landscape; margin: 8mm; }
 * { box-sizing: border-box; }
 body { font-family: Arial, "DejaVu Sans", sans-serif; font-size: 9pt; color: #111; margin: 0; }
-h1 { font-size: 13pt; margin: 0 0 2px; text-align: center; letter-spacing: .3px; }
+h1 { font-size: 14pt; margin: 0 0 2px; text-align: center; letter-spacing: .3px;
+     text-transform: uppercase; }
 .sub { text-align: center; color: #555; font-size: 7.5pt; margin-bottom: 8px; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border: .5pt solid #9aa7b4; padding: 2px 4px; vertical-align: top; }
-th { background: #1f3b57; color: #fff; font-size: 7.5pt; text-align: center; font-weight: 600; }
+th { background: #1f3b57; color: #fff; font-size: 7pt; text-align: center; font-weight: 600;
+     line-height: 1.15; }
+th .hr { display: block; opacity: .75; font-weight: 400; font-style: italic; }
 td.n { text-align: right; } td.c { text-align: center; }
 .hdr td { background: #dce6f1; font-weight: 700; }
 .hdr td.v { background: #fff; font-weight: 400; }
-h2 { font-size: 9.5pt; margin: 10px 0 4px; }
+.hdr td.mark { background: #fff; text-align: center; font-size: 10pt; letter-spacing: 1px; }
 tr.total td { background: #dce6f1; font-weight: 700; }
+tr.sum td { background: #dce6f1; font-weight: 700; font-size: 10pt; text-align: center; }
 tr.detail td { font-size: 7.5pt; color: #333; background: #fbfcfe; }
+tr.material td { font-size: 7.5pt; color: #1a4a1a; background: #f2f9f2; }
+tr.material td.name::before { content: "▪ "; }
 tr.hidden td.name { background: #fff2cc; }
+.workname { font-weight: 700; }
 .small { font-size: 7.5pt; color: #555; }
 .sign { margin-top: 12px; display: flex; gap: 24px; }
 .sign div { flex: 1; }
@@ -75,6 +87,11 @@ def weather_line(report) -> str:
     return ", ".join(parts)
 
 
+def _bi(main: str, ru: str) -> str:
+    """Двухязычная шапка колонки — как в эталонном бланке заказчика."""
+    return f'{main}<span class="hr">{ru}</span>' if ru else main
+
+
 def render_shift_report(d: dict, report: ShiftReport) -> str:
     items = d["work_items"]
     matrix: dict[int, dict[int, float]] = {}
@@ -83,136 +100,184 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
         for w in it["workers"]:
             matrix.setdefault(w["worker_id"], {})[it["no"]] = float(w["hours"] or 0)
             worker_info[w["worker_id"]] = {"name": w["full_name"], "spec": w.get("speciality") or ""}
+    # рабочие переклички тоже попадают в «Списак радника» (как в эталоне)
+    for rc in d["rollcall"]:
+        if rc["present"]:
+            worker_info.setdefault(rc["worker_id"],
+                                   {"name": rc["full_name"], "spec": rc.get("speciality") or ""})
+            matrix.setdefault(rc["worker_id"], {})
+            if not matrix[rc["worker_id"]]:
+                matrix[rc["worker_id"]][0] = 0.0   # заглушка, строка без часов
+
+    materials_by_work: dict[int, list[dict]] = {}
+    loose_materials: list[dict] = []
+    for m in d.get("material_items") or []:
+        if m.get("work_item_id"):
+            materials_by_work.setdefault(m["work_item_id"], []).append(m)
+        else:
+            loose_materials.append(m)
 
     contractor = (report.foreman.organization.name if report.foreman and report.foreman.organization
                   else (report.site.name if report.site else "—"))
+    object_name = report.site.name if report.site else ""
     parts: list[str] = []
     parts.append(f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<title>Отчёт за смену · {_ru_date(report.report_date)}</title><style>{CSS}</style></head><body>
+<title>Извештај о пословима · Отчёт за смену · {_ru_date(report.report_date)}</title>
+<style>{CSS}</style></head><body>
 <div class="toolbar"><button onclick="window.print()">Печать (A4)</button></div>
-<h1>ВЕЛЕССТРОЙМОНТАЖ · ОТЧЁТ ЗА СМЕНУ</h1>
-<div class="sub">{report.site.name if report.site else ''} · сформировано системой учёта строительных работ</div>
+<h1>Извештај о обављеним пословима за смјену · Отчёт о выполненных работах за смену</h1>
+<div class="sub">ВЕЛЕССТРОЈМОНТАЖ · ВЕЛЕССТРОЙМОНТАЖ — система учёта строительных работ</div>
 <table class="hdr">
-<tr><td class="v" style="width:14%">Дата смены</td><td class="v" style="width:26%">{_ru_date(report.report_date)}</td>
-    <td class="v" style="width:14%">Смена</td><td class="v">{SHIFT_TITLE.get(report.shift, report.shift)}</td></tr>
-<tr><td>Подрядчик</td><td class="v">{contractor}</td>
-    <td>Статус отчёта</td><td class="v">{STATUS.get(report.status, report.status)}</td></tr>
-<tr><td>Прораб (ФИО)</td><td class="v">{report.foreman.full_name if report.foreman else ''}</td>
-    <td>Шифр прораба</td><td class="v">{(report.foreman.code if report.foreman else '') or '—'}</td></tr>
-<tr><td>Погода</td><td class="v">{weather_line(report)}</td>
-    <td>Отправлен</td><td class="v">{report.submitted_at.strftime('%d.%m.%Y %H:%M') if report.submitted_at else 'черновик'}</td></tr>
+<tr><td style="width:17%">Објекат<span class="hr">Объект</span></td><td class="v" style="width:33%">{object_name}</td>
+    <td style="width:17%">Означити<span class="hr">Обозначить</span></td>
+    <td class="v mark">{'☑ ДАН / ДЕНЬ' if report.shift == 'day' else '☐ ДАН / ДЕНЬ'}&nbsp;&nbsp;{'☑ НОЋ / НОЧЬ' if report.shift == 'night' else '☐ НОЋ / НОЧЬ'}</td></tr>
+<tr><td>Име и презиме пословође (мастера)<span class="hr">Ф.И.О. прораба (мастера)</span></td>
+    <td class="v">{report.foreman.full_name if report.foreman else ''}</td>
+    <td>Шифра пословође (мастера)<span class="hr">Шифр прораба (мастера)</span></td>
+    <td class="v">{(report.foreman.code if report.foreman else '') or '—'}</td></tr>
+<tr><td>Датум смјене<span class="hr">Дата смены</span></td><td class="v">{_ru_date(report.report_date)}</td>
+    <td>Подрядчик / Статус</td>
+    <td class="v">{contractor} · {STATUS.get(report.status, report.status)}</td></tr>
+<tr><td>Време<span class="hr">Погода</span></td><td class="v">{weather_line(report)}</td>
+    <td>Послат<span class="hr">Отправлен</span></td>
+    <td class="v">{report.submitted_at.strftime('%d.%m.%Y %H:%M') if report.submitted_at else 'черновик'}</td></tr>
 </table>""")
 
-    # 1. работы + матрица занятости
-    cols = 5 + (1 if items else 0) + len(items) + (2 if items else 0)
-    parts.append('<h2>1. Выполнение работ за смену</h2><table><thead><tr>'
-                 '<th style="width:6%">№ позиции по порядку</th>'
-                 '<th>Наименование работ, место выполнения работ</th>'
-                 '<th style="width:7%">Объём</th><th style="width:5%">Ед. изм.</th>'
-                 '<th style="width:6%">Отраб. часы</th>')
-    if items:
-        parts.append('<th style="width:16%">ФИО рабочего</th>')
-        for i in range(1, len(items) + 1):
-            parts.append(f'<th style="width:3%">{i}</th>')
-        parts.append('<th style="width:5%">Всего часов</th><th style="width:12%">Специальность</th>')
+    # ------------------------------------------------------------------ #
+    # единая таблица смены (как в эталоне): работы + детали + материалы,
+    # справа — список рабочих, матрица занятости, техника, примечания
+    # ------------------------------------------------------------------ #
+    n_workers = max(len(worker_info), 1)
+    machine_rows = d["machinery_items"] or [None]
+    body_rows = (sum(1 + len(it["rebar_items"] or []) + len(materials_by_work.get(it["id"], []))
+                     + (1 if it["deviation_reason"] else 0) for it in items)
+                 + (1 if loose_materials else 0))
+    nrows = max(body_rows, n_workers, len(machine_rows), 1)
+
+    parts.append('<table><thead><tr>'
+                 f'<th style="width:4%">{_bi("№ позиције по договору", "№ позиции по контракту")}</th>'
+                 '<th>Наименование вида строительных работ, оси, отметки</th>'
+                 f'<th style="width:5%">{_bi("Јединица", "Ед. изм.")}</th>'
+                 f'<th style="width:7%">{_bi("Укупно урађено", "Итого выполнено")}</th>'
+                 f'<th style="width:6%">{_bi("Отраб. часы за смену", "")}</th>'
+                 f'<th style="width:3%">{_bi("Р.", "№")}</th>'
+                 f'<th style="width:14%">{_bi("Списак радника", "Список рабочих")}</th>')
+    for i in range(1, len(items) + 1):
+        parts.append(f'<th style="width:2.5%">{i}</th>')
+    parts.append(f'<th style="width:5%">{_bi("К-во отработанных часов", "")}</th>'
+                 f'<th style="width:9%">{_bi("Специальность рабочих", "")}</th>'
+                 f'<th style="width:9%">{_bi("Коришћена техника", "Использованная техника")}</th>'
+                 f'<th style="width:5%">{_bi("К-во часова технике", "Машино-часы")}</th>'
+                 f'<th style="width:8%">{_bi("Коментари", "Примечания")}</th>')
     parts.append("</tr></thead><tbody>")
 
-    for it in items:
-        cls = ' class="hidden"' if it["is_hidden"] else ""
-        place = f' <span class="small">({it["work_place"]})</span>' if it["work_place"] else ""
-        hidden_mark = " · скрытые работы" if it["is_hidden"] else ""
-        parts.append(f'<tr{cls}><td class="c">{it["no"]}</td>'
-                     f'<td class="name">{it["work_type"] or ""}{place}{hidden_mark}</td>'
-                     f'<td class="n">{_f(it["volume"], 2)}</td><td class="c">{it["unit"] or ""}</td>'
-                     f'<td class="n">{_f(it["hours"])}</td>')
-        if items:
-            parts.append(f'<td colspan="{len(items) + 3}"></td>')
-        parts.append("</tr>")
-        for k, ri in enumerate(it["rebar_items"] or [], start=1):
-            parts.append(f'<tr class="detail"><td class="c">{it["no"]}.{k}</td>'
-                         f'<td colspan="{cols - 1}">{ri["label"]}</td></tr>')
-        if it["deviation_reason"]:
-            parts.append(f'<tr class="detail"><td></td><td colspan="{cols - 1}">'
-                         f'<b>Причина отклонения:</b> {it["deviation_reason"]}</td></tr>')
+    work_by_id = {it["id"]: it for it in items}
+    for ridx in range(nrows):
+        cells: list[str] = []
+        # левая часть — работы / детали / материалы
+        if ridx < len(items):
+            it = items[ridx]
+            cls = ' class="hidden"' if it["is_hidden"] else ""
+            place = f' <span class="small">({it["work_place"]})</span>' if it["work_place"] else ""
+            hidden_mark = " · скрытые работы" if it["is_hidden"] else ""
+            mats_note = ""
+            cells.append(f'<td class="c"{cls}>{it["no"]}.</td>'
+                         f'<td class="name"{cls}><span class="workname">{it["work_type"] or ""}</span>'
+                         f'{place}{hidden_mark}</td>'
+                         f'<td class="c">{it["unit"] or ""}</td>'
+                         f'<td class="n">{_f(it["volume"], 2)}</td>'
+                         f'<td class="n">{_f(it["hours"])}</td>')
+        elif ridx < len(items) + len(loose_materials):
+            m = loose_materials[ridx - len(items)]
+            label = f'{m["material"] or m.get("material_type") or "Материал"} — {_f(m["quantity"], 3)} {m["unit"] or ""}'
+            cells.append('<td class="c"></td>'
+                         f'<td class="name material-line">Материал (без привязки): {label}</td>'
+                         '<td></td><td></td><td></td>')
+        else:
+            cells.append('<td></td><td></td><td></td><td></td><td></td>')
 
-    if items:
-        for wid, per_work in sorted(matrix.items(), key=lambda kv: worker_info[kv[0]]["name"]):
-            info = worker_info[wid]
+        # средняя часть — список рабочих + матрица
+        workers_sorted = sorted(worker_info.items(), key=lambda kv: kv[1]["name"])
+        if ridx < len(workers_sorted):
+            wid, info = workers_sorted[ridx]
+            per_work = {k: v for k, v in matrix.get(wid, {}).items() if k}
             total = sum(per_work.values())
-            parts.append(f'<tr><td></td><td colspan="4"></td><td>{info["name"]}</td>')
+            cells.append(f'<td class="c">{ridx + 1}</td><td>{info["name"]}</td>')
             for i in range(1, len(items) + 1):
                 v = per_work.get(i)
-                parts.append(f'<td class="c">{_f(v) if v else ""}</td>')
-            parts.append(f'<td class="c"><b>{_f(total)}</b></td><td class="small">{info["spec"]}</td></tr>')
-        parts.append(f'<tr class="total"><td colspan="5"></td><td>Итого часов по работам</td>')
-        grand = 0.0
-        for i in range(1, len(items) + 1):
-            s = sum(v.get(i, 0.0) for v in matrix.values())
-            grand += s
-            parts.append(f'<td class="c">{_f(s) if s else ""}</td>')
-        parts.append(f'<td class="c">{_f(grand)}</td><td></td></tr>')
+                cells.append(f'<td class="c">{_f(v) if v else ""}</td>')
+            cells.append(f'<td class="c"><b>{_f(total) if total else ""}</b></td>'
+                         f'<td class="small">{info["spec"]}</td>')
+        else:
+            cells.append('<td></td><td></td>' + '<td></td>' * len(items) + '<td></td><td></td>')
+
+        # правая часть — техника и примечания
+        if ridx < len(machine_rows) and machine_rows[ridx]:
+            m = machine_rows[ridx]
+            model = f' · {m["model"]}' if m["model"] else ""
+            plate = f' ({m["plate_number"]})' if m["plate_number"] else ""
+            note_bits = [b for b in [m["idle_reason"] and f'простой {_f(m["hours_idle"])} ч: {m["idle_reason"]}',
+                                     m.get("driver"), m.get("note")] if b]
+            cells.append(f'<td class="small">{m["type"] or "—"}{model}{plate}</td>'
+                         f'<td class="n">{_f(m["hours_work"])}</td>'
+                         f'<td class="small">{"; ".join(note_bits)}</td>')
+        else:
+            cells.append('<td></td><td></td><td></td>')
+        parts.append("<tr>" + "".join(cells) + "</tr>")
+
+        # строки-детали текущей работы: арматура и привязанные материалы
+        if ridx < len(items):
+            it = items[ridx]
+            detail_cols = 7 + len(items) + 5
+            for k, ri in enumerate(it["rebar_items"] or [], start=1):
+                parts.append(f'<tr class="detail"><td class="c">{it["no"]}.{k}</td>'
+                             f'<td colspan="{detail_cols - 1}">{ri["label"]}</td></tr>')
+            for m in materials_by_work.get(it["id"], []):
+                label = f'{m["material"] or m.get("material_type") or "Материал"} — ' \
+                        f'{_f(m["quantity"], 3)} {m["unit"] or ""}'
+                note = f' <span class="small">{m["note"]}</span>' if m.get("note") else ""
+                parts.append(f'<tr class="material"><td class="c">м.{it["no"]}</td>'
+                             f'<td class="name" colspan="{detail_cols - 1}">{label}{note}</td></tr>')
+            if it["deviation_reason"]:
+                parts.append(f'<tr class="detail"><td></td><td colspan="{detail_cols - 1}">'
+                             f'<b>Причина отклонения:</b> {it["deviation_reason"]}</td></tr>')
+
+    # итого по колонкам матрицы (часы по работам)
+    col_totals = []
+    grand = 0.0
+    for i in range(1, len(items) + 1):
+        s = sum(v.get(i, 0.0) for v in matrix.values())
+        grand += s
+        col_totals.append(_f(s) if s else "")
+    parts.append('<tr class="total"><td></td><td colspan="4">Итого часов по работам</td>'
+                 '<td></td><td></td>'
+                 + "".join(f'<td class="c">{v}</td>' for v in col_totals)
+                 + f'<td class="c">{_f(grand)}</td><td colspan="3"></td></tr>')
+    # «Итоги под каждый вид работ» из формы исключены: объём и часы уже
+    # показаны в строке каждой работы, материалы — под своей работой.
     parts.append("</tbody></table>")
 
-    # 2. итоги под каждый вид работ
-    by_type: dict[str, dict] = {}
-    for it in items:
-        a = by_type.setdefault(it["work_type"] or "Прочее", {"v": 0.0, "h": 0.0, "u": it["unit"] or ""})
-        a["v"] += float(it["volume"] or 0)
-        a["h"] += float(it["hours"] or 0)
-    parts.append('<h2>2. Итоги под каждый вид работ</h2><table><thead><tr>'
-                 '<th style="width:5%">№</th><th>Вид работ</th><th style="width:12%">Объём за смену</th>'
-                 '<th style="width:10%">Ед.</th><th style="width:12%">Отраб. часы</th></tr></thead><tbody>')
-    for i, (name, a) in enumerate(sorted(by_type.items()), start=1):
-        parts.append(f'<tr><td class="c">{i}</td><td>{name}</td><td class="n">{_f(a["v"], 2)}</td>'
-                     f'<td class="c">{a["u"]}</td><td class="n">{_f(a["h"])}</td></tr>')
-    parts.append(f'<tr class="total"><td></td><td>ИТОГО</td><td class="n">'
-                 f'{_f(sum(a["v"] for a in by_type.values()), 2)}</td><td></td>'
-                 f'<td class="n">{_f(sum(a["h"] for a in by_type.values()))}</td></tr>'
-                 '</tbody></table>')
-
-    # 3. техника
-    parts.append('<h2>3. Работа строительной техники</h2><table><thead><tr>'
-                 '<th style="width:5%">№</th><th>Тип техники</th><th style="width:12%">Гос. номер</th>'
-                 '<th style="width:12%">Машино-часы</th><th style="width:10%">Простой, ч</th>'
-                 '<th>Причина простоя</th></tr></thead><tbody>')
-    if not d["machinery_items"]:
-        parts.append('<tr><td colspan="6" class="small">Техника в смену не задействована</td></tr>')
-    for i, m in enumerate(d["machinery_items"], start=1):
-        model = f' · {m["model"]}' if m["model"] else ""
-        parts.append(f'<tr><td class="c">{i}</td><td>{m["type"] or "—"}{model}</td>'
-                     f'<td class="c">{m["plate_number"] or ""}</td><td class="n">{_f(m["hours_work"])}</td>'
-                     f'<td class="n">{_f(m["hours_idle"])}</td><td class="small">{m["idle_reason"] or ""}</td></tr>')
-    if d["machinery_items"]:
-        parts.append(f'<tr class="total"><td></td><td>ИТОГО машино-часов</td><td></td>'
-                     f'<td class="n">{_f(d["totals"]["machinery_hours"])}</td>'
-                     f'<td class="n">{_f(d["totals"]["idle_hours"])}</td><td></td></tr>')
-    parts.append("</tbody></table>")
-
-    # 4. бригада / табель
-    parts.append('<h2>4. Бригада и табель рабочего времени</h2><table><thead><tr>'
-                 '<th style="width:5%">№</th><th>ФИО</th><th style="width:16%">Специальность</th>'
-                 '<th style="width:9%">Явка</th><th>Место выполнения работ</th>'
-                 '<th style="width:9%">Часы</th></tr></thead><tbody>')
-    for i, rc in enumerate(d["rollcall"], start=1):
-        parts.append(f'<tr><td class="c">{i}</td><td>{rc["full_name"]}</td>'
-                     f'<td class="small">{rc["speciality"] or ""}</td>'
-                     f'<td class="c">{"вышел" if rc["present"] else (rc["absence_reason"] or "не вышел")}</td>'
-                     f'<td class="small">{rc["work_place"] or "—"}</td>'
-                     f'<td class="n">{_f(rc["hours"]) if rc["present"] else ""}</td></tr>')
+    # ---------------------------------------------- сумма часов и подписи
     t = d["totals"]
-    parts.append(f'<tr class="total"><td></td><td>ИТОГО: явка {t["brigade_present"]} из '
-                 f'{t["brigade_total"]} чел.</td><td colspan="3">Всего часов за смену</td>'
-                 f'<td class="n">{_f(t["timesheet_hours"])}</td></tr></tbody></table>')
-
-    # 5. сумма часов и подписи
-    parts.append(f'<h2>5. Сумма часов за смену</h2>'
-                 f'<p><b>СУММА ЧАСОВ ЗА СМЕНУ: {_f(max(t["work_hours"], t["timesheet_hours"]))} ч</b> '
-                 f'(табель — {_f(t["timesheet_hours"])} ч; работы — {_f(t["work_hours"])} ч; '
-                 f'матрица занятости — {_f(t["matrix_hours"])} ч)</p>')
+    total_shift_hours = max(t["work_hours"], t["timesheet_hours"], t["matrix_hours"])
+    parts.append(f'<table><tr class="sum">'
+                 f'<td style="width:34%">Укупно сати за смену / '
+                 f'Сумма часов за смену · СУММА ЧАСОВ ЗА СМЕНУ</td>'
+                 f'<td class="c">{_f(t["work_hours"])}</td>'
+                 + "".join('<td></td>' for _ in range(len(items)))
+                 + f'<td class="c">{_f(max(t["matrix_hours"], t["timesheet_hours"]))}</td>'
+                 f'<td class="c" colspan="5">{_f(total_shift_hours)} ч</td></tr>'
+                 f'<tr><td class="small" colspan="2">Работы — {_f(t["work_hours"])} ч; '
+                 f'табель (по карнету) — {_f(t["timesheet_hours"])} ч; матрица занятости — '
+                 f'{_f(t["matrix_hours"])} ч; явка {t["brigade_present"]} из {t["brigade_total"]} чел.</td>'
+                 f'<td colspan="{8 + len(items)}" class="small">Техника — '
+                 f'{_f(t["machinery_hours"])} маш.-ч; простой {_f(t["idle_hours"])} ч</td>'
+                 f'</tr></table>')
     sig = report.signature or {}
     office = report.office_signature or {}
     parts.append(f"""<div class="sign">
-<div><div class="line"></div><div class="small">Прораб: {report.foreman.full_name if report.foreman else ''}
+<div><div class="line"></div><div class="small">Потпис пословође (мастера) · Подпись прораба (мастера):
+{report.foreman.full_name if report.foreman else ''}
 (шифр {(report.foreman.code if report.foreman else '') or '—'})
 {'· подписано ' + sig['signed_at'][:16].replace('T', ' ') if sig else '· не подписан'}</div></div>
 <div><div class="line"></div><div class="small">Начальник участка (офис):
