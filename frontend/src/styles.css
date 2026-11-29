@@ -323,6 +323,29 @@ table.data.compact th, table.data.compact td { padding: 4px 7px; font-size: 12.5
 .tree .node { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; }
 .tree .node:hover { background: var(--panel-2); }
 
+/* Древо объекта: уровни читаются по отступам и соединительным линиям. */
+.object-tree, .object-tree ul { list-style: none; margin: 0; padding: 0; }
+.object-tree ul { margin-left: 18px; padding-left: 14px; border-left: 1px solid var(--line); }
+.object-tree li { margin: 6px 0; min-width: 0; }
+.object-tree-node { display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+  padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  overflow-wrap: anywhere; }
+.object-tree-node.zone { background: var(--panel-2); }
+.object-tree-node.section { border-left: 3px solid var(--brand); }
+.object-tree-node.album { border-style: dashed; }
+.object-tree-toggle, .object-tree-spacer { flex: 0 0 26px; width: 26px; height: 26px; }
+.object-tree-toggle { border: 0; border-radius: 5px; background: transparent;
+  color: var(--brand); cursor: pointer; font-size: 16px; }
+.object-tree-toggle:hover { background: var(--panel); }
+.album-leaf { border: 0; padding: 0; background: transparent; color: var(--info);
+  cursor: pointer; font: inherit; text-align: left; }
+.album-leaf:hover { text-decoration: underline; }
+.object-tree-toggle:focus-visible, .album-leaf:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .object-tree ul { margin-left: 8px; padding-left: 8px; }
+  .object-tree-node .btn-row { width: 100%; }
+}
+
 .pill-list { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 20px;
   padding: 3px 10px; font-size: 12px; }

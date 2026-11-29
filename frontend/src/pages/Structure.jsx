@@ -1,7 +1,7 @@
 /* Древо объекта: единая страница структуры и мест выполнения работ.
  * obiekt → блоки/зоны → секции → альбомы РД (конечные листики).
  * Клик по альбому открывает ведомость объёмов работ (план/факт) с правкой.
- * Паспорт площадки, проекты и договоры — компактно сверху.
+ * Паспорт площадки и показатели структуры — компактно сверху.
  */
 import React, { useEffect, useState } from 'react';
 import { del, get, nf, patch, post, errText, dmy } from '../api';
@@ -34,8 +34,6 @@ export default function Structure() {
   const [albumOpen, setAlbumOpen] = useState(null);    // id альбома для панели
 
   const sites = useLoad(() => get('/api/sites'), []);
-  const projects = useLoad(() => get('/api/projects'), []);
-  const contracts = useLoad(() => get('/api/contracts'), []);
   const tree = useLoad(() => get('/api/object-tree'), []);
 
   if (sites.loading || tree.loading) return <Loading />;
@@ -64,17 +62,18 @@ export default function Structure() {
   const isOpen = (n) => expanded[nodeKey(n)] !== false;
 
   /* --- рендер узла дерева ------------------------------------------------ */
-  const renderNode = (n, depth) => {
+  const renderNode = (n) => {
     const kids = n.children || [];
     const hasKids = kids.length > 0;
     const open = isOpen(n);
     const row = [];
     if (n.type === 'zone') {
       row.push(
-        <div className="node" key={nodeKey(n)}>
+        <div className="object-tree-node zone" key={nodeKey(n)}>
           {hasKids
-            ? <button type="button" className="btn sm ghost" onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
-            : <span style={{ width: 26, display: 'inline-block' }} />}
+            ? <button type="button" className="object-tree-toggle" aria-expanded={open}
+              aria-label={`${open ? 'Свернуть' : 'Развернуть'} ${n.name}`} onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
+            : <span className="object-tree-spacer" />}
           <Badge kind="brand">{n.kind || 'зона'}</Badge>
           <b>{n.name}</b>
           {n.code && <Badge>{n.code}</Badge>}
@@ -85,19 +84,20 @@ export default function Structure() {
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
               <Btn sm onClick={() => setZoneForm({ parent_id: n.id })}>+ ветка</Btn>
               <Btn sm onClick={() => setSectionForm({ zone_id: n.id })}>+ секция</Btn>
-              <Btn sm kind="ghost" onClick={() => setZoneForm({ zone: n })}>✎</Btn>
-              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить зону «${n.name}»?`)
+              <Btn sm kind="ghost" aria-label={`Изменить зону ${n.name}`} onClick={() => setZoneForm({ zone: n })}>✎</Btn>
+              <Btn sm kind="ghost" aria-label={`Удалить зону ${n.name}`} onClick={() => window.confirm(`Удалить зону «${n.name}»?`)
                 && mutate(() => del(`/api/zones/${n.id}`), 'Зона удалена')}>✕</Btn>
             </span>
           )}
         </div>);
     } else if (n.type === 'section') {
       row.push(
-        <div className="node" key={nodeKey(n)}>
+        <div className="object-tree-node section" key={nodeKey(n)}>
           {hasKids
-            ? <button type="button" className="btn sm ghost" onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
-            : <span style={{ width: 26, display: 'inline-block' }} />}
-          <span style={{ width: 22, display: 'inline-block' }}>📁</span>
+            ? <button type="button" className="object-tree-toggle" aria-expanded={open}
+              aria-label={`${open ? 'Свернуть' : 'Развернуть'} ${n.name}`} onClick={() => toggle(n)}>{open ? '▾' : '▸'}</button>
+            : <span className="object-tree-spacer" />}
+          <span aria-hidden="true">📁</span>
           <b>{n.name}</b>
           {n.is_subobject && <Badge kind="info">подобъект</Badge>}
           {n.code && <Badge>{n.code}</Badge>}
@@ -108,21 +108,20 @@ export default function Structure() {
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
               <Btn sm onClick={() => setAlbumForm({ section_id: n.id })}>+ альбом</Btn>
-              <Btn sm kind="ghost" onClick={() => setSectionForm({ section: n })}>✎</Btn>
-              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить секцию «${n.name}»? Если используется — будет деактивирована.`)
+              <Btn sm kind="ghost" aria-label={`Изменить секцию ${n.name}`} onClick={() => setSectionForm({ section: n })}>✎</Btn>
+              <Btn sm kind="ghost" aria-label={`Удалить секцию ${n.name}`} onClick={() => window.confirm(`Удалить секцию «${n.name}»? Если используется — будет деактивирована.`)
                 && mutate(() => del(`/api/work-places/sections/${n.id}`), 'Секция удалена')}>✕</Btn>
             </span>
           )}
         </div>);
     } else { // album — конечный листик
       row.push(
-        <div className="node" key={nodeKey(n)}>
-          <span style={{ width: 26, display: 'inline-block' }} />
-          <span style={{ width: 22, display: 'inline-block' }}>📄</span>
-          <a className="album-leaf" onClick={() => setAlbumOpen(n.id)}
-            style={{ cursor: 'pointer', textDecoration: 'none' }}>
+        <div className="object-tree-node album" key={nodeKey(n)}>
+          <span className="object-tree-spacer" />
+          <span aria-hidden="true">📄</span>
+          <button type="button" className="album-leaf" onClick={() => setAlbumOpen(n.id)}>
             <b>{n.code}</b>
-          </a>
+          </button>
           {n.name && <span className="muted">{n.name}</span>}
           {n.kind && <Badge kind="brand">{n.kind}</Badge>}
           {n.boq_lines > 0 && <Badge kind="ok">ВОР: {n.boq_lines}</Badge>}
@@ -132,19 +131,17 @@ export default function Structure() {
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
               <Btn sm onClick={() => setAlbumOpen(n.id)}>Открыть</Btn>
-              <Btn sm kind="ghost" onClick={() => setAlbumForm({ album: n })}>✎</Btn>
-              <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить альбом «${n.code}»? Если используется — будет деактивирован.`)
+              <Btn sm kind="ghost" aria-label={`Изменить альбом ${n.code}`} onClick={() => setAlbumForm({ album: n })}>✎</Btn>
+              <Btn sm kind="ghost" aria-label={`Удалить альбом ${n.code}`} onClick={() => window.confirm(`Удалить альбом «${n.code}»? Если используется — будет деактивирован.`)
                 && mutate(() => del(`/api/work-places/albums/${n.id}`), 'Альбом удалён')}>✕</Btn>
             </span>
           )}
         </div>);
     }
     if (hasKids && open) {
-      row.push(<div key={nodeKey(n) + '-kids'} style={{ marginLeft: depth === 0 ? 10 : 18 }}>
-        {kids.map((k) => renderNode(k, depth + 1))}
-      </div>);
+      row.push(<ul key={nodeKey(n) + '-kids'}>{kids.map(renderNode)}</ul>);
     }
-    return <div key={nodeKey(n) + '-w'}>{row}</div>;
+    return <li key={nodeKey(n)}>{row}</li>;
   };
 
   return (
@@ -172,49 +169,24 @@ export default function Structure() {
         </Card>
       )}
 
-      <div className="grid cols-5" style={{ marginBottom: 12 }}>
-        <Kpi label="Зон (узлов)" value={counts.zones || 0} />
+      <div className="grid cols-2" style={{ marginBottom: 12 }}>
         <Kpi label="Секций / подобъектов" value={counts.sections || 0} />
         <Kpi label="Альбомов РД" value={counts.albums || 0}
           sub="конечные листики древа" />
-        <Kpi label="Проектов" value={(projects.data && projects.data.items || []).length} />
-        <Kpi label="Договоров" value={(contracts.data && contracts.data.items || []).length}
-          sub="финансовый учёт не ведётся" />
       </div>
 
       <Card title="Древо объекта"
         subtitle="Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.">
         {data.tree && data.tree.length
-          ? data.tree.map((n) => renderNode(n, 0))
+          ? <ul className="object-tree">{data.tree.map(renderNode)}</ul>
           : <Notice kind="warn">Древо пусто. Добавьте корневую зону.</Notice>}
         {data.unattached && data.unattached.length > 0 && (
           <div style={{ marginTop: 10 }}>
             <div className="tiny muted" style={{ marginBottom: 4 }}>Без привязки к зоне:</div>
-            {data.unattached.map((n) => renderNode(n, 0))}
+            <ul className="object-tree">{data.unattached.map(renderNode)}</ul>
           </div>
         )}
       </Card>
-
-      <div className="grid cols-2">
-        <Card title="Проекты">
-          <Table compact rows={(projects.data && projects.data.items) || []} empty="Нет проектов" columns={[
-            { key: 'code', title: 'Код' },
-            { key: 'name', title: 'Название' },
-            { key: 'start_date', title: 'Начало', render: (r) => dmy(r.start_date) },
-            { key: 'end_date', title: 'Окончание', render: (r) => dmy(r.end_date) },
-            { key: 'is_active', title: '', render: (r) => (r.is_active ? <Badge kind="ok">активен</Badge> : <Badge>неактивен</Badge>) },
-          ]} />
-        </Card>
-        <Card title="Договоры (справочно)">
-          <Table compact rows={(contracts.data && contracts.data.items) || []} empty="Нет договоров" columns={[
-            { key: 'number', title: 'Номер' },
-            { key: 'subject', title: 'Предмет' },
-            { key: 'project', title: 'Проект' },
-            { key: 'signed_at', title: 'Подписан', render: (r) => dmy(r.signed_at) },
-            { key: 'valid_until', title: 'Действует до', render: (r) => dmy(r.valid_until) },
-          ]} />
-        </Card>
-      </div>
 
       {zoneForm && (
         <ZoneForm open zone={zoneForm.zone} parentId={zoneForm.parent_id} zones={zones}
