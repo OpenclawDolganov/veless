@@ -18,6 +18,7 @@ from ..models import (
     AlbumWorkItem,
     ConcreteStructure,
     DrawingAlbum,
+    ExcelHistoryRow,
     RebarPosition,
     Section,
     Site,
@@ -28,6 +29,7 @@ from ..models import (
 )
 from ..schemas import AlbumIn, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
+from ..services.excel_history import tree_history
 from ..services.rebar import normalize_album_code
 
 router = APIRouter(tags=["work-places"])
@@ -253,6 +255,10 @@ def delete_album(aid: int, request: Request, db: DbDep,
         "concrete": db.scalar(select(func.count(ConcreteStructure.id))
                              .where(ConcreteStructure.album_id == aid)) or 0,
     }
+    history_count = db.scalar(select(func.count()).select_from(ExcelHistoryRow)
+                              .where(ExcelHistoryRow.album_id == aid)) or 0
+    if history_count:
+        used["excel_history"] = history_count
     if any(used.values()):
         a.is_active = False
         db.commit()
@@ -334,6 +340,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
     albums = list(db.scalars(aq.order_by(DrawingAlbum.sort_order, DrawingAlbum.code)).all())
 
     stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
+    history = tree_history(db, site.id, albums) if with_stats else {}
     # факты/объём по зонам (для веток)
     zone_stats: dict[int, dict] = {}
     if with_stats:
@@ -371,6 +378,8 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
              "is_active": a.is_active, "children": []}
         if with_stats:
             n.update(stats.get(a.id, {}))
+            if a.id in history and history[a.id]["has_history"]:
+                n["excel_history"] = history[a.id]
         return n
 
     def section_node(s: Section) -> dict:
@@ -379,6 +388,10 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
              "is_subobject": s.is_subobject, "zone_id": s.zone_id,
              "sort_order": s.sort_order, "is_active": s.is_active, "children": kids}
         if with_stats:
+            material_stats = [history[a["id"]] for a in kids if a["id"] in history]
+            if any(x["has_history"] for x in material_stats):
+                keys = set().union(*(x.keys() for x in material_stats)) - {"has_history"}
+                n["excel_history"] = {k: round(sum(x.get(k, 0) for x in material_stats), 3) for k in keys}
             n["albums_count"] = len(kids)
             n["concrete_volume"] = round(float(db.scalar(
                 select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
@@ -443,6 +456,9 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
     d = album_dict(a, db)
     d["boq"] = _album_boq(db, aid)
+    history = tree_history(db, a.site_id, [a]).get(aid)
+    if history:
+        d["excel_history"] = history
     d["can_edit"] = user.role in EDIT_REF_ROLES
     return d
 

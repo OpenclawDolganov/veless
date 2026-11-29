@@ -13,6 +13,28 @@ import {
 
 const nodeKey = (n) => `${n.type}:${n.id}`;
 
+function MaterialHistory({ stats, compact = false }) {
+  if (!stats) return null;
+  const materials = [
+    { id: 'concrete_fact', name: 'Бетон уложен', unit: 'м³', plan: 'concrete_plan' },
+    { id: 'rebar_install', name: 'Арматура смонтирована', unit: 'кг', plan: 'rebar_plan' },
+    { id: 'rebar_shop', name: 'Арматура изготовлена', unit: 'кг' },
+  ].filter(({ id, plan }) => stats[id] != null || stats[plan] != null || stats[id + '_web']);
+  if (compact) return <span className="tiny muted">С учётом Excel: {materials.map(({ id, name, unit }) =>
+    `${name.toLowerCase()} ${nf(stats[id + '_total'], 2)} ${unit}`).join(' · ')}</span>;
+  const sum = (id, unit) => stats[id] == null ? '—' : `${nf(stats[id], 2)} ${unit}`;
+  return <Card title="Прогресс с учётом истории Excel" subtitle="Веб‑факты, привязанные к этому альбому, имеют приоритет при пересечении.">
+    <Table compact rows={materials} columns={[
+      { key: 'name', title: 'Показатель' },
+      { key: 'plan', title: 'План Excel', render: (r) => sum(r.plan, r.unit) },
+      { key: 'excel', title: 'История Excel', render: (r) => sum(r.id, r.unit) },
+      { key: 'overlap', title: 'Пересечение', render: (r) => sum(r.id + '_overlap', r.unit) },
+      { key: 'web', title: 'Веб‑учёт', render: (r) => sum(r.id + '_web', r.unit) },
+      { key: 'total', title: 'Всего', render: (r) => sum(r.id + '_total', r.unit) },
+    ]} />
+  </Card>;
+}
+
 /* собрать плоские списки зон и секций из дерева (для селекторов форм) */
 function collect(nodes, acc) {
   (nodes || []).forEach((n) => {
@@ -77,6 +99,7 @@ export default function Structure() {
           <Badge kind="brand">{n.kind || 'зона'}</Badge>
           <b>{n.name}</b>
           {n.code && <Badge>{n.code}</Badge>}
+          <MaterialHistory stats={n.excel_history} compact />
           {!n.is_active && <Badge kind="err">неактивна</Badge>}
           {n.facts != null && <span className="tiny muted">фактов: {n.facts}</span>}
           <span className="tiny muted">#{n.id}</span>
@@ -104,6 +127,7 @@ export default function Structure() {
           <span className="tiny muted">альбомов: {n.albums_count != null ? n.albums_count : (n.children || []).length}</span>
           {n.concrete_volume != null && n.concrete_volume > 0
             && <span className="tiny muted">бетон: {nf(n.concrete_volume, 1)} м³</span>}
+          <MaterialHistory stats={n.excel_history} compact />
           {!n.is_active && <Badge kind="err">неактивна</Badge>}
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
@@ -127,6 +151,7 @@ export default function Structure() {
           {n.boq_lines > 0 && <Badge kind="ok">ВОР: {n.boq_lines}</Badge>}
           {n.concrete_volume > 0 && <span className="tiny muted">{nf(n.concrete_volume, 1)} м³</span>}
           {n.rebar_positions > 0 && <span className="tiny muted">арм. {n.rebar_positions} поз.</span>}
+          <MaterialHistory stats={n.excel_history} compact />
           {!n.is_active && <Badge kind="err">неактивен</Badge>}
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
@@ -267,6 +292,7 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           && <span className="chip">Прежние шифры: {d.former_codes.join(', ')}</span>}
       </div>
 
+      <MaterialHistory stats={d.excel_history} />
       <div className="spread" style={{ alignItems: 'center', marginBottom: 6 }}>
         <h3 style={{ margin: 0 }}>Ведомость объёмов работ</h3>
         {canEdit && <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>}
