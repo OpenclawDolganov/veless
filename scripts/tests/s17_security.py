@@ -26,6 +26,8 @@ def body(s: Suite) -> None:
     from app.database import SessionLocal
     from app.models import Base, ReportDelivery, User
     from app.security import verify_password
+    from app.config import settings
+    import jwt
 
     # ------------------------------------------------------------------ #
     s.section("bootstrap_admin: случайный пароль + must_change_password")
@@ -129,17 +131,48 @@ def body(s: Suite) -> None:
         me = tc.get("/api/auth/me")
         s.check("/me тоже несёт флаг", me.json().get("must_change_password") is True,
                 me.text[:120])
+        s.status("доступ к отчётам до смены пароля запрещён", tc.get("/api/reports"), 403)
+        s.status("версионный API тоже закрыт", tc.get("/api/v1/reports"), 403)
+        s.status("изменение профиля до смены пароля запрещено",
+                 tc.patch("/api/auth/me", json={"full_name": "Test"}), 403)
+        s.status("пустой текущий пароль запрещён",
+                 tc.post("/api/auth/change-password", json={"new_password": "НовыйПароль1"}), 400)
         bad = tc.post("/api/auth/change-password",
                       json={"current_password": "неверный", "new_password": "НовыйПароль1"})
         s.status("неверный текущий пароль → 400", bad, 400)
         ok = tc.post("/api/auth/change-password",
                      json={"current_password": tmp_pass, "new_password": "НовыйПароль1"})
         s.status("change-password 200", ok, 200)
-        me2 = tc.get("/api/auth/me")
-        s.check("после смены флаг снят", me2.json().get("must_change_password") is False)
+        s.status("старый токен отозван после смены", tc.get("/api/auth/me"), 401)
         lr2 = tc.post("/api/auth/login",
                       json={"username": uname, "password": "НовыйПароль1"})
         s.status("вход с новым паролем", lr2, 200)
+        tc.headers["Authorization"] = f"Bearer {lr2.json()['access_token']}"
+        me2 = tc.get("/api/auth/me")
+        s.check("после смены флаг снят", me2.json().get("must_change_password") is False)
+        second = s.client()
+        another = second.post("/api/auth/login", json={"username": uname, "password": "НовыйПароль1"})
+        second.headers["Authorization"] = f"Bearer {another.json()['access_token']}"
+        s.status("выход", tc.post("/api/auth/logout"), 200)
+        s.status("токен отозван после выхода", tc.get("/api/auth/me"), 401)
+        s.status("другие сеансы отозваны после выхода", second.get("/api/auth/me"), 401)
+        fresh = second.post("/api/auth/login", json={"username": uname, "password": "НовыйПароль1"})
+        second.headers["Authorization"] = f"Bearer {fresh.json()['access_token']}"
+        s.status("админ сбросил пароль", admin.post(f"/api/users/{new_uid}/reset-password",
+                 json={"new_password": "ResetPassword1"}), 200)
+        s.status("старый токен отозван при сбросе", second.get("/api/auth/me"), 401)
+        reset = second.post("/api/auth/login", json={"username": uname, "password": "ResetPassword1"})
+        second.headers["Authorization"] = f"Bearer {reset.json()['access_token']}"
+        s.check("после сброса требуется смена", reset.json()["user"]["must_change_password"] is True)
+        s.status("профиль доступен в версионном API", second.get("/api/v1/auth/me"), 200)
+        s.status("после сброса отчёты закрыты", second.get("/api/reports"), 403)
+        legacy = jwt.encode({"sub": str(new_uid)}, settings.secret_key, algorithm=settings.algorithm)
+        s.status("токен до обновления недействителен",
+                 second.get("/api/auth/me", headers={"Authorization": f"Bearer {legacy}"}), 401)
+        s.status("учётная запись отключена", admin.post(f"/api/users/{new_uid}/deactivate"), 200)
+        s.status("учётная запись включена снова", admin.post(f"/api/users/{new_uid}/activate"), 200)
+        s.status("токен не действует после повторного включения", second.get("/api/auth/me"), 401)
+        second.close()
     tc.close()
     de = admin.post(f"/api/users/{new_uid}/deactivate")
     s.status("временный пользователь отключён (чистота)", de, 200)

@@ -67,8 +67,8 @@ function ForcePassword() {
     setBusy(true);
     try {
       await post('/api/auth/change-password', { current_password: cur, new_password: np });
-      toast('Пароль изменён — можно работать', 'ok');
-      await app.refreshMe();
+      app.endSession();
+      toast('Пароль изменён. Войдите с новым паролем.', 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); } finally { setBusy(false); }
   };
   return (

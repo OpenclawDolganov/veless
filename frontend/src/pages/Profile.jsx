@@ -60,10 +60,11 @@ export default function Profile() {
     if (pwd.new_password !== pwd.repeat) { toast('Пароли не совпадают', 'err'); return; }
     try {
       await post('/api/auth/change-password', {
-        current_password: pwd.current_password || undefined, new_password: pwd.new_password,
+        current_password: pwd.current_password, new_password: pwd.new_password,
       });
       setPwd({ current_password: '', new_password: '', repeat: '' });
-      toast('Пароль изменён', 'ok');
+      app.endSession();
+      toast('Пароль изменён. Войдите с новым паролем.', 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); }
   };
 

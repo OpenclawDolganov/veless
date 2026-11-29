@@ -19,7 +19,7 @@ from ..database import get_db
 from ..deps import full_user, get_or_404
 from ..models import AuditLog, User
 from ..schemas import ResetPasswordIn, UserIn, UserPatch
-from ..security import ADMIN, ROLE_TITLES, ensure_roles, hash_password
+from ..security import ADMIN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
 from ..security import require_roles
 
 router = APIRouter(tags=["users"])
@@ -93,6 +93,8 @@ def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin:
         if getattr(u, k) != v:
             changed[k] = {"old": getattr(u, k), "new": v}
             setattr(u, k, v)
+    if data.get("is_active") is False:
+        revoke_user_tokens(db, u.id)
     # отключение учётной записи вместо удаления
     db.commit()
     write_audit(db, action="user_update", user=admin, request=request, entity="user",
@@ -106,6 +108,7 @@ def deactivate_user(uid: int, request: Request, db: DbDep, admin: AdminDep):
     if u.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Нельзя отключить собственную учётную запись")
     u.is_active = False
+    revoke_user_tokens(db, u.id)
     db.commit()
     write_audit(db, action="user_deactivate", user=admin, request=request, entity="user", entity_id=u.id)
     return _with_titles(u)
@@ -124,6 +127,8 @@ def activate_user(uid: int, request: Request, db: DbDep, admin: AdminDep):
 def reset_password(uid: int, payload: ResetPasswordIn, request: Request, db: DbDep, admin: AdminDep):
     u = get_or_404(db, User, uid, "Пользователь")
     u.password_hash = hash_password(payload.new_password)
+    u.must_change_password = True
+    revoke_user_tokens(db, u.id)
     db.commit()
     write_audit(db, action="password_reset", user=admin, request=request, entity="user", entity_id=u.id)
     return {"ok": True, "user": _with_titles(u)}

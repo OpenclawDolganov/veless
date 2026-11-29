@@ -26,14 +26,20 @@ docker compose up -d --build
 
 ### Вариант B — локально без Docker (SQLite + файловое хранилище)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e9327c5ada07f6b1bccaaeb90aaea26491e31e1c51984ddb2b3ea7b1a668dbc8 -->
+
 ```bash
 # бэкенд (Python 3.11+)
 python3 -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt
 cd backend && DEMO_DATA=1 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 
-# фронтенд (Node 18+): собранный SPA раздаётся бэкендом из frontend/dist
+# фронтенд (Node 20.19+ или 22.12+): собранный SPA раздаётся бэкендом из frontend/dist
 cd frontend && npm ci && npm run build
 ```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 `DEMO_DATA=1` наполняет БД операционными демо-данными (отчёты за неделю,
 выпуск цеха, установленная арматура). Без него загружаются только справочники:
@@ -197,8 +203,15 @@ python3 scripts/gen_sample_shift.py  # примеры эталонных выг�
   (цикл отчёта, офлайн PWA, подписи); исходники Graphviz в `docs/diagrams/`.
 * `docs/PDN_MATRIX.md` — матрица обработки персональных данных: категории,
   таблицы/поля, цели, роли-получатели, сроки, меры защиты (152-ФЗ).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c11383eb09d8ee2915c600c59ac316d57c988d2944a365d8c471ef94bf36818d -->
+
 * `docs/ARCHITECTURE.md`, `docs/DEPLOY.md`, `docs/INFRA_CHANGES.md`,
   `docs/DAILY_REPORT.md`, `docs/REAL_DEVICE_TESTING.md`.
+* [Обновление безопасности и настройки VPS](docs/SECURITY_DEPLOYMENT.md).
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Структура репозитория
 
@@ -219,13 +232,19 @@ Dockerfile, docker-compose.yml, .env.example   — прод-контур (Postgr
 Продакшн-контур «на ПК с Ubuntu»: uvicorn на `127.0.0.1:8000` (API + собранный
 SPA), nginx на 80/443 с TLS от Let's Encrypt, автозапуск через systemd.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a1666d91319dc48e366f4c333b1c3bfaac0d16c437447a4dad28bd648825c0cc -->
+
 ```bash
-# 1) production-сборка фронтенда (нужен Node.js ≥ 18)
+# 1) production-сборка фронтенда (Node.js 20.19+ или 22.12+)
 cd frontend && npm ci && npm run build && cd ..
 
 # 2) на сервере, из корня репозитория (DNS A-запись уже указывает на сервер):
 sudo bash deploy/install-ubuntu.sh
 ```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Скрипт ставит пакеты, создаёт `/opt/veles`, `.env` со случайным `SECRET_KEY` и
 `CORS_ORIGINS=https://app.anatolydolganov.ru`, регистрирует `veles.service`

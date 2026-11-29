@@ -18,6 +18,7 @@ from ..security import (
     create_token,
     current_user,
     hash_password,
+    revoke_user_tokens,
     verify_password,
 )
 
@@ -27,7 +28,7 @@ DbDep = Annotated[Session, Depends(get_db)]
 
 def _login_payload(user: User) -> dict:
     return {
-        "access_token": create_token(user.id, user.username, user.role),
+        "access_token": create_token(user.id, user.username, user.role, user.token_version or 0),
         "token_type": "bearer",
         "expires_in": settings.access_token_ttl_minutes * 60,
         "user": full_user(user),
@@ -112,10 +113,11 @@ def patch_me(payload: ProfileIn, request: Request, db: DbDep, user=Depends(curre
 
 @router.post("/change-password")
 def change_password(payload: PasswordIn, request: Request, db: DbDep, user=Depends(current_user)):
-    if payload.current_password and not verify_password(payload.current_password, user.password_hash):
+    if not payload.current_password or not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Текущий пароль указан неверно")
     user.password_hash = hash_password(payload.new_password)
     user.must_change_password = False
+    revoke_user_tokens(db, user.id)
     db.commit()
     write_audit(db, action="password_change", user=user, request=request,
                 entity="user", entity_id=user.id)
@@ -124,6 +126,8 @@ def change_password(payload: PasswordIn, request: Request, db: DbDep, user=Depen
 
 @router.post("/logout")
 def logout(request: Request, db: DbDep, user=Depends(current_user)):
+    revoke_user_tokens(db, user.id)
+    db.commit()
     write_audit(db, action="logout", user=user, request=request, entity="user", entity_id=user.id)
     return {"ok": True}
 

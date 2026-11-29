@@ -124,10 +124,12 @@ def body(s: Suite) -> None:
     c2 = s.client()
     r = c2.post("/api/auth/login", json={"username": "prorab", "password": tmp_pass})
     s.status("вход с новым паролем", r, 200)
+    prorab.headers["Authorization"] = "Bearer " + r.json()["access_token"]
     c2.close()
     r = prorab.post("/api/auth/change-password",
                     json={"current_password": tmp_pass, "new_password": PASSWORD})
     s.status("пароль возвращён к демо-значению", r, 200)
+    s.login(prorab, "prorab", PASSWORD)
 
     s.section("уведомления")
     r = admin.get("/api/auth/notifications", params={"limit": 5})

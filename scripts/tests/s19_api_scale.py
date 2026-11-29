@@ -129,8 +129,17 @@ def body(s: Suite) -> None:
     from app.main import app
 
     from collections import Counter
-    cnt = Counter((r.path, tuple(sorted(getattr(r, "methods", None) or [])))
-                  for r in app.routes)
+    def routes_with_prefix(routes, prefix=""):
+        # FastAPI 0.165 keeps included routers as nested entries instead of
+        # flattening them into app.routes. Count actual routes in both forms.
+        for route in routes:
+            if hasattr(route, "original_router"):
+                yield from routes_with_prefix(route.original_router.routes,
+                                              prefix + route.include_context.prefix)
+            else:
+                yield (prefix + route.path, tuple(sorted(getattr(route, "methods", None) or [])))
+
+    cnt = Counter(routes_with_prefix(app.routes))
     for p, m in (("/api/health", "GET"), ("/health", "GET"), ("/healthz", "GET"),
                  ("/api/auth/login", "POST"), ("/api/v1/auth/login", "POST"),
                  ("/api/refs/{resource}", "GET"), ("/api/refs/{resource}", "POST"),
