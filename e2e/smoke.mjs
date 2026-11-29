@@ -178,8 +178,13 @@ for (const u of USERS) {
     });
     const newErrors = errors.slice(before);
     const calls = apiCalls.slice(beforeCalls).map((c) => `${c.status} ${c.url}`);
-    const bad = !is404 && (newErrors.length > 0 || info.chars < 120);
-    if (bad) fail(`${route}: ${newErrors.join(' | ') || `мало контента (${info.chars} симв.)`}`);
+    const treeCalls = calls.filter((c) => c.endsWith(' /api/object-tree')).length;
+    const treeProblem = ['/structure', '/work-places'].includes(route)
+      && (info.title !== 'Древо объекта' || treeCalls !== 1);
+    const bad = !is404 && (newErrors.length > 0 || info.chars < 120 || treeProblem);
+    if (bad) fail(`${route}: ${newErrors.join(' | ') || (treeProblem
+      ? `древо не загрузилось или повторяет запросы (заголовок: «${info.title}», запросов: ${treeCalls})`
+      : `мало контента (${info.chars} симв.)`)}`);
     results.push({ user: u.login, role: me.role, route, ...info, errors: newErrors, calls, bad });
     const marks = [];
     if (info.rows) marks.push(`${info.rows} строк`);
@@ -210,6 +215,43 @@ for (const u of USERS) {
 
   await page.evaluate(() => localStorage.clear()).catch(() => {});
   } catch (e) { fail(`${u.login}: ${String(e).slice(0, 200)}`); }
+}
+
+/* Сбой дерева должен быть виден пользователю и устраняться повторным запросом. */
+console.log('\n=== древо объекта: ошибка и повторная загрузка ===');
+{
+  const page = shared;
+  let treeRequests = 0;
+  const intercept = (request) => {
+    if (new URL(request.url()).pathname === '/api/object-tree' && ++treeRequests === 1) {
+      return request.respond({ status: 503, contentType: 'application/json', body: '{"detail":"Тестовая ошибка"}' });
+    }
+    return request.continue();
+  };
+  try {
+    const auth = await api('/api/auth/login', { method: 'POST', body: { username: 'engineer', password: 'demo123' } });
+    if (auth.status !== 200) throw new Error(`login: ${auth.status}`);
+    await page.setBypassServiceWorker(true);
+    await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((t, usr) => {
+      localStorage.setItem('veles_token', t); localStorage.setItem('veles_user', JSON.stringify(usr));
+    }, auth.json.access_token, auth.json.user);
+    await page.setRequestInterception(true);
+    page.on('request', intercept);
+    await page.goto(`${BASE}/structure`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.notice.err')?.innerText.includes('Тестовая ошибка'), { timeout: 20000 });
+    await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Повторить').click());
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent.trim() === 'Древо объекта', { timeout: 20000 });
+    await sleep(500);
+    if (treeRequests !== 2) throw new Error(`запросов дерева: ${treeRequests}, ожидалось 2`);
+    console.log('  ✓ Ошибка показана, повторная загрузка успешна');
+  } catch (e) {
+    fail(`древо объекта: ${String(e).slice(0, 200)}`);
+  } finally {
+    page.off('request', intercept);
+    await page.setRequestInterception(false);
+    await page.setBypassServiceWorker(false);
+  }
 }
 
 /* --- офлайн-режим: PWA, очередь фактов в IndexedDB --- */
