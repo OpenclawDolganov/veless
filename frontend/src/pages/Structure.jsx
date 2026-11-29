@@ -36,9 +36,18 @@ export default function Structure() {
   const sites = useLoad(() => get('/api/sites'), []);
   const projects = useLoad(() => get('/api/projects'), []);
   const contracts = useLoad(() => get('/api/contracts'), []);
-  const tree = useLoad(() => get('/api/object-tree'), null);
+  const tree = useLoad(() => get('/api/object-tree'), []);
 
   if (sites.loading || tree.loading) return <Loading />;
+  if (sites.error || tree.error) return (
+    <Notice kind="err" title="Не удалось загрузить древо объекта.">
+      {errText(sites.error || tree.error)}{' '}
+      <Btn sm onClick={() => {
+        if (sites.error) sites.reload();
+        if (tree.error) tree.reload();
+      }}>Повторить</Btn>
+    </Notice>
+  );
 
   const site = (sites.data && sites.data.items && sites.data.items[0]) || null;
   const data = tree.data || { tree: [], unattached: [], counts: {}, can_edit: false };
