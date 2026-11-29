@@ -31,6 +31,7 @@ from ..load_staff import ensure_organization, ensure_position, ensure_speciality
 from ..models import (
     ConcreteStructure,
     DrawingAlbum,
+    ExcelHistoryRow,
     FactWorker,
     Machinery,
     MachineryType,
@@ -158,7 +159,7 @@ STRUCT_USAGE: dict[str, list[tuple]] = {
                  (ConcreteStructure, ConcreteStructure.section_id),
                  (RebarPosition, RebarPosition.section_id), (WorkPlan, WorkPlan.section_id),
                  (ShiftRollcall, ShiftRollcall.section_id), (ShiftWorkItem, ShiftWorkItem.section_id)],
-    "albums": [(WorkFact, WorkFact.album_id), (RebarPosition, RebarPosition.album_id),
+    "albums": [(ExcelHistoryRow, ExcelHistoryRow.album_id), (WorkFact, WorkFact.album_id), (RebarPosition, RebarPosition.album_id),
                (ConcreteStructure, ConcreteStructure.album_id), (WorkPlan, WorkPlan.album_id),
                (ShiftRollcall, ShiftRollcall.album_id), (ShiftWorkItem, ShiftWorkItem.album_id)],
     "zones": [(Zone, Zone.parent_id), (Section, Section.zone_id),

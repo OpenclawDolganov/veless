@@ -153,6 +153,7 @@ from .routers import (  # noqa: E402
     auth,
     concrete,
     dashboard,
+    excel_history,
     facts,
     headcount,
     imports_excel,
@@ -183,6 +184,7 @@ api.include_router(shop.router)
 api.include_router(stock.router)
 api.include_router(report_center_router.router)
 api.include_router(imports_excel.router)
+api.include_router(excel_history.router)
 from .routers import assistant as assistant_router
 api.include_router(assistant_router.router)
 api.include_router(telemetry_router.router)

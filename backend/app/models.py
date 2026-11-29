@@ -1257,3 +1257,40 @@ class AssistantEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     user: Mapped[User | None] = relationship(lazy="joined")
+
+
+class ExcelHistoryBatch(Base):
+    """Current confirmed edition of one workbook type on a site."""
+
+    __tablename__ = "excel_history_batches"
+    __table_args__ = (UniqueConstraint("site_id", "kind", name="uq_excel_history_site_kind"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    filename: Mapped[str] = mapped_column(String(255))
+    digest: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    applied_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    applied_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    issues: Mapped[list] = mapped_column(JSON)
+
+
+class ExcelHistoryRow(Base):
+    """Validated position or dated operation, with its original worksheet coordinates."""
+
+    __tablename__ = "excel_history_rows"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "stream", "row_no", name="uq_excel_history_source_row"),
+        Index("ix_excel_history_album_stream_date", "album_id", "stream", "record_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("excel_history_batches.id", ondelete="CASCADE"), index=True)
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id"))
+    stream: Mapped[str] = mapped_column(String(16))
+    sheet: Mapped[str] = mapped_column(String(64))
+    row_no: Mapped[int] = mapped_column(Integer)
+    record_date: Mapped[datetime | None] = mapped_column(Date)
+    amount: Mapped[float] = mapped_column(Float)
+    details: Mapped[dict] = mapped_column(JSON)

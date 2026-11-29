@@ -4,8 +4,10 @@
  * Режим delete: неиспользуемые записи удаляются, используемые — деактивируются.
  * Доступ — инженер ПТО и администратор. */
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { download, get, nf, post, upload, errText } from '../api';
 import { useLoad, useToast } from '../store';
+import ExcelHistory from './ExcelHistory';
 import {
   Badge, Btn, Card, Field, Input, Kpi, Loading, Notice, PageHeader, Select, Table,
 } from '../components/ui';
@@ -17,6 +19,21 @@ const MODES = [
 ];
 
 export default function ImportExcel() {
+  const [params, setParams] = useSearchParams();
+  const history = params.get('mode') === 'history';
+  return <>
+    <div className="btn-row" aria-label="Режим импорта">
+      <Btn kind={history ? 'ghost' : 'primary'} onClick={() => setParams({})}>Справочники</Btn>
+      <Btn kind={history ? 'primary' : 'ghost'} onClick={() => setParams({ mode: 'history' })}>История строительства</Btn>
+    </div>
+    {history ? <>
+      <PageHeader title="Импорт из Excel" subtitle="Проект и датированные журналы бетона и арматуры" />
+      <ExcelHistory />
+    </> : <ReferenceImport />}
+  </>;
+}
+
+function ReferenceImport() {
   const { toast } = useToast();
   const resources = useLoad(() => get('/api/imports/resources'), []);
   const [resource, setResource] = useState('');
