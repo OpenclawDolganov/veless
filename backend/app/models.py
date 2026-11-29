@@ -159,6 +159,8 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # принудительная смена пароля при первом входе (bootstrap-админ DEMO_USERS=0)
     must_change_password: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    # Nullable for databases upgraded through the legacy auto-migration path.
+    token_version: Mapped[int | None] = mapped_column(Integer, default=0)
     assistant_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)

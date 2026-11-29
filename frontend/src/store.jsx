@@ -91,12 +91,16 @@ export function AppProvider({ children }) {
     return data;
   }, []);
 
-  const logout = useCallback(async () => {
-    try { await post('/api/auth/logout', {}); } catch { /* не важно */ }
+  const endSession = useCallback(() => {
     auth.clear();
     setToken(null);
     setUser(null);
   }, []);
+
+  const logout = useCallback(async () => {
+    try { await post('/api/auth/logout', {}); } catch { /* не важно */ }
+    endSession();
+  }, [endSession]);
 
   useEffect(() => {
     let alive = true;
@@ -134,7 +138,7 @@ export function AppProvider({ children }) {
 
   const session = useMemo(() => ({
     user, token, booting, ping, meta, role: (user && user.role) || null,
-    login, logout, setUser, refreshMe: async () => {
+    login, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
     lang, setLang, theme, setTheme, toggleTheme, uiMode, setUiMode,
@@ -145,7 +149,7 @@ export function AppProvider({ children }) {
       admin: (user && user.role) === 'admin',
       foreman: (user && user.role) === 'foreman',
     },
-  }), [user, token, booting, ping, meta, login, logout, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

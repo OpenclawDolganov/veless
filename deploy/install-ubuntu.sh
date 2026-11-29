@@ -44,6 +44,9 @@ if [ "$need_node" = "1" ] && ! command -v node >/dev/null 2>&1; then
   curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null
 fi
+if [ "$need_node" = "1" ]; then
+  node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (!((a===20 && b>=19) || (a===22 && b>=12) || a>22)) { console.error("Для сборки нужен Node.js 20.19+ или 22.12+"); process.exit(1); }'
+fi
 
 # --- 2. Пользователь и каталог -------------------------------------------------
 id -u veles >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin veles

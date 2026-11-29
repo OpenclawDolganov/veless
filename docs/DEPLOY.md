@@ -61,6 +61,10 @@ curl -s -o /dev/null -w '%{http_code}\n' https://app.anatolydolganov.ru/api/heal
 
 ## 3. Ручная установка (если скрипт не подходит)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c821034fffed70d4aaf6614d51047a82605b65f315d5dc82aa01acab609b7d70 -->
+
 ```bash
 # 1) пакеты
 sudo apt update
@@ -75,7 +79,7 @@ sudo mkdir -p /opt/veles/backend/data/storage
 sudo python3 -m venv /opt/veles/backend/.venv
 sudo /opt/veles/backend/.venv/bin/pip install -r /opt/veles/backend/requirements.txt
 
-# 4) production-сборка фронтенда (нужен Node.js ≥ 18)
+# 4) production-сборка фронтенда (Node.js 20.19+ или 22.12+)
 cd /opt/veles/frontend && npm ci && npm run build
 
 # 5) .env — см. раздел 4 (создать /opt/veles/.env, chmod 600)
@@ -100,6 +104,8 @@ sudo chown -R veles:veles /opt/veles
 sudo certbot --nginx -d app.anatolydolganov.ru   # домен за Cloudflare: временно «DNS only»
 sudo ufw allow 'Nginx Full' && sudo ufw allow OpenSSH   # если ufw включён
 ```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 4. Ключевые значения `/opt/veles/.env`
 

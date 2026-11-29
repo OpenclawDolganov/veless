@@ -23,6 +23,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from passlib.context import CryptContext
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -68,16 +69,26 @@ def verify_password(raw: str, hashed: str) -> bool:
 # --------------------------------------------------------------------------- #
 # JWT
 # --------------------------------------------------------------------------- #
-def create_token(user_id: int, username: str, role: str, ttl_minutes: int | None = None) -> str:
+def create_token(user_id: int, username: str, role: str, token_version: int,
+                 ttl_minutes: int | None = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "username": username,
         "role": role,
+        "ver": token_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=ttl_minutes or settings.access_token_ttl_minutes)).timestamp()),
     }
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+
+
+def revoke_user_tokens(db: Session, user_id: int) -> None:
+    """Invalidate all issued tokens atomically, including across worker processes."""
+    from .models import User
+
+    db.execute(update(User).where(User.id == user_id)
+               .values(token_version=func.coalesce(User.token_version, 0) + 1))
 
 
 def decode_token(token: str) -> dict:
@@ -106,9 +117,22 @@ def current_user(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация",
                             headers={"WWW-Authenticate": "Bearer"})
     data = decode_token(token)
-    user = db.get(User, int(data["sub"]))
+    try:
+        user_id = int(data["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Недействительный токен")
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Пользователь не найден или отключён")
+    if type(data.get("ver")) is not int or data["ver"] != (user.token_version or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Сессия завершена")
+    path = request.url.path
+    if path.startswith("/api/v1/"):
+        path = "/api/" + path[len("/api/v1/"):]
+    allowed = {("GET", "/api/auth/me"), ("POST", "/api/auth/change-password"),
+               ("POST", "/api/auth/logout")}
+    if user.must_change_password and (request.method, path) not in allowed:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо сменить пароль")
     request.state.user = user
     return user
 
