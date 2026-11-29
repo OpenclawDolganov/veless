@@ -16,7 +16,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import parse_date, work_place
+from ..deps import parse_date
+from ..services.work_location import place_path
 from ..models import (
     DrawingAlbum,
     Section,
@@ -62,7 +63,7 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
                                                  User.is_active.is_(True))).all())
 
     people: dict[int, dict] = {}
-    by_place: dict[str, dict] = {}
+    by_place: dict[tuple, dict] = {}
     by_foreman: list[dict] = []
     missing: list[dict] = []
     total_hours = 0.0
@@ -82,7 +83,7 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
             "absent": sum(1 for x in (r.rollcall or []) if not x.present),
             "hours": round(sum(float(x.hours or 0) for x in brigade), 1),
             "rollcall_submitted": bool(r.rollcall_at),
-            "places": sorted({work_place(x.section, x.album) or "не указано" for x in brigade}),
+            "places": sorted({place_path(x.section, x.album, x.zone) or "не указано" for x in brigade}),
         })
         total_hours += sum(float(x.hours or 0) for x in brigade)
         if not r.rollcall_at:
@@ -94,9 +95,9 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
             })
         for x in brigade:
             w = x.worker
-            key = work_place(x.section, x.album) or "Место работ не указано"
+            key = (x.zone_id, x.section_id, x.album_id)
             bucket = by_place.setdefault(key, {
-                "place": key,
+                "place": place_path(x.section, x.album, x.zone) or "Место работ не указано",
                 "section": x.section.name if x.section else None,
                 "section_id": x.section_id,
                 "album": x.album.code if x.album else None,
@@ -421,7 +422,7 @@ def worker_timesheet(db: DbDep, user=Depends(current_user),
                 a["hours_month"] += hours
             a["hours_period"] += hours
             a["days"].add(rdate)
-            place = work_place(rc.section, rc.album) or "не указано"
+            place = place_path(rc.section, rc.album, rc.zone) or "не указано"
             a["places"][place] = a["places"].get(place, 0) + 1
             f = a["foremen"].setdefault(rep.foreman_id, {"id": rep.foreman_id, "name": foreman_name,
                                                          "days": set(), "hours": 0.0})
@@ -436,7 +437,7 @@ def worker_timesheet(db: DbDep, user=Depends(current_user),
             "absence_reason": rc.absence_reason,
             "section": rc.section.name if rc.section else None,
             "album": rc.album.code if rc.album else None,
-            "work_place": work_place(rc.section, rc.album),
+            "work_place": place_path(rc.section, rc.album, rc.zone),
             "report_id": rep.id, "report_status": rep.status,
         })
 

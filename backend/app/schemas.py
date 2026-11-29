@@ -233,6 +233,7 @@ class RollcallIn(BaseModel):
 
 
 class ReportPatch(BaseModel):
+    zone_id: int | None = None
     shift: SHIFT | None = None
     section_id: int | None = None
     album_id: int | None = None
@@ -246,6 +247,7 @@ class ReportPatch(BaseModel):
 
 
 class WorkItemIn(BaseModel):
+    inherits_place: bool | None = None
     work_type_id: int
     fact_id: int | None = None
     section_id: int | None = None
@@ -290,6 +292,7 @@ class FactPatch(BaseModel):
 
 
 class RollcallPatch(BaseModel):
+    inherits_place: bool | None = None
     present: bool | None = None
     absence_reason: str | None = None
     hours: float | None = Field(default=None, ge=0, le=24)

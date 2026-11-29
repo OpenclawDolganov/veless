@@ -755,6 +755,7 @@ class ShiftReport(Base):
     # место выполнения работ по отчёту: секция и альбом РД (выбор в шапке страницы)
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"), index=True)
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
+    zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
     weather: Mapped[str | None] = mapped_column(String(32))
     temperature_min: Mapped[float | None] = mapped_column(Float)
     temperature_max: Mapped[float | None] = mapped_column(Float)
@@ -779,6 +780,7 @@ class ShiftReport(Base):
     foreman: Mapped[User] = relationship(lazy="joined", foreign_keys=[foreman_id])
     section: Mapped[Section | None] = relationship(lazy="joined")
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
+    zone: Mapped[Zone | None] = relationship(lazy="joined")
     verified_by: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[verified_by_id])
     returned_by: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[returned_by_id])
     site: Mapped[Site] = relationship(lazy="joined")
@@ -822,6 +824,7 @@ class ShiftRollcall(Base):
     # место работ: номер секции и/или альбом РД
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"))
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"))
+    inherits_place: Mapped[bool | None] = mapped_column(Boolean)
     zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
     work_item_id: Mapped[int | None] = mapped_column(ForeignKey("shift_work_items.id"))
     note: Mapped[str | None] = mapped_column(String(255))
@@ -830,6 +833,7 @@ class ShiftRollcall(Base):
     worker: Mapped[Worker] = relationship(lazy="joined")
     section: Mapped[Section | None] = relationship(lazy="joined")
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
+    zone: Mapped[Zone | None] = relationship(lazy="joined")
     work_item: Mapped[ShiftWorkItem | None] = relationship()
 
     __table_args__ = (UniqueConstraint("report_id", "worker_id", name="uq_rollcall_worker"),)
@@ -846,6 +850,7 @@ class ShiftWorkItem(Base):
     fact_id: Mapped[int | None] = mapped_column(ForeignKey("work_facts.id"))
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"))
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"))
+    inherits_place: Mapped[bool | None] = mapped_column(Boolean)
     zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
     volume: Mapped[float] = mapped_column(Float, default=0.0)
     planned_volume: Mapped[float | None] = mapped_column(Float)
@@ -862,6 +867,7 @@ class ShiftWorkItem(Base):
     work_type: Mapped[WorkType] = relationship(lazy="joined")
     section: Mapped[Section | None] = relationship(lazy="joined")
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
+    zone: Mapped[Zone | None] = relationship(lazy="joined")
     fact: Mapped[WorkFact | None] = relationship()
     rebar_items: Mapped[list["ShiftWorkRebarItem"]] = relationship(
         back_populates="work_item", cascade="all, delete-orphan", lazy="selectin"

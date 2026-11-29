@@ -39,6 +39,7 @@ from ..models import (
 )
 from . import pdf as pdf_svc
 from .xlsx import fmt_date
+from .work_location import place_path, scoped, scoped_shop, section_for
 
 SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 REPORT_STATUS = {
@@ -92,6 +93,10 @@ def _n(v, digits=1):
 # --------------------------------------------------------------------------- #
 # источники данных 15 обязательных отчётов
 # --------------------------------------------------------------------------- #
+def _branch(f):
+    return {key: f.get(key) for key in ("section_id", "album_id", "zone_id")}
+
+
 def r_report_registry(db: Session, f: dict) -> list[dict]:
     """1. Реестр отчётов прорабов."""
     d1, d2 = period(f)
@@ -100,6 +105,7 @@ def r_report_registry(db: Session, f: dict) -> list[dict]:
         .where(ShiftReport.report_date.between(d1, d2))
         .order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())
     )
+    q = scoped(q, db, ShiftReport, **_branch(f))
     if f.get("foreman_id"):
         q = q.where(ShiftReport.foreman_id == int(f["foreman_id"]))
     if f.get("status"):
@@ -114,6 +120,7 @@ def r_report_registry(db: Session, f: dict) -> list[dict]:
             "Прораб": r.foreman.full_name if r.foreman else "",
             "Шифр": (r.foreman.code if r.foreman else "") or "",
             "Проект": r.project.name if r.project else "",
+            "Место работ": place_path(r.section, r.album, r.zone),
             "Работ": works,
             "Человек в бригаде": sum(1 for x in (r.rollcall or []) if x.present),
             "Часов": _n(hours),
@@ -139,10 +146,7 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
         q = q.where(WorkFact.foreman_id == int(f["foreman_id"]))
     if f.get("work_type_id"):
         q = q.where(WorkFact.work_type_id == int(f["work_type_id"]))
-    if f.get("section_id"):
-        q = q.where(WorkFact.section_id == int(f["section_id"]))
-    if f.get("album_id"):
-        q = q.where(WorkFact.album_id == int(f["album_id"]))
+    q = scoped(q, db, WorkFact, **_branch(f))
     out = []
     for x in db.scalars(q).all():
         out.append({
@@ -153,6 +157,7 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
             "Секция": x.section.name if x.section else "",
             "Альбом РД": x.album.code if x.album else "",
             "Зона": x.zone.name if x.zone else "",
+            "Место работ": place_path(x.section, x.album, x.zone),
             "Объём": _n(x.volume, 2),
             "Ед.": (x.work_type.unit.name if x.work_type and x.work_type.unit else ""),
             "План": _n(x.planned_volume, 2),
@@ -168,8 +173,10 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
 def r_plan_fact(db: Session, f: dict) -> list[dict]:
     """3. План / факт."""
     d1, d2 = period(f)
-    plans = db.scalars(select(WorkPlan).where(WorkPlan.plan_date.between(d1, d2))).all()
-    facts = db.scalars(select(WorkFact).where(WorkFact.fact_date.between(d1, d2))).all()
+    plans = db.scalars(scoped(select(WorkPlan).where(WorkPlan.plan_date.between(d1, d2)),
+                             db, WorkPlan, **_branch(f))).all()
+    facts = db.scalars(scoped(select(WorkFact).where(WorkFact.fact_date.between(d1, d2)),
+                             db, WorkFact, **_branch(f))).all()
     agg: dict[tuple, dict] = {}
     for p in plans:
         k = (p.plan_date, p.work_type_id, p.foreman_id, p.section_id, p.album_id)
@@ -192,6 +199,7 @@ def r_plan_fact(db: Session, f: dict) -> list[dict]:
             "Прораб": users[uid].full_name if uid in users else "",
             "Секция": sections[sid].name if sid in sections else "",
             "Альбом РД": albums[aid].code if aid in albums else "",
+            "Место работ": place_path(sections.get(sid), albums.get(aid)),
             "План": _n(plan, 2),
             "Факт": _n(fact, 2),
             "Отклонение": _n(fact - plan, 2),
@@ -255,12 +263,11 @@ def r_machinery(db: Session, f: dict) -> list[dict]:
 def r_timesheet(db: Session, f: dict) -> list[dict]:
     """5. Табель: явка и часы по людям."""
     d1, d2 = period(f)
-    rows = db.execute(
-        select(ShiftRollcall, ShiftReport)
-        .join(ShiftReport, ShiftReport.id == ShiftRollcall.report_id)
-        .where(ShiftReport.report_date.between(d1, d2))
-        .order_by(ShiftReport.report_date.desc())
-    ).all()
+    q = (select(ShiftRollcall, ShiftReport)
+         .join(ShiftReport, ShiftReport.id == ShiftRollcall.report_id)
+         .where(ShiftReport.report_date.between(d1, d2))
+         .order_by(ShiftReport.report_date.desc()))
+    rows = db.execute(scoped(q, db, ShiftRollcall, **_branch(f))).all()
     out = []
     for rc, rep in rows:
         w = rc.worker
@@ -274,9 +281,7 @@ def r_timesheet(db: Session, f: dict) -> list[dict]:
             "Организация": (w.organization.name if w and w.organization else ""),
             "Прораб": rep.foreman.full_name if rep.foreman else "",
             "Явка": "вышел" if rc.present else (rc.absence_reason or "не вышел"),
-            "Место работ": ", ".join([p for p in [
-                f"секция {rc.section.name}" if rc.section else "",
-                f"альбом {rc.album.code}" if rc.album else ""] if p]),
+            "Место работ": place_path(rc.section, rc.album, rc.zone),
             "Часы": _n(rc.hours, 1) if rc.present else 0,
         })
     return out
@@ -410,24 +415,20 @@ def r_zones(db: Session, f: dict) -> list[dict]:
     """11. Зоны."""
     d1, d2 = period(f)
     zones = {z.id: z for z in db.scalars(select(Zone)).all()}
-    rows = db.execute(
-        select(WorkFact.zone_id, func.count(WorkFact.id), func.coalesce(func.sum(WorkFact.volume), 0.0))
-        .where(WorkFact.fact_date.between(d1, d2))
-        .group_by(WorkFact.zone_id)
-    ).all()
-
-    def path(z):
-        parts = []
-        cur = z
-        while cur:
-            parts.append(cur.name)
-            cur = zones.get(cur.parent_id) if cur.parent_id else None
-        return " / ".join(reversed(parts))
-
-    out = []
-    for zid, c, v in rows:
-        z = zones.get(zid) if zid else None
-        out.append({"Зона": path(z) if z else "без зоны", "Фактов": int(c), "Объём": _n(v, 2)})
+    section_zone = select(Section.zone_id).where(
+        Section.id == WorkFact.section_id).correlate(WorkFact).scalar_subquery()
+    album_zone = select(Section.zone_id).join(DrawingAlbum, DrawingAlbum.section_id == Section.id).where(
+        DrawingAlbum.id == WorkFact.album_id).correlate(WorkFact).scalar_subquery()
+    effective_zone = func.coalesce(WorkFact.zone_id, section_zone, album_zone)
+    q = (select(effective_zone, func.count(WorkFact.id), func.coalesce(func.sum(WorkFact.volume), 0.0))
+         .where(WorkFact.fact_date.between(d1, d2))
+         .group_by(effective_zone))
+    rows = db.execute(scoped(q, db, WorkFact, **_branch(f))).all()
+    out = [
+        {"Зона": place_path(None, None, zones.get(zid)) or "без зоны",
+         "Фактов": int(c), "Объём": _n(v, 2)}
+        for zid, c, v in rows
+    ]
     return sorted(out, key=lambda r: r["Зона"])
 
 
@@ -608,6 +609,10 @@ REPORTS: dict[str, dict] = {
     "rebar_registry":  {"title": "Свод армирования", "fn": None, "module": "12/арматура",
                         "desc": "Реестр арматурных позиций (бонус-отчёт)"},
     "shop_journal":    {"title": "Журнал цеха", "fn": None, "module": "цех",
+                         "static_columns": ["Дата", "Альбом РД", "Место работ", "Конструктив",
+                                            "Элемент", "Поз.", "Ø", "Класс", "Кол-во, шт",
+                                            "Вес, кг", "Источник", "Привязка к своду", "Автор"],
+                         "numeric_columns": ["Ø", "Кол-во, шт", "Вес, кг"],
                         "desc": "Изготовление арматурных изделий (бонус-отчёт)"},
 }
 
@@ -617,6 +622,25 @@ REQUIRED_REPORTS = [k for k in list(REPORTS)[:15]]
 # --------------------------------------------------------------------------- #
 # конструктор: фильтры → строки → группировки → колонки
 # --------------------------------------------------------------------------- #
+BRANCH_REPORTS = {"report_registry", "work_journal", "plan_fact", "timesheet",
+                  "zones", "rebar_registry", "shop_journal"}
+
+
+def report_filters(code):
+    filters = ["search"]
+    if code != "rebar_registry":
+        filters.extend(("date_from", "date_to"))
+    if code in BRANCH_REPORTS:
+        filters.extend(("zone_id", "section_id", "album_id"))
+    if code in {"report_registry", "work_journal"}:
+        filters.append("foreman_id")
+    if code == "report_registry":
+        filters.append("status")
+    if code == "work_journal":
+        filters.append("work_type_id")
+    return filters
+
+
 def columns_of(code: str, db: Session, filters: dict) -> list[str]:
     rows = run_report(db, code, filters, groupings=None, columns=None, limit=1)
     spec = REPORTS.get(code) or {}
@@ -629,8 +653,7 @@ def run_report(db: Session, code: str, filters: dict | None = None,
                groupings: list[str] | None = None, columns: list[str] | None = None,
                limit: int | None = None, search: str | None = None) -> list[dict]:
     filters = dict(filters or {})
-    if search:
-        filters["search"] = search
+    search = search or filters.get("search")
     spec = REPORTS.get(code)
     if not spec:
         raise KeyError(code)
@@ -656,9 +679,12 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
     d1, d2 = period(filters)
     if code == "rebar_registry":
         out = []
-        for p in db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))).all():
+        q = select(RebarPosition).where(RebarPosition.is_active.is_(True))
+        for p in db.scalars(scoped(q, db, RebarPosition, **_branch(filters), use_album_parent=True)).all():
             out.append({
-                "Альбом РД": p.album_code or "", "Секция": p.section.name if p.section else "",
+                "Альбом РД": p.album.code if p.album else p.album_code or "",
+                "Секция": section_for(p).name if section_for(p) else "",
+                "Место работ": place_path(section_for(p), p.album),
                 "Конструктив": p.construct or "", "Элемент": p.element or "", "Поз.": p.position_no or "",
                 "Ø": int(p.diameter or 0), "Класс": p.grade or "", "Длина, м": _n(p.length, 2),
                 "Кол-во, шт": _n(p.total_count, 0), "Вес 1 м, кг": _n(p.weight_per_meter, 3),
@@ -667,13 +693,17 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
             })
         return out
     if code == "shop_journal":
-        q = select(ShopRecord).where(ShopRecord.record_date.between(d1, d2))
+        q = scoped_shop(select(ShopRecord).where(ShopRecord.record_date.between(d1, d2)),
+                        db, **_branch(filters))
         if filters.get("album_code"):
             q = q.where(ShopRecord.album_code == filters["album_code"])
         out = []
         for s in db.scalars(q.order_by(ShopRecord.record_date)).all():
+            position = s.position
+            album = position.album if position else None
             out.append({
-                "Дата": fmt_date(s.record_date), "Альбом РД": s.album_code or "",
+                "Дата": fmt_date(s.record_date), "Альбом РД": album.code if album else s.album_code or "",
+                "Место работ": place_path(section_for(position), album) if position else "",
                 "Конструктив": s.construct or "", "Элемент": s.element or "", "Поз.": s.position_no or "",
                 "Ø": int(s.diameter or 0), "Класс": s.grade or "", "Кол-во, шт": _n(s.count, 0),
                 "Вес, кг": _n(s.weight, 1), "Источник": "импорт" if s.source == "import" else "вручную",

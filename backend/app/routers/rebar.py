@@ -30,20 +30,19 @@ from ..services import exports
 from ..services.rebar import normalize_album_code, rebar_kpi, recalc_position_totals
 from ..services.xlsx import filename
 
+from ..services.work_location import place_path, scoped, section_for
+
 router = APIRouter(prefix="/rebar", tags=["rebar"])
 DbDep = Annotated[Session, Depends(get_db)]
 
 
 def _filtered(db: Session, album_id: int | None, album_code: str | None, section_id: int | None,
               diameter: float | None, grade: str | None, search: str | None,
-              only_moving: bool) -> list[RebarPosition]:
-    q = select(RebarPosition).where(RebarPosition.is_active.is_(True))
-    if album_id:
-        q = q.where(RebarPosition.album_id == album_id)
+              only_moving: bool, zone_id: int | None = None) -> list[RebarPosition]:
+    q = scoped(select(RebarPosition).where(RebarPosition.is_active.is_(True)), db, RebarPosition,
+               section_id=section_id, album_id=album_id, zone_id=zone_id, use_album_parent=True)
     if album_code:
         q = q.where(RebarPosition.album_code == normalize_album_code(album_code))
-    if section_id:
-        q = q.where(RebarPosition.section_id == section_id)
     if diameter:
         q = q.where(RebarPosition.diameter == diameter)
     if grade:
@@ -57,7 +56,8 @@ def _filtered(db: Session, album_id: int | None, album_code: str | None, section
         s = search.strip().lower()
         items = [p for p in items if s in " ".join(str(v or "") for v in (
             p.album_code, p.construct, p.element, p.position_no, p.grade,
-            p.section.name if p.section else "")).lower()]
+            place_path(section_for(p), p.album),
+            " ".join(p.album.former_codes or []) if p.album else "")).lower()]
     if only_moving:
         items = [p for p in items if (p.manufactured_weight or 0) or (p.installed_weight or 0)]
     return items
@@ -79,20 +79,25 @@ def kpi(db: DbDep, user=Depends(current_user)):
 @router.get("/albums")
 def albums_summary(db: DbDep, user=Depends(current_user)):
     """Свод по альбомам РД."""
+    from sqlalchemy import case
+
+    raw_code = case((RebarPosition.album_id.is_(None), RebarPosition.album_code), else_=None)
     rows = db.execute(
-        select(RebarPosition.album_code, func.count(RebarPosition.id),
+        select(RebarPosition.album_id, raw_code, func.count(RebarPosition.id),
                func.coalesce(func.sum(RebarPosition.planned_weight), 0.0),
                func.coalesce(func.sum(RebarPosition.manufactured_weight), 0.0),
                func.coalesce(func.sum(RebarPosition.installed_weight), 0.0),
                func.coalesce(func.sum(RebarPosition.total_count), 0.0))
-        .group_by(RebarPosition.album_code).order_by(RebarPosition.album_code)
+        .where(RebarPosition.is_active.is_(True))
+        .group_by(RebarPosition.album_id, raw_code)
     ).all()
-    albums = {a.code: a for a in db.scalars(select(DrawingAlbum)).all()}
+    albums = {a.id: a for a in db.scalars(select(DrawingAlbum)).all()}
     items = []
-    for code, cnt, planned, man, inst, pieces in rows:
-        a = albums.get(code)
+    for aid, code, cnt, planned, man, inst, pieces in rows:
+        a = albums.get(aid)
         items.append({
-            "album_code": code, "album_id": a.id if a else None,
+            "album_code": a.code if a else code, "album_id": aid,
+            "work_place_path": place_path(a.section, a) if a else "",
             "name": a.name if a else None,
             "former_codes": (a.former_codes or []) if a else [],
             "section": (a.section.name if a and a.section else None),
@@ -103,6 +108,7 @@ def albums_summary(db: DbDep, user=Depends(current_user)):
             "remaining": round(float(man or 0) - float(inst or 0), 1),
             "readiness": round(float(inst or 0) / float(planned or 1) * 100, 1) if planned else 0.0,
         })
+    items.sort(key=lambda row: row["album_code"] or "")
     return {"items": items,
             "totals": {
                 "positions": sum(x["positions"] for x in items),
@@ -118,8 +124,8 @@ def positions(db: DbDep, user=Depends(current_user), album_id: int | None = None
               album_code: str | None = None, section_id: int | None = None,
               diameter: float | None = None, grade: str | None = None,
               search: str | None = None, only_moving: bool = False,
-              limit: int = Query(default=100, le=3000), offset: int = 0):
-    items = _filtered(db, album_id, album_code, section_id, diameter, grade, search, only_moving)
+              limit: int = Query(default=100, le=3000), offset: int = 0, zone_id: int | None = None):
+    items = _filtered(db, album_id, album_code, section_id, diameter, grade, search, only_moving, zone_id)
     page = items[offset:offset + limit]
     return {
         "items": [position_brief(p) for p in page],
@@ -217,10 +223,12 @@ def facets(db: DbDep, user=Depends(current_user)):
 def export_positions(db: DbDep, user=Depends(current_user), album_id: int | None = None,
                      album_code: str | None = None, section_id: int | None = None,
                      diameter: float | None = None, grade: str | None = None,
-                     search: str | None = None, only_moving: bool = False):
-    items = _filtered(db, album_id, album_code, section_id, diameter, grade, search, only_moving)
+                     search: str | None = None, only_moving: bool = False,
+                     zone_id: int | None = None):
+    items = _filtered(db, album_id, album_code, section_id, diameter, grade, search, only_moving, zone_id)
     rows = [{
-        "album_code": p.album_code, "section": p.section.name if p.section else "",
+        "album_code": p.album.code if p.album else p.album_code,
+        "section": section_for(p).name if section_for(p) else "",
         "construct": p.construct, "element": p.element, "position_no": p.position_no,
         "diameter": p.diameter, "grade": p.grade, "length": p.length,
         "total_count": p.total_count, "weight_per_meter": p.weight_per_meter,

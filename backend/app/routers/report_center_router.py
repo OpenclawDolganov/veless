@@ -59,6 +59,7 @@ def reports_list(db: DbDep, office: OfficeDep):
         items.append({
             "code": code, "title": spec["title"], "module": spec["module"],
             "desc": spec["desc"], "required": code in rc.REQUIRED_REPORTS,
+            "filter_fields": rc.report_filters(code),
         })
     return {
         "items": items,
@@ -90,9 +91,10 @@ def report_columns(code: str, db: DbDep, office: OfficeDep):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     rows = rc.run_report(db, code, {"date_from": (datetime.now() - timedelta(days=7)).date(),
                                     "date_to": datetime.now().date()}, limit=1)
-    columns = list(rows[0].keys()) if rows else []
-    numeric = [c for c in columns
-               if rows and isinstance(rows[0].get(c), (int, float)) and not isinstance(rows[0].get(c), bool)]
+    columns = list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", [])
+    numeric = ([c for c in columns if isinstance(rows[0].get(c), (int, float))
+                and not isinstance(rows[0].get(c), bool)] if rows
+               else rc.REPORTS[code].get("numeric_columns", []))
     return {"code": code, "title": rc.REPORTS[code]["title"], "columns": columns,
             "numeric_columns": numeric,
             "groupable": [c for c in columns if c not in numeric and c != "ID"]}
@@ -104,7 +106,7 @@ def run(code: str, payload: ReportRunIn, db: DbDep, office: OfficeDep):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     rows = rc.run_report(db, code, payload.filters, payload.groupings or None,
                          payload.columns or None, payload.limit, payload.search)
-    columns = payload.columns or (list(rows[0].keys()) if rows else [])
+    columns = payload.columns or (list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", []))
     numeric = [c for c in columns if rows and isinstance(rows[0].get(c), (int, float))
                and not isinstance(rows[0].get(c), bool)]
     totals = {c: round(sum(float(r.get(c) or 0) for r in rows), 2) for c in numeric}
@@ -315,23 +317,23 @@ def export(code: str, db: DbDep, office: OfficeDep,
            fmt: str = Query(default="xlsx", pattern="^(xlsx|csv|pdf)$"),
            date_from: str | None = None, date_to: str | None = None,
            foreman_id: int | None = None, section_id: int | None = None,
-           album_id: int | None = None, work_type_id: int | None = None,
+           album_id: int | None = None, zone_id: int | None = None, work_type_id: int | None = None,
            status_: str | None = Query(default=None, alias="status"),
            search: str | None = None, groupings: str | None = None,
-           columns: str | None = None):
+           columns: str | None = None, limit: int | None = Query(default=None, ge=1)):
     """Экспорт отчёта: XLSX / CSV / PDF (кириллица — TTF-шрифты)."""
     if code not in rc.REPORTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     filters = {k: v for k, v in {
         "date_from": date_from, "date_to": date_to, "foreman_id": foreman_id,
-        "section_id": section_id, "album_id": album_id, "work_type_id": work_type_id,
+        "section_id": section_id, "album_id": album_id, "zone_id": zone_id, "work_type_id": work_type_id,
         "status": status_,
     }.items() if v not in (None, "")}
     rows = rc.run_report(
         db, code, filters,
         [g for g in (groupings or "").split(",") if g] or None,
         [c for c in (columns or "").split(",") if c] or None,
-        None, search,
+        limit, search,
     )
     cols = [c for c in (columns or "").split(",") if c] or (list(rows[0].keys()) if rows else [])
     title = rc.REPORTS[code]["title"]

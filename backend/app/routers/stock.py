@@ -31,10 +31,10 @@ CUTS = ("section", "album", "type", "position")
 
 
 def _filters(section_id: int | None, album_id: int | None, diameter: float | None,
-             grade: str | None, search: str | None, only_moving: bool) -> dict:
+             grade: str | None, search: str | None, only_moving: bool, zone_id: int | None = None) -> dict:
     return {
         "section_id": section_id, "album_id": album_id, "diameter": diameter,
-        "grade": grade, "search": search, "only_moving": only_moving,
+        "grade": grade, "search": search, "only_moving": only_moving, "zone_id": zone_id,
     }
 
 
@@ -42,8 +42,8 @@ def _filters(section_id: int | None, album_id: int | None, diameter: float | Non
 def stock_kpi(db: DbDep, user=Depends(current_user), section_id: int | None = None,
               album_id: int | None = None, diameter: float | None = None,
               grade: str | None = None, search: str | None = None,
-              only_moving: bool = False):
-    return stock.kpi(db, _filters(section_id, album_id, diameter, grade, search, only_moving))
+              only_moving: bool = False, zone_id: int | None = None):
+    return stock.kpi(db, _filters(section_id, album_id, diameter, grade, search, only_moving, zone_id))
 
 
 @router.get("/facets")
@@ -56,11 +56,11 @@ def stock_cut(cut: str, db: DbDep, user=Depends(current_user),
               section_id: int | None = None, album_id: int | None = None,
               diameter: float | None = None, grade: str | None = None,
               search: str | None = None, only_moving: bool = False,
-              with_children: bool = True):
+              with_children: bool = True, zone_id: int | None = None):
     if cut not in CUTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             f"Разрез «{cut}» не найден (доступны: {', '.join(CUTS)})")
-    f = _filters(section_id, album_id, diameter, grade, search, only_moving)
+    f = _filters(section_id, album_id, diameter, grade, search, only_moving, zone_id)
     fn = stock.BY_CODE[cut]
     if cut in ("section", "type"):
         data = fn(db, f, with_children=with_children)
@@ -101,10 +101,10 @@ def stock_detail(db: DbDep, user=Depends(current_user), cut: str = "section",
 def stock_export(db: DbDep, user=Depends(current_user), cut: str = "section",
                  section_id: int | None = None, album_id: int | None = None,
                  diameter: float | None = None, grade: str | None = None,
-                 search: str | None = None, only_moving: bool = False):
+                 search: str | None = None, only_moving: bool = False, zone_id: int | None = None):
     if cut not in CUTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Разрез «{cut}» не найден")
-    f = _filters(section_id, album_id, diameter, grade, search, only_moving)
+    f = _filters(section_id, album_id, diameter, grade, search, only_moving, zone_id)
     fn = stock.BY_CODE[cut]
     data = fn(db, f, with_children=True) if cut in ("section", "type") else fn(db, f)
     blob = exports.stock_export(cut, data, meta={

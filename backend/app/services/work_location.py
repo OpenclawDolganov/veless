@@ -1,0 +1,116 @@
+"""The object tree defines valid work locations and their labels."""
+from fastapi import HTTPException
+from sqlalchemy import case, func, select
+
+from ..models import DrawingAlbum, Section, Zone
+
+PLACE_FIELDS = ("section_id", "album_id", "zone_id")
+
+
+def place_ids(row):
+    return tuple(getattr(row, key) for key in PLACE_FIELDS)
+
+
+def place_input(payload):
+    return tuple(getattr(payload, key, None) for key in PLACE_FIELDS)
+
+
+def resolve_place(db, site_id, section_id=None, album_id=None, zone_id=None):
+    def node(model, node_id):
+        obj = db.get(model, node_id) if node_id is not None else None
+        if node_id is not None and (not obj or not obj.is_active or obj.site_id != site_id):
+            raise HTTPException(422, "Место работ отсутствует в активном древе объекта")
+        return obj
+
+    album = node(DrawingAlbum, album_id)
+    if album:
+        if section_id is not None and section_id != album.section_id:
+            raise HTTPException(422, "Альбом РД не относится к выбранной секции")
+        section_id = album.section_id
+        if section_id is None and zone_id is not None:
+            raise HTTPException(422, "Альбом РД не относится к выбранной зоне")
+    section = node(Section, section_id)
+    if section:
+        if zone_id is not None and zone_id != section.zone_id:
+            raise HTTPException(422, "Секция не относится к выбранной зоне")
+        zone_id = section.zone_id
+    node(Zone, zone_id)
+    return section_id, album_id, zone_id
+
+
+def set_place(row, ids):
+    for key, value in zip(PLACE_FIELDS, ids):
+        setattr(row, key, value)
+
+
+def place_path(section, album, zone=None):
+    """Show the full branch, keeping inconsistent historical references visible."""
+    zone = zone or (section.zone if section else None) or (
+        album.section.zone if album and album.section else None)
+    section = section or (album.section if album else None)
+    parts = []
+    seen = set()
+    while zone and zone.id not in seen:
+        seen.add(zone.id)
+        parts.append(zone.name)
+        zone = zone.parent
+    parts.reverse()
+    if section:
+        parts.append(section.name)
+    if album:
+        parts.append(album.code)
+    return " → ".join(parts)
+
+
+def zone_branch(db, zone_id):
+    """IDs in the selected zone subtree, including the selected zone."""
+    zone = db.get(Zone, zone_id)
+    if not zone:
+        return []
+    children = {}
+    for zid, parent in db.execute(select(Zone.id, Zone.parent_id).where(Zone.site_id == zone.site_id)):
+        children.setdefault(parent, []).append(zid)
+    result, pending = set(), [zone_id]
+    while pending:
+        zid = pending.pop()
+        if zid not in result:
+            result.add(zid)
+            pending.extend(children.get(zid, []))
+    return sorted(result)
+
+
+def section_for(row):
+    """For imported positions, the album's current tree branch is authoritative."""
+    return row.album.section if row.album else row.section
+
+
+def scoped(query, db, model, *, section_id=None, album_id=None, zone_id=None,
+           use_album_parent=False):
+    """Apply a branch to models with section and album references."""
+    section = model.section_id
+    parent = select(DrawingAlbum.section_id).where(
+        DrawingAlbum.id == model.album_id).correlate(model).scalar_subquery()
+    if use_album_parent:
+        section = case((model.album_id.is_not(None), parent), else_=section)
+    if album_id:
+        query = query.where(model.album_id == int(album_id))
+    if section_id:
+        query = query.where(section == int(section_id))
+    if zone_id:
+        if not use_album_parent:
+            section = func.coalesce(section, parent)
+        section_zone = select(Section.zone_id).where(Section.id == section).correlate(model).scalar_subquery()
+        direct_zone = getattr(model, "zone_id", None)
+        zone = func.coalesce(direct_zone, section_zone) if direct_zone is not None else section_zone
+        query = query.where(zone.in_(zone_branch(db, int(zone_id))))
+    return query
+
+
+def scoped_shop(query, db, *, section_id=None, album_id=None, zone_id=None):
+    from ..models import RebarPosition, ShopRecord
+
+    if not any((section_id, album_id, zone_id)):
+        return query
+    positions = scoped(select(RebarPosition.id), db, RebarPosition, section_id=section_id,
+                       album_id=album_id, zone_id=zone_id, use_album_parent=True)
+    return query.where(ShopRecord.position_id.in_(positions))

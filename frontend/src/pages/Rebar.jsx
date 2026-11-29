@@ -1,6 +1,7 @@
 /* Арматура (п. 9–11): три вкладки — Свод (2018 позиций по 18 альбомам),
  * Цех (журнал изготовления), Склад (остатки = изготовлено − смонтировано). */
 import React, { useEffect, useState } from 'react';
+import { WorkLocation, placeValue } from '../components/WorkLocation';
 import { del, download, get, nf, patch, post, shiftIso, todayIso, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { uid } from '../offline/queue';
@@ -28,8 +29,7 @@ export default function Rebar() {
 function SvodTab() {
   const app = useApp();
   const { toast } = useToast();
-  const [album, setAlbum] = useState('');
-  const [section, setSection] = useState('');
+  const [place, setPlace] = useState({});
   const [diameter, setDiameter] = useState('');
   const [grade, setGrade] = useState('');
   const [search, setSearch] = useState('');
@@ -43,16 +43,16 @@ function SvodTab() {
   const albums = useLoad(() => get('/api/rebar/albums'), []);
   const materials = useLoad(() => get('/api/rebar/materials'), []);
   const pos = useLoad(() => get('/api/rebar/positions', {
-    album_id: album, section_id: section, diameter, grade, search,
+    ...place, diameter, grade, search,
     only_moving: onlyMoving || undefined, limit: LIMIT, offset,
-  }), [album, section, diameter, grade, search, onlyMoving, offset]);
+  }), [place, diameter, grade, search, onlyMoving, offset]);
 
   const f = facets.data || {};
   const p = pos.data || {};
   const k = kpi.data || {};
 
   const exportXlsx = () => download('/api/rebar/export', {
-    album_id: album, section_id: section, diameter, grade, search,
+    ...place, diameter, grade, search,
     only_moving: onlyMoving || undefined,
   }, 'svod-armirovaniya.xlsx').then((n) => toast(`Сохранено: ${n}`, 'ok'))
     .catch((e) => toast(errText(e), 'err'));
@@ -65,6 +65,7 @@ function SvodTab() {
 
   return (
     <div>
+      <p className="small muted">Показатели по всему цеху за выбранный период</p>
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
         <Kpi label="Проект, кг" value={nf(k.planned, 1)} sub={`${nf(k.positions, 0)} позиций · ${k.albums} альбомов`} />
         <Kpi label="Изготовлено, кг" value={nf(k.manufactured, 1)} kind="info"
@@ -121,15 +122,8 @@ function SvodTab() {
 
       <Card title="Позиции свода" right={<Btn icon="⬇" onClick={exportXlsx}>Выгрузить Excel</Btn>}>
         <div className="filters">
-          <Field label="Альбом">
-            <Select value={album} placeholder="Все" onChange={(e) => { setAlbum(e.target.value); setOffset(0); }}>
-              {(f.albums || []).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Секция">
-            <Select value={section} placeholder="Все" onChange={(e) => { setSection(e.target.value); setOffset(0); }}>
-              {(f.sections || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
+          <Field label="Ветка древа объекта">
+            <WorkLocation filter value={placeValue(place)} onChange={(ids) => { setPlace(ids); setOffset(0); }} />
           </Field>
           <Field label="Диаметр">
             <Select value={diameter} placeholder="Любой" onChange={(e) => { setDiameter(e.target.value); setOffset(0); }}>
@@ -155,8 +149,7 @@ function SvodTab() {
           <>
             <Table compact rows={p.items || []} empty="Позиций по фильтрам нет"
               onRow={(r) => setDetail(r.id)} columns={[
-                { key: 'album_code', title: 'Альбом' },
-                { key: 'section', title: 'Секция' },
+                { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || r.album_code || '—' },
                 { key: 'construct', title: 'Конструкция' },
                 { key: 'element', title: 'Элемент' },
                 { key: 'position_no', title: 'Поз.' },
@@ -244,7 +237,7 @@ function ShopTab() {
   const { toast } = useToast();
   const [from, setFrom] = useState(shiftIso(-90));
   const [to, setTo] = useState(todayIso());
-  const [albumCode, setAlbumCode] = useState('');
+  const [place, setPlace] = useState({});
   const [source, setSource] = useState('');
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [mine, setMine] = useState(false);
@@ -254,12 +247,12 @@ function ShopTab() {
   const LIMIT = 100;
 
   const kpi = useLoad(() => get('/api/rebar/shop/kpi', { date_from: from, date_to: to }), [from, to]);
-  const progress = useLoad(() => get('/api/rebar/shop/progress', { date_from: from, date_to: to }), [from, to]);
-  const dynamics = useLoad(() => get('/api/rebar/shop/dynamics', { date_from: from, date_to: to }), [from, to]);
+  const progress = useLoad(() => get('/api/rebar/shop/progress', { date_from: from, date_to: to, ...place }), [from, to, place]);
+  const dynamics = useLoad(() => get('/api/rebar/shop/dynamics', { date_from: from, date_to: to, ...place }), [from, to, place]);
   const recs = useLoad(() => get('/api/rebar/shop/records', {
-    date_from: from, date_to: to, album_code: albumCode, source, search,
+    date_from: from, date_to: to, ...place, source, search,
     only_unlinked: onlyUnlinked || undefined, mine: mine || undefined, limit: LIMIT, offset,
-  }), [from, to, albumCode, source, search, onlyUnlinked, mine, offset]);
+  }), [from, to, place, source, search, onlyUnlinked, mine, offset]);
 
   const k = kpi.data || {};
   const pr = progress.data || {};
@@ -299,9 +292,8 @@ function ShopTab() {
         <div className="filters">
           <Field label="Период с"><DateInput value={from} onChange={(e) => { setFrom(e.target.value); setOffset(0); }} /></Field>
           <Field label="по"><DateInput value={to} onChange={(e) => { setTo(e.target.value); setOffset(0); }} /></Field>
-          <Field label="Шифр альбома">
-            <Input value={albumCode} placeholder="КЖ-15.1 или КЖ-29"
-              onChange={(e) => { setAlbumCode(e.target.value); setOffset(0); }} />
+          <Field label="Ветка древа объекта">
+            <WorkLocation filter value={placeValue(place)} onChange={(ids) => { setPlace(ids); setOffset(0); }} />
           </Field>
           <Field label="Источник">
             <Select value={source} placeholder="Любой" onChange={(e) => { setSource(e.target.value); setOffset(0); }}
@@ -319,10 +311,10 @@ function ShopTab() {
         </div>
         <div className="btn-row">
           <Btn icon="⬇" onClick={() => exportXlsx('/api/rebar/shop/export', 'zhurnal-ceha.xlsx', {
-            date_from: from, date_to: to, album_code: albumCode, source, only_unlinked: onlyUnlinked || undefined,
+            date_from: from, date_to: to, ...place, source, search, mine: mine || undefined, only_unlinked: onlyUnlinked || undefined,
           })}>Журнал цеха (XLSX)</Btn>
           <Btn kind="ghost" icon="⬇" onClick={() => exportXlsx('/api/rebar/shop/progress.xlsx', 'progress-ceh.xlsx', {
-            date_from: from, date_to: to,
+            date_from: from, date_to: to, ...place,
           })}>Прогресс цеха (XLSX)</Btn>
           {(app.can.foreman || app.can.admin) && (
             <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>
@@ -359,7 +351,7 @@ function ShopTab() {
       <Card title="Прогресс цеха по альбомам"
         subtitle={pr.period ? `Период ${pr.period.from} … ${pr.period.to}` : ''}>
         <Table compact rows={pr.items || []} empty="Нет данных" columns={[
-          { key: 'code', title: 'Альбом' },
+          { key: 'work_place_path', title: 'Место работ' },
           { key: 'name', title: 'Название' },
           { key: 'former_codes', title: 'Прежние шифры', cls: 'detailed', render: (x) => (x.former_codes || []).join(', ') || '—' },
           { key: 'section', title: 'Секция' },
@@ -391,7 +383,7 @@ function ShopTab() {
           <>
             <Table compact rows={r.items || []} empty="Записей нет" columns={[
               { key: 'record_date', title: 'Дата' },
-              { key: 'album_code', title: 'Альбом' },
+              { key: 'album_code', title: 'Место работ', render: (r) => r.work_place_path || r.album_code || '—' },
               { key: 'construct', title: 'Конструкция' },
               { key: 'element', title: 'Элемент' },
               { key: 'position_no', title: 'Поз.' },
@@ -530,8 +522,7 @@ function ShopRecordForm({ open, onClose, onSaved, item }) {
 function StockTab() {
   const { toast } = useToast();
   const [cut, setCut] = useState('section');
-  const [section, setSection] = useState('');
-  const [album, setAlbum] = useState('');
+  const [place, setPlace] = useState({});
   const [diameter, setDiameter] = useState('');
   const [grade, setGrade] = useState('');
   const [search, setSearch] = useState('');
@@ -539,13 +530,13 @@ function StockTab() {
   const [detail, setDetail] = useState(null);
 
   const kpi = useLoad(() => get('/api/rebar/stock/kpi', {
-    section_id: section, album_id: album, diameter, grade, search,
-  }), [section, album, diameter, grade, search]);
+    ...place, diameter, grade, search, only_moving: onlyMoving || undefined,
+  }), [place, diameter, grade, search, onlyMoving]);
   const facets = useLoad(() => get('/api/rebar/stock/facets'), []);
   const rows = useLoad(() => get(`/api/rebar/stock/cuts/${cut}`, {
-    section_id: section, album_id: album, diameter, grade, search,
+    ...place, diameter, grade, search,
     only_moving: onlyMoving || undefined,
-  }), [cut, section, album, diameter, grade, search, onlyMoving]);
+  }), [cut, place, diameter, grade, search, onlyMoving]);
 
   const f = facets.data || {};
   const k = kpi.data || {};
@@ -557,14 +548,14 @@ function StockTab() {
   });
 
   const exportXlsx = () => download('/api/rebar/stock/export', {
-    cut, section_id: section, album_id: album, diameter, grade, search,
+    cut, ...place, diameter, grade, search,
     only_moving: onlyMoving || undefined,
   }, 'sklad-armatura.xlsx').then((n) => toast(`Сохранено: ${n}`, 'ok'))
     .catch((e) => toast(errText(e), 'err'));
 
   const openDetail = (r) => {
-    if (r.__level === 1 && cut !== 'type') return;
-    setDetail({ cut, key: r.key, title: r.title });
+    if (r.__level || cut === "position") return;
+    setDetail({ cut, rowKey: r.key, title: r.work_place_path || r.title });
   };
 
   return (
@@ -593,15 +584,8 @@ function StockTab() {
               options={[{ id: 'section', title: 'По секциям' }, { id: 'album', title: 'По альбомам' },
                 { id: 'type', title: 'По типам (Ø/класс)' }, { id: 'position', title: 'По позициям' }]} />
           </Field>
-          <Field label="Секция">
-            <Select value={section} placeholder="Все" onChange={(e) => setSection(e.target.value)}>
-              {(f.sections || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Альбом">
-            <Select value={album} placeholder="Все" onChange={(e) => setAlbum(e.target.value)}>
-              {(f.albums || []).map((a) => <option key={a.id} value={a.id}>{a.code}</option>)}
-            </Select>
+          <Field label="Ветка древа объекта">
+            <WorkLocation filter value={placeValue(place)} onChange={(ids) => { setPlace(ids); }} />
           </Field>
           <Field label="Ø">
             <Select value={diameter} placeholder="Любой" onChange={(e) => setDiameter(e.target.value)}>
@@ -628,7 +612,7 @@ function StockTab() {
           <Table compact rows={flat} rowKey={(r) => `${r.__parent || ''}-${r.key}`}
             onRow={openDetail} empty="Нет данных" columns={[
               { key: 'title', title: 'Наименование', render: (r) => (
-                <span style={{ paddingLeft: r.__level ? 18 : 0 }}>{r.__level ? '└ ' : ''}{r.title}</span>
+                <span style={{ paddingLeft: r.__level ? 18 : 0 }}>{r.__level ? '└ ' : ''}{r.work_place_path && r.work_place_path !== r.title ? `${r.work_place_path} · ` : ''}{r.title}</span>
               ) },
               { key: 'positions', title: 'Позиций', num: true },
               { key: 'planned_count', title: 'Проект, шт', num: true, render: (r) => nf(r.planned_count, 0) },
@@ -662,8 +646,8 @@ function StockTab() {
   );
 }
 
-function StockDetailModal({ cut, key, title, onClose }) {
-  const { data, loading, error } = useLoad(() => get('/api/rebar/stock/detail', { cut, key }), [cut, key]);
+function StockDetailModal({ cut, rowKey, title, onClose }) {
+  const { data, loading, error } = useLoad(() => get('/api/rebar/stock/detail', { cut, key: rowKey }), [cut, rowKey]);
   return (
     <Modal open onClose={onClose} wide title={`Детализация: ${title}`}
       footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>

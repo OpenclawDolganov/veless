@@ -193,7 +193,8 @@ def body(s: Suite) -> None:
     grp_poured_before = _poured(grp_before)
 
     facts_before = _concrete_facts_volume(eng, conc_ids)
-    s.near("«уложено» по своду = объёму фактов бетонных работ", total_before, facts_before, 0.6)
+    s.near("«уложено» + нераспределённое = объёму фактов",
+           total_before + sa["unallocated"], facts_before, 0.6)
     s.check("группа «альбом + секция» непустая", len(grp_before) >= 1, str(len(grp_before)))
     s.check("«уложено» группы ≤ «уложено» альбома",
             grp_poured_before <= poured_before + 0.05,
@@ -215,8 +216,8 @@ def body(s: Suite) -> None:
                float(row2["poured"]), poured_before + 25.5, 0.15)
         s.near("итоги свода выросли на 25,5 м³", float(ra2["totals"]["poured"]),
                total_before + 25.5, 0.15)
-        s.near("итоги свода = объёму фактов бетонных работ",
-               float(ra2["totals"]["poured"]), facts_before + 25.5, 0.6)
+        s.near("итоги свода + нераспределённое = объёму фактов",
+               ra2["totals"]["poured"] + ra2["unallocated"], facts_before + 25.5, 0.6)
         s.check("процент альбома пересчитан", float(row2["percent"]) > float(row_before["percent"]),
                 f"{row_before['percent']} → {row2['percent']}")
 
@@ -265,8 +266,8 @@ def body(s: Suite) -> None:
                sec_poured_before, 0.15)
         s.near("после удаления факта «уложено» группы вернулось",
                _poured(_group(mgr, alb_id, sec_id)), grp_poured_before, 0.15)
-        s.near("после удаления итоги свода = объёму фактов",
-               float(ra4["totals"]["poured"]), facts_before, 0.6)
+        s.near("после удаления итоги свода + нераспределённое = объёму фактов",
+               ra4["totals"]["poured"] + ra4["unallocated"], facts_before, 0.6)
 
     # ------------------------------------------------------------------ #
     s.section("экспорт свода")

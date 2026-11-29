@@ -25,6 +25,7 @@ from ..models import (
     ShopRecord,
     WorkFact,
 )
+from .work_location import place_path, scoped, section_for
 
 EMPTY = {"count": 0.0, "weight": 0.0}
 
@@ -33,6 +34,7 @@ EMPTY = {"count": 0.0, "weight": 0.0}
 class Row:
     key: str
     title: str
+    work_place_path: str = ""
     planned_count: float = 0.0
     planned_weight: float = 0.0
     manufactured_count: float = 0.0
@@ -94,11 +96,9 @@ def _installed(db: Session, position_ids: Iterable[int] | None = None) -> dict[i
 
 
 def _positions(db: Session, filters: dict) -> list[RebarPosition]:
-    q = select(RebarPosition).where(RebarPosition.is_active.is_(True))
-    if filters.get("section_id"):
-        q = q.where(RebarPosition.section_id == int(filters["section_id"]))
-    if filters.get("album_id"):
-        q = q.where(RebarPosition.album_id == int(filters["album_id"]))
+    q = scoped(select(RebarPosition).where(RebarPosition.is_active.is_(True)), db, RebarPosition,
+               section_id=filters.get("section_id"), album_id=filters.get("album_id"),
+               zone_id=filters.get("zone_id"), use_album_parent=True)
     if filters.get("diameter"):
         q = q.where(RebarPosition.diameter == float(filters["diameter"]))
     if filters.get("grade"):
@@ -155,8 +155,9 @@ def by_position(db: Session, filters: dict) -> dict:
         if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
             continue
         r.key = str(pos.id)
+        r.work_place_path = place_path(section_for(pos), pos.album)
         r.title = (
-            f"{pos.album_code or '—'} / {pos.construct or '—'} / {pos.element or '—'} / "
+            f"{(pos.album.code if pos.album else pos.album_code) or '—'} / {pos.construct or '—'} / {pos.element or '—'} / "
             f"поз. {pos.position_no or '—'} / Ø{int(pos.diameter or 0)} {pos.grade or ''}"
         )
         rows.append(r)
@@ -175,7 +176,8 @@ def by_section(db: Session, filters: dict, with_children: bool = True) -> dict:
         r = _bucket(pos, man, inst)
         if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
             continue
-        skey = f"s{pos.section_id or 0}"
+        section = section_for(pos)
+        skey = f"s{section.id if section else 0}"
         grouped.setdefault(skey, []).append(r)
         album_grouped.setdefault((skey, pos.album_id), []).append(r)
 
@@ -186,6 +188,7 @@ def by_section(db: Session, filters: dict, with_children: bool = True) -> dict:
         row = _merge(items)
         row.key = skey
         row.title = sec.name if sec else "Без секции (не распределено)"
+        row.work_place_path = place_path(sec, None)
         if with_children:
             kids = []
             for (k, album_id), aitems in sorted(album_grouped.items(), key=lambda x: str(x[0][1])):
@@ -194,6 +197,7 @@ def by_section(db: Session, filters: dict, with_children: bool = True) -> dict:
                 a = albums.get(album_id) if album_id else None
                 kid = _merge(aitems)
                 kid.key = f"{skey}-a{album_id or 0}"
+                kid.work_place_path = place_path(a.section, a) if a else ""
                 kid.title = (a.code if a else "Альбом не определён") + (f" — {a.name}" if a and a.name else "")
                 kids.append(kid)
             row.children = kids
@@ -216,7 +220,8 @@ def by_album(db: Session, filters: dict) -> dict:
         a = albums.get(aid) if aid else None
         row = _merge(items)
         row.key = f"a{aid or 0}"
-        row.title = (a.code if a else "Альбом не определён")
+        row.title = a.code if a else "Альбом не определён"
+        row.work_place_path = place_path(a.section, a) if a else ""
         if a and a.name:
             row.title += f" — {a.name}"
         if a and a.former_codes:

@@ -20,6 +20,7 @@ function navFor(role, code) {
   const office = [];
   const modules = [];
   const admin = [];
+  modules.push({ to: '/structure', t: 'nav.structure', ico: ICON.structure });
   if (role === 'foreman') {
     work.push({ to: '/daily-report', t: 'nav.daily', ico: ICON.daily });
     // Вкладка «Работы сегодня» (/today) скрыта из меню прораба по требованию.
@@ -33,7 +34,6 @@ function navFor(role, code) {
     office.push({ to: '/headcount', t: 'nav.headcount', ico: ICON.headcount });
     office.push({ to: '/timesheet', t: 'nav.timesheet', ico: ICON.timesheet });
     office.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
-    modules.push({ to: '/structure', t: 'nav.structure', ico: ICON.structure });
     modules.push({ to: '/concrete', t: 'nav.concrete', ico: ICON.concrete });
     modules.push({ to: '/rebar', t: 'nav.rebar', ico: ICON.rebar });
     modules.push({ to: '/reports-center', t: 'nav.reportscenter', ico: ICON.center });
