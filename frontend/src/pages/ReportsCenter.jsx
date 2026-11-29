@@ -4,7 +4,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { download, dt, get, nf, patch, post, del, shiftIso, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
-import { useRefs } from '../data';
+import { WorkLocation, placeValue } from '../components/WorkLocation';
 import {
   Badge, Btn, Card, Check, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
   PageHeader, Select, Table, Tabs,
@@ -12,16 +12,15 @@ import {
 
 const WEEKDAYS = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
 
+const defaultFilters = () => ({
+  date_from: shiftIso(-30), date_to: shiftIso(0), search: '',
+});
 export default function ReportsCenter() {
   const app = useApp();
   const { toast } = useToast();
-  const { refs } = useRefs();
   const [tab, setTab] = useState('constructor');
   const [code, setCode] = useState('report_registry');
-  const [filters, setFilters] = useState({
-    date_from: shiftIso(-30), date_to: shiftIso(0), foreman_id: '', section_id: '', album_id: '',
-    work_type_id: '', status: '', search: '',
-  });
+  const [filters, setFilters] = useState(() => defaultFilters());
   const [groupings, setGroupings] = useState([]);
   const [columns, setColumns] = useState([]);
   const [limit, setLimit] = useState(500);
@@ -36,6 +35,9 @@ export default function ReportsCenter() {
   const schedules = useLoad(() => get('/api/reports-center/schedules'), []);
   const deliveries = useLoad(() => get('/api/reports-center/deliveries', { limit: 100 }), []);
 
+  const items = list.data?.items || [];
+  const selected = items.find((i) => i.code === code) || {};
+  const fields = selected.filter_fields || [];
   const fm = (list.data && list.data.filters_meta) || {};
 
   useEffect(() => {
@@ -45,7 +47,7 @@ export default function ReportsCenter() {
   }, [code]);
 
   const cleanFilters = useMemo(() => Object.fromEntries(
-    Object.entries(filters).filter(([, v]) => v !== '' && v !== null && v !== undefined)), [filters]);
+    Object.entries(filters).filter(([key, v]) => fields.includes(key) && v !== '' && v !== null && v !== undefined)), [filters, fields]);
 
   const run = async () => {
     setRunning(true);
@@ -59,7 +61,7 @@ export default function ReportsCenter() {
   };
 
   const exportFmt = (fmt) => download(`/api/reports-center/${code}/export`, {
-    fmt, ...cleanFilters,
+    fmt, ...cleanFilters, limit: limit || undefined,
     groupings: groupings.join(',') || undefined,
     columns: columns.join(',') || undefined,
   }, `${code}.${fmt === 'xlsx' ? 'xlsx' : fmt}`).then((n) => toast(`Сохранено: ${n}`, 'ok'))
@@ -67,7 +69,8 @@ export default function ReportsCenter() {
 
   const applyTemplate = (t) => {
     const cfg = t.config || {};
-    setFilters((p) => ({ ...p, ...(cfg.filters || {}) }));
+    setFilters({ ...defaultFilters(), ...(cfg.filters || {}) });
+    setResult(null);
     setGroupings(cfg.groupings || []);
     setColumns(cfg.columns || []);
     if (cfg.limit) setLimit(cfg.limit);
@@ -86,8 +89,6 @@ export default function ReportsCenter() {
     } catch (e) { toast(errText(e), 'err', 8000); }
   };
 
-  const items = (list.data && list.data.items) || [];
-  const selected = items.find((i) => i.code === code) || {};
 
   return (
     <div>
@@ -122,7 +123,7 @@ export default function ReportsCenter() {
                       borderColor: r.code === code ? 'var(--brand)' : undefined,
                       background: r.code === code ? 'rgba(31,59,87,.10)' : undefined,
                     }}
-                    onClick={() => setCode(r.code)}>
+                    onClick={() => { setCode(r.code); setResult(null); setFilters((p) => ({ ...defaultFilters(), date_from: p.date_from, date_to: p.date_to })); }}>
                     <div style={{ flex: 1 }}>
                       <div className="small" style={{ fontWeight: 650 }}>
                         {r.title} {r.required ? <Badge kind="brand">обязательный</Badge> : <Badge>бонус</Badge>}
@@ -148,33 +149,28 @@ export default function ReportsCenter() {
                 </>
               )}>
               <div className="filters">
+                {fields.includes("date_from") && <>
                 <Field label="Период с"><DateInput value={filters.date_from} onChange={(e) => setFilters((p) => ({ ...p, date_from: e.target.value }))} /></Field>
                 <Field label="по"><DateInput value={filters.date_to} onChange={(e) => setFilters((p) => ({ ...p, date_to: e.target.value }))} /></Field>
-                <Field label="Прораб">
+                </>}
+                {fields.includes("foreman_id") && <Field label="Прораб">
                   <Select value={filters.foreman_id} placeholder="Все" onChange={(e) => setFilters((p) => ({ ...p, foreman_id: e.target.value }))}>
                     {(fm.foremen || []).map((f) => <option key={f.id} value={f.id}>{f.name} ({f.code || '—'})</option>)}
                   </Select>
-                </Field>
-                <Field label="Секция">
-                  <Select value={filters.section_id} placeholder="Все" onChange={(e) => setFilters((p) => ({ ...p, section_id: e.target.value }))}>
-                    {(refs ? refs.sections : []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Альбом РД">
-                  <Select value={filters.album_id} placeholder="Все" onChange={(e) => setFilters((p) => ({ ...p, album_id: e.target.value }))}>
-                    {(refs ? refs.albums : []).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Вид работ">
+                </Field>}
+                {fields.includes("zone_id") && <Field label="Ветка древа объекта">
+                  <WorkLocation filter value={placeValue(filters)} onChange={(ids) => setFilters((p) => ({ ...p, ...ids }))} />
+                </Field>}
+                {fields.includes("work_type_id") && <Field label="Вид работ">
                   <Select value={filters.work_type_id} placeholder="Все" onChange={(e) => setFilters((p) => ({ ...p, work_type_id: e.target.value }))}>
-                    {(refs ? refs.workTypes : []).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    {(fm.work_types || []).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
                   </Select>
-                </Field>
-                <Field label="Статус">
+                </Field>}
+                {fields.includes("status") && <Field label="Статус">
                   <Select value={filters.status} placeholder="Любой" onChange={(e) => setFilters((p) => ({ ...p, status: e.target.value }))}>
                     {(fm.statuses || []).map((s) => <option key={s} value={s}>{s}</option>)}
                   </Select>
-                </Field>
+                </Field>}
                 <Field label="Строк не более">
                   <Num value={limit} min="1" onChange={(e) => setLimit(Number(e.target.value || 0))} />
                 </Field>

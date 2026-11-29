@@ -13,7 +13,8 @@ from ..deps import get_or_404
 from ..models import ConcreteStructure, DrawingAlbum, Section, User, WorkFact, WorkType
 from ..security import ADMIN, EDIT_REF_ROLES, current_user, require_roles
 from ..audit import write_audit
-from ..services.concrete import recalc_poured
+from ..services.concrete import recalc_poured, unallocated_volume
+from ..services.work_location import place_path, scoped, section_for
 from ..services.rebar import normalize_album_code
 from ..services.exports import concrete_registry
 from ..services.xlsx import filename
@@ -24,10 +25,12 @@ DbDep = Annotated[Session, Depends(get_db)]
 
 def cs_dict(c: ConcreteStructure) -> dict:
     poured = c.poured_volume or 0.0
+    section = section_for(c)
     return {
-        "id": c.id, "album_id": c.album_id, "album_code": c.album_code,
+        "id": c.id, "album_id": c.album_id, "album_code": c.album.code if c.album else c.album_code,
         "album_name": c.album.name if c.album else None,
-        "section_id": c.section_id, "section": c.section.name if c.section else None,
+        "section_id": section.id if section else None, "section": section.name if section else None,
+        "work_place_path": place_path(section, c.album),
         "name": c.name, "element": c.element, "mark": c.mark,
         "volume": c.volume, "works_count": c.works_count,
         "poured_volume": round(float(poured), 2),
@@ -49,18 +52,11 @@ def _code_variants(raw: str | None) -> set[str]:
     return out
 
 
-@router.get("")
-def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = None,
-                  section_id: int | None = None, search: str | None = None,
-                  only_incomplete: bool = False, limit: int = Query(default=500, le=5000),
-                  offset: int = 0):
-    q = select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))
-    if album_id:
-        q = q.where(ConcreteStructure.album_id == album_id)
-    if section_id:
-        q = q.where(ConcreteStructure.section_id == section_id)
-    items = list(db.scalars(q.order_by(ConcreteStructure.album_code, ConcreteStructure.id)
-                            .limit(limit).offset(offset)).all())
+def _structures(db, album_id=None, section_id=None, zone_id=None, search=None, only_incomplete=False):
+    q = scoped(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True)), db,
+               ConcreteStructure, album_id=album_id, section_id=section_id, zone_id=zone_id,
+               use_album_parent=True)
+    items = list(db.scalars(q.order_by(ConcreteStructure.album_code, ConcreteStructure.id)).all())
     if search:
         s = search.strip().lower()
         norm = _code_variants(search)
@@ -68,7 +64,7 @@ def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = 
         def _hit(c: ConcreteStructure) -> bool:
             text = " ".join(str(v or "") for v in (
                 c.album_code, c.album.name if c.album else None, c.name, c.element, c.mark,
-                c.section.name if c.section else "")).lower()
+                place_path(section_for(c), c.album))).lower()
             if s in text:
                 return True
             if not norm:
@@ -81,6 +77,15 @@ def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = 
         items = [c for c in items if _hit(c)]
     if only_incomplete:
         items = [c for c in items if (c.poured_volume or 0) < (c.volume or 0)]
+    return items
+
+
+@router.get("")
+def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = None,
+                  section_id: int | None = None, search: str | None = None,
+                  only_incomplete: bool = False, limit: int = Query(default=500, le=5000),
+                  offset: int = 0, zone_id: int | None = None):
+    items = _structures(db, album_id, section_id, zone_id, search, only_incomplete)[offset:offset + limit]
     total = len(items)
     return {
         "items": [cs_dict(c) for c in items],
@@ -98,9 +103,9 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
     """Свод: объёмы бетонирования по альбомам РД или секциям."""
     rows = db.scalars(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))).all()
     if by == "section":
-        key = lambda c: (c.section_id, c.section.name if c.section else "Без секции")
+        key = lambda c: (section_for(c).id, section_for(c).name) if section_for(c) else (None, "Без секции")
     else:
-        key = lambda c: (c.album_id, c.album_code or "Без альбома")
+        key = lambda c: (c.album_id, (c.album.code if c.album else c.album_code) or "Без альбома")
     agg: dict = {}
     for c in rows:
         k, title = key(c)
@@ -120,6 +125,7 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
     items.sort(key=lambda x: x["title"])
     return {
         "by": by,
+        "unallocated": unallocated_volume(db, rows),
         "items": items,
         "totals": {
             "structures": sum(x["structures"] for x in items),
@@ -135,15 +141,11 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
 
 @router.get("/export")
 def concrete_export(db: DbDep, user=Depends(current_user), album_id: int | None = None,
-                    section_id: int | None = None):
-    q = select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))
-    if album_id:
-        q = q.where(ConcreteStructure.album_id == album_id)
-    if section_id:
-        q = q.where(ConcreteStructure.section_id == section_id)
-    items = list(db.scalars(q.order_by(ConcreteStructure.album_code, ConcreteStructure.id)).all())
+                    section_id: int | None = None, zone_id: int | None = None,
+                    search: str | None = None, only_incomplete: bool = False):
+    items = _structures(db, album_id, section_id, zone_id, search, only_incomplete)
     rows = [{
-        "album_code": c.album_code, "section": c.section.name if c.section else "",
+        "album_code": c.album.code if c.album else c.album_code, "section": section_for(c).name if section_for(c) else "",
         "name": c.name, "element": c.element, "mark": c.mark, "volume": c.volume,
         "poured_volume": c.poured_volume,
     } for c in items]

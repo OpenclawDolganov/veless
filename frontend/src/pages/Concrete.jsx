@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { download, get, nf, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
-import { useRefs } from '../data';
+import { WorkLocation, placeValue } from '../components/WorkLocation';
 import {
   Badge, Bar, Btn, Card, Check, Field, Input, Kpi, Loading, Notice, PageHeader,
   Select, Table,
@@ -12,19 +12,17 @@ import {
 export default function Concrete() {
   const app = useApp();
   const { toast } = useToast();
-  const { refs } = useRefs();
   const [by, setBy] = useState('album');
-  const [album, setAlbum] = useState('');
-  const [section, setSection] = useState('');
+  const [place, setPlace] = useState({});
   const [search, setSearch] = useState('');
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const summary = useLoad(() => get('/api/concrete/summary', { by }), [by]);
   const list = useLoad(() => get('/api/concrete', {
-    album_id: album, section_id: section, search, only_incomplete: onlyIncomplete || undefined,
+    ...place, search, only_incomplete: onlyIncomplete || undefined,
     limit: 2000,
-  }), [album, section, search, onlyIncomplete]);
+  }), [place, search, onlyIncomplete]);
 
   const run = async (path, okText) => {
     setBusy(true);
@@ -35,7 +33,7 @@ export default function Concrete() {
     } catch (e) { toast(errText(e), 'err', 8000); } finally { setBusy(false); }
   };
 
-  const exportXlsx = () => download('/api/concrete/export', { album_id: album, section_id: section }, 'svod-beton.xlsx')
+  const exportXlsx = () => download('/api/concrete/export', { ...place, search, only_incomplete: onlyIncomplete || undefined }, 'svod-beton.xlsx')
     .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
 
   const s = summary.data;
@@ -66,7 +64,12 @@ export default function Concrete() {
         </div>
       )}
 
-      <Card title="Разбивка" flat
+      {s?.unallocated > 0 && (
+        <Notice kind="warn" title="Бетон без распределения по конструкциям">
+          {nf(s.unallocated, 2)} м³ по проекту: место не указано либо по нему нет подходящих конструкций.
+        </Notice>
+      )}
+      <Card title="Разбивка по всему проекту" flat
         right={(
           <Select value={by} style={{ width: 190 }} onChange={(e) => setBy(e.target.value)}
             options={[{ id: 'album', title: 'По альбомам РД' }, { id: 'section', title: 'По секциям' }]} />
@@ -93,15 +96,8 @@ export default function Concrete() {
 
       <Card title="Конструкции" subtitle="Марки бетона, объёмы и прогресс по каждой конструкции">
         <div className="filters">
-          <Field label="Альбом РД">
-            <Select value={album} placeholder="Все" onChange={(e) => { setAlbum(e.target.value); }}>
-              {(refs ? refs.albums : []).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Секция">
-            <Select value={section} placeholder="Все" onChange={(e) => { setSection(e.target.value); }}>
-              {(refs ? refs.sections : []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-            </Select>
+          <Field label="Ветка древа объекта">
+            <WorkLocation filter value={placeValue(place)} onChange={setPlace} />
           </Field>
           <Field label="Поиск" className="grow">
             <Input value={search} placeholder="Название, элемент, марка, шифр (в т.ч. прежний)"
@@ -116,8 +112,7 @@ export default function Concrete() {
         {list.loading ? <Loading /> : (
           <>
             <Table compact rows={items} empty="Конструкций по фильтрам нет" columns={[
-              { key: 'album_code', title: 'Альбом' },
-              { key: 'section', title: 'Секция' },
+              { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || r.album_code || '—' },
               { key: 'name', title: 'Конструкция' },
               { key: 'element', title: 'Элемент', render: (r) => r.element || '—' },
               { key: 'mark', title: 'Марка бетона', render: (r) => r.mark || '—' },

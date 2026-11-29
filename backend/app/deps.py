@@ -28,6 +28,7 @@ from .models import (
     WorkType,
     Zone,
 )
+from .services.work_location import place_path, section_for
 
 
 def get_or_404(db: Session, model, pk: Any, what: str | None = None):
@@ -154,6 +155,7 @@ def fact_brief(f: WorkFact) -> dict:
         "section": f.section.name if f.section else None,
         "album": f.album.code if f.album else None,
         "work_place": work_place(f.section, f.album),
+        "work_place_path": place_path(f.section, f.album, f.zone),
         "zone": f.zone.name if f.zone else None,
         "foreman": f.foreman.full_name if f.foreman else None,
         "foreman_id": f.foreman_id,
@@ -226,10 +228,12 @@ def rebar_item_brief(r) -> dict:
 
 
 def position_brief(p: RebarPosition) -> dict:
+    section = section_for(p)
     return {
-        "id": p.id, "album_code": p.album_code, "album_id": p.album_id,
+        "id": p.id, "album_code": p.album.code if p.album else p.album_code, "album_id": p.album_id,
         "album_name": p.album.name if p.album else None,
-        "section": p.section.name if p.section else None, "section_id": p.section_id,
+        "section": section.name if section else None, "section_id": section.id if section else None,
+        "work_place_path": place_path(section, p.album),
         "construct": p.construct, "element": p.element, "position_no": p.position_no,
         "diameter": p.diameter, "grade": p.grade, "length": p.length,
         "total_count": p.total_count, "weight_per_meter": p.weight_per_meter,

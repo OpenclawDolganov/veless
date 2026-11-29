@@ -37,6 +37,7 @@ from .xlsx import (
     to_bytes,
     write_row,
 )
+from .work_location import place_path
 
 SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
@@ -83,10 +84,7 @@ def full_report(db: Session, report: ShiftReport) -> bytes:
     total = 0.0
     for i, rc in enumerate(list(report.rollcall or []), start=1):
         w = rc.worker
-        place = ", ".join([p for p in [
-            f"секция {rc.section.name}" if rc.section else "",
-            f"альбом {rc.album.code}" if rc.album else "",
-        ] if p]) or "—"
+        place = place_path(rc.section, rc.album, rc.zone) or "—"
         total += float(rc.hours or 0) if rc.present else 0.0
         r = write_row(ws, r, [
             i, w.full_name if w else f"#{rc.worker_id}",

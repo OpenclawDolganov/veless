@@ -10,7 +10,8 @@ import { Link , useSearchParams } from 'react-router-dom';
 import { del, download, get, isOffline, nf, patch, post, todayIso, errText, dt } from '../api';
 import { useApp, useToast } from '../store';
 import { useI18n } from '../i18n';
-import { useRefs, useWorkerSearch, flattenZones } from '../data';
+import { useRefs, useWorkerSearch } from '../data';
+import { WorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue } from '../offline/queue';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
@@ -29,9 +30,9 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, reportId, reportPlace }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree }) {
   const empty = {
-    work_type_id: '', section_id: '', album_id: '', zone_id: '', volume: '',
+    work_type_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
@@ -40,15 +41,11 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
   const [pfound, setPfound] = useState([]);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const [devBusy, setDevBusy] = useState(false);
-  /* дублирование убрано: место работ задаётся один раз в шапке отчёта;
-   * карточка работы показывает его только когда у работы своего места нет */
-  const inheritsPlace = !item || (!item.section_id && !item.album_id && !!reportPlace);
-
   useEffect(() => {
     if (!open) return;
     if (item) {
       setF({
-        ...empty,
+        ...empty, inherits_place: item.inherits_place,
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
         album_id: item.album_id || '', zone_id: item.zone_id || '',
         volume: item.volume ?? '', planned_volume: item.planned_volume ?? '',
@@ -93,6 +90,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     return {
       work_type_id: Number(f.work_type_id),
+      inherits_place: f.inherits_place,
       section_id: f.section_id ? Number(f.section_id) : null,
       album_id: f.album_id ? Number(f.album_id) : null,
       zone_id: f.zone_id ? Number(f.zone_id) : null,
@@ -138,27 +136,11 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
             ))}
           </Select>
         </Field>
-        {/* Секция и альбом РД выбираются ОДИН раз в шапке отчёта и наследуются
-            всеми работами — повторный выбор в каждой карточке убран как дубль.
-            Индивидуальное место задаётся только если работа идёт вне общего. */}
-        {!inheritsPlace && (
-          <>
-            <Field label="Секция / подобъект">
-              <Select value={f.section_id} onChange={(e) => set('section_id', e.target.value)} placeholder="—">
-                {refs.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </Select>
-            </Field>
-            <Field label="Альбом РД">
-              <Select value={f.album_id} onChange={(e) => set('album_id', e.target.value)} placeholder="—">
-                {refs.albums.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.code}{a.former_codes && a.former_codes.length ? ` (ранее ${a.former_codes.join(', ')})` : ''}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </>
-        )}
+        <Field label="Место выполнения работ">
+          <WorkLocation sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
+            currentPath={item?.work_place_path} placeholder={`Из шапки${reportPlace ? `: ${reportPlace}` : ''}`}
+            onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key }))} />
+        </Field>
         <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
@@ -170,12 +152,6 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, zones, repo
             onChange={(e) => set('is_hidden', e.target.checked)} />
         </Field>
       </div>
-      {inheritsPlace && (
-        <div className="small muted" style={{ marginBottom: 8 }}>
-          Место выполнения работ — из шапки отчёта{reportPlace ? `: ${reportPlace}` : ''}. Меняйте его в шапке, а не в каждой работе.
-        </div>
-      )}
-
       {needDeviation && (
         <Notice kind="warn">
           Объём меньше планового — укажите причину отклонения (п. 5.7 ТЗ). Без причины отчёт
@@ -483,7 +459,7 @@ export default function DailyReport() {
     }).catch(() => setDrivers([]));
   }, [refsRaw]);
 
-  const zones = useMemo(() => flattenZones(refs && refs.zones), [refs]);
+  const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
   const rid = data && data.id;
   /* норматив смены в часах: сервер отдаёт shift_hours (SHIFT_HOURS, по умолчанию
    * 10 ч) — система помнит его и применяет в расчётах без колонок переклички */
@@ -560,27 +536,13 @@ export default function DailyReport() {
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
-            {/* Место выполнения работ — выбор из базы (секции и альбомы РД), сохраняется на сервер */}
-            <Select value={data.section_id || ''} disabled={!canEdit} style={{ width: 170 }}
-              title="Место выполнения работ — секция" placeholder="Секция"
-              onChange={(e) => send({
-                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
-                body: { section_id: e.target.value ? Number(e.target.value) : null },
-                title: 'Секция', okText: 'Секция сохранена',
-              })}>
-              {(refs?.sections || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
-            <Select value={data.album_id || ''} disabled={!canEdit} style={{ width: 190 }}
-              title="Место выполнения работ — альбом РД" placeholder="Альбом РД"
-              onChange={(e) => send({
-                method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
-                body: { album_id: e.target.value ? Number(e.target.value) : null },
-                title: 'Альбом РД', okText: 'Альбом РД сохранён',
-              })}>
-              {(refs?.albums || []).map((a) => (
-                <option key={a.id} value={a.id}>{a.code}{a.name ? ` · ${a.name}` : ''}</option>
-              ))}
-            </Select>
+            <WorkLocation value={placeValue(data)} sharedTree={locationTree} currentIds={data}
+              currentPath={data.work_place_path} placeholder="Место работ не указано"
+              disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 31ch)' }}
+              onChange={(body) => send({
+                method: 'PATCH', path: `/api/reports/${rid}`, body,
+                title: 'Место выполнения работ', okText: 'Место работ сохранено',
+              })} />
             {/* Погода: осадки + температура и ветер выбранной смены (день/ночь)
                 и даты смены. Автозаполняется бэкендом из открытого источника
                 Open-Meteo (место работ — Аэропорт Горно-Алтайск, с. Майма);
@@ -755,7 +717,16 @@ export default function DailyReport() {
             { key: 'full_name', title: 'Сотрудник' },
             { key: 'speciality', title: 'Специальность' },
             { key: 'organization', title: 'Организация', cls: 'detailed' },
-            { key: 'work_place', title: 'Место работ' },
+            { key: 'work_place_path', title: 'Место работ', render: (r) => canEdit ? (
+              <WorkLocation aria-label="Место работ сотрудника" sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
+                value={r.inherits_place ? '' : placeValue(r)} currentPath={r.work_place_path}
+                disabled={busy} style={{ maxWidth: 'min(100%, 30ch)' }}
+                placeholder={`Из шапки: ${data.work_place_path || 'не указано'}`}
+                onChange={(body, key) => send({
+                  method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
+                  body: { ...body, inherits_place: !key }, title: 'Место работ сотрудника',
+                })} />
+            ) : r.work_place_path || '—' },
             {
               key: 'present',
               title: 'Явка',
@@ -800,9 +771,9 @@ export default function DailyReport() {
             ) },
             { key: 'work_place', title: t('fact.place'), render: (r) => (
               /* место из шапки отчёта не дублируется в каждой строке — показываем только индивидуальное */
-              r.inherits_place || (!r.work_place && data.work_place)
-                ? <span className="muted tiny" title={`Место работ из шапки отчёта: ${data.work_place}`}>из шапки</span>
-                : (r.work_place || '—')
+              r.inherits_place
+                ? <span className="muted" title="Из шапки отчёта">{r.work_place_path || '—'}</span>
+                : (r.work_place_path || '—')
             ) },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
             /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
@@ -915,7 +886,7 @@ export default function DailyReport() {
           <Table compact columns={[
             { key: 'full_name', title: 'Сотрудник' },
             { key: 'speciality', title: 'Специальность' },
-            { key: 'work_place', title: 'Место работ' },
+            { key: 'work_place_path', title: 'Место работ' },
             { key: 'present', title: 'Явка', render: (r) => (r.present ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
             { key: 'hours', title: 'Часы', num: true, render: (r) => (canEdit ? (
               <Num style={{ width: 80 }} min="0" max="24"
@@ -998,9 +969,9 @@ export default function DailyReport() {
 
       {/* модалки */}
       {refs && workModal && (
-        <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} zones={zones}
+        <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} reportId={data && data.id}
-          reportPlace={data.work_place || ''}
+          reportPlace={data.work_place_path || ''}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
             await send({
@@ -1093,8 +1064,7 @@ export default function DailyReport() {
                       <Btn sm disabled={inBrigade} onClick={async () => {
                         await send({
                           method: 'POST', path: `/api/reports/${rid}/rollcall`,
-                          body: { worker_id: w.id, present: true, hours: shiftHours,
-                            section_id: (data.foreman && data.foreman.section_id) || null },
+                          body: { worker_id: w.id, present: true, hours: shiftHours },
                           title: `Перекличка: ${w.full_name}`, okText: `${w.full_name} в бригаде`,
                         });
                       }}>{inBrigade ? 'в бригаде' : '+ в бригаду'}</Btn>

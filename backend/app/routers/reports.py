@@ -83,6 +83,7 @@ from ..security import (
 from ..services import exports
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
+from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
 from ..services.rebar import position_weight, recalc_position_totals
 from ..services.shop_autofact import day_frozen, sync_auto_fact
 from ..services.shift_xlsx import shift_report_bytes
@@ -140,6 +141,9 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["contract_id"] = r.contract_id
     d["wind"] = r.wind
     d["work_place"] = work_place(r.section, r.album) or None
+    d["site_id"] = r.site_id
+    d["zone_id"] = r.zone_id
+    d["work_place_path"] = place_path(r.section, r.album, r.zone)
     d["note"] = r.note
     d["signature"] = r.signature
     d["office_signature"] = r.office_signature
@@ -179,17 +183,12 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         "album_id": x.album_id, "album": x.album.code if x.album else None,
         "zone_id": x.zone_id, "work_item_id": x.work_item_id,
         "work_place": work_place(x.section, x.album), "note": x.note,
+        "work_place_path": place_path(x.section, x.album, x.zone),
+        "inherits_place": bool(x.inherits_place),
     } for x in (r.rollcall or [])]
 
     items = []
-    # место работ по отчёту (выбрано один раз в шапке): если работа не имеет
-    # собственного места — наследует его, чтобы прораб не вводил одно и то же
-    # на каждой карточке работы
-    rep_section = r.section_id
-    rep_album = r.album_id
     for no, it in enumerate(sorted(r.work_items or [], key=lambda x: (x.sort_order or 0, x.id)), 1):
-        eff_section = it.section or (r.section if not it.section_id and rep_section else None)
-        eff_album = it.album or (r.album if not it.album_id and rep_album else None)
         items.append({
             "no": no, "id": it.id, "sort_order": it.sort_order,
             "work_type_id": it.work_type_id,
@@ -199,12 +198,13 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "is_rebar": bool(it.work_type and it.work_type.is_rebar),
             "is_hidden": it.is_hidden, "is_auto": it.is_auto,
             "fact_id": it.fact_id,
-            "section_id": it.section_id or rep_section,
-            "section": eff_section.name if eff_section else None,
-            "album_id": it.album_id or rep_album,
-            "album": eff_album.code if eff_album else None,
-            "inherits_place": (not it.section_id and not it.album_id) and bool(rep_section or rep_album),
-            "zone_id": it.zone_id, "work_place": work_place(eff_section, eff_album),
+            "section_id": it.section_id,
+            "section": it.section.name if it.section else None,
+            "album_id": it.album_id,
+            "album": it.album.code if it.album else None,
+            "inherits_place": bool(it.inherits_place),
+            "zone_id": it.zone_id, "work_place": work_place(it.section, it.album),
+            "work_place_path": place_path(it.section, it.album, it.zone),
             "volume": it.volume, "planned_volume": it.planned_volume, "percent": it.percent,
             "status": it.status, "hours": it.hours,
             "deviation_reason": it.deviation_reason, "description": it.description,
@@ -284,14 +284,24 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
     last = db.scalar(select(ShiftReport).where(
         ShiftReport.foreman_id == user.id, ShiftReport.shift == shift)
         .order_by(ShiftReport.report_date.desc()).limit(1))
-    section_id = user.section_id or (last.section_id if last else None)
-    album_id = last.album_id if last else None
+    site_id = site.id if site else 1
+    previous = place_ids(last) if last and last.site_id == site_id else (None, None, None)
+    candidates = [previous, (user.section_id, None, None)] if (
+        not user.section_id or previous[0] == user.section_id
+    ) else [(user.section_id, None, None)]
+    section_id = album_id = zone_id = None
+    for candidate in candidates:
+        try:
+            section_id, album_id, zone_id = resolve_place(db, site_id, *candidate)
+            break
+        except HTTPException:
+            continue  # historical or inactive location; let the foreman choose
     r = ShiftReport(
         site_id=site.id if site else 1,
         project_id=project.id if project else None,
         contract_id=contract.id if contract else None,
         foreman_id=user.id, report_date=day, shift=shift,
-        section_id=section_id, album_id=album_id,
+        section_id=section_id, album_id=album_id, zone_id=zone_id,
         status="draft", started_at=utcnow(),
     )
     db.add(r)
@@ -477,6 +487,7 @@ def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depen
     if payload.note is not None:
         report.note = payload.note
 
+    default_place = place_input(payload)
     existing = {x.worker_id: x for x in (report.rollcall or [])}
     added = updated = 0
     for item in payload.brigade:
@@ -499,11 +510,14 @@ def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depen
             # перекличка больше не спрашивает часы у прораба: система помнит
             # норматив смены (SHIFT_HOURS, по умолчанию 10 ч) и ставит его сама
             rc.hours = float(settings.shift_hours)
-        rc.section_id = item.section_id if item.section_id is not None else (
-            payload.section_id if not rc.section_id else rc.section_id)
-        rc.album_id = item.album_id if item.album_id is not None else (
-            payload.album_id if not rc.album_id else rc.album_id)
-        rc.zone_id = item.zone_id if item.zone_id is not None else rc.zone_id
+        explicit_place = place_input(item)
+        if any(x is not None for x in explicit_place):
+            set_place(rc, resolve_place(db, report.site_id, *explicit_place))
+            rc.inherits_place = False
+        elif rc.id is None:
+            rc.inherits_place = not any(x is not None for x in default_place)
+            set_place(rc, place_ids(report) if rc.inherits_place
+                      else resolve_place(db, report.site_id, *default_place))
         if item.hours is not None:
             rc.hours = item.hours
         elif rc.hours is None and item.present:
@@ -529,6 +543,8 @@ def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request
     if not rc or rc.report_id != rid:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Запись переклички не найдена")
     data = payload.model_dump(exclude_unset=True)
+    _update_child_place(db, r, rc, data)
+    data = {k: v for k, v in data.items() if k not in (*PLACE_FIELDS, "inherits_place")}
     # баг-фикс: привязка в табеле/перекличке только к явившимся сотрудникам
     if data.get("work_item_id") is not None and data.get("present", rc.present) is not False:
         _ensure_present_workers(db, rid, [rc.worker_id])
@@ -567,19 +583,23 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
                  worker_id: int = Body(..., embed=True), present: bool = Body(True, embed=True),
                  section_id: int | None = Body(None, embed=True),
                  album_id: int | None = Body(None, embed=True),
-                 hours: float | None = Body(None, embed=True)):
+                 hours: float | None = Body(None, embed=True),
+                 zone_id: int | None = Body(None, embed=True)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
     w = get_or_404(db, Worker, worker_id, "Сотрудник")
     if db.scalar(select(ShiftRollcall).where(ShiftRollcall.report_id == rid,
                                             ShiftRollcall.worker_id == worker_id)):
         raise HTTPException(status.HTTP_409_CONFLICT, "Сотрудник уже в бригаде")
+    selected = (section_id, album_id, zone_id)
+    inherits = not any(x is not None for x in selected)
     rc = ShiftRollcall(report_id=rid, worker_id=w.id, present=present,
-                       section_id=section_id, album_id=album_id,
+                       inherits_place=inherits,
                        # норматив смены (SHIFT_HOURS): при явке часы ставятся
                        # автоматически, если явно не переданы
                        hours=(float(hours) if hours else
                               (float(settings.shift_hours) if present else 0)))
+    set_place(rc, place_ids(r) if inherits else resolve_place(db, r.site_id, *selected))
     db.add(rc)
     if not r.rollcall_at:
         r.rollcall_at = utcnow()
@@ -609,9 +629,34 @@ def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
                  user=Depends(current_user)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
-    data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    data = payload.model_dump(exclude_unset=True)
+    place_patch = {k: v for k, v in data.items() if k in PLACE_FIELDS}
+    if place_patch:
+        # Explicit section/zone selects that branch, without carrying a stale album.
+        section_id = place_patch.get("section_id")
+        album_id = place_patch.get("album_id")
+        zone_id = place_patch.get("zone_id")
+        if set(place_patch) == {"album_id"} and album_id is None:
+            section_id, _, zone_id = place_ids(r)
+        new_place = resolve_place(db, r.site_id, section_id, album_id, zone_id)
+        if new_place != place_ids(r):
+            set_place(r, new_place)
+            for rc in r.rollcall:
+                if rc.inherits_place:
+                    set_place(rc, new_place)
+            has_concrete = False
+            for item in r.work_items:
+                if item.inherits_place and not item.is_auto:
+                    set_place(item, new_place)
+                    if item.fact:
+                        set_place(item.fact, new_place)
+                        has_concrete |= bool(item.work_type.is_concrete)
+            if has_concrete:
+                db.flush()
+                recalc_poured(db, commit=False)
     for k, v in data.items():
-        setattr(r, k, v)
+        if k not in PLACE_FIELDS and v is not None:
+            setattr(r, k, v)
     db.commit()
     write_audit(db, action="report_update", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail=data)
@@ -621,6 +666,22 @@ def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
 # --------------------------------------------------------------------------- #
 # этап 2 — работы, материалы, техника, табель
 # --------------------------------------------------------------------------- #
+def _update_child_place(db, report, row, data):
+    inherits = data.get("inherits_place")
+    explicit = {key: data[key] for key in PLACE_FIELDS if key in data}
+    if inherits is True:
+        set_place(row, place_ids(report))
+        row.inherits_place = True
+    elif inherits is False or explicit:
+        section_id = explicit.get("section_id")
+        album_id = explicit.get("album_id")
+        zone_id = explicit.get("zone_id")
+        if set(explicit) == {"album_id"} and album_id is None:
+            section_id, _, zone_id = place_ids(row)
+        set_place(row, resolve_place(db, report.site_id, section_id, album_id, zone_id))
+        row.inherits_place = False
+
+
 def _validate_item_payload(db: Session, payload: WorkItemIn) -> WorkType:
     wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работ")
     if not wt.is_active:
@@ -683,14 +744,14 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     # исполнители работы — только сотрудники с явкой в перекличке
     _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
 
-    # если прораб не выбрал место для работы — наследуем из шапки отчёта
-    # (один выбор на весь отчёт вместо повторного ввода в каждой карточке)
-    item_section = payload.section_id if payload.section_id is not None else r.section_id
-    item_album = payload.album_id if payload.album_id is not None else r.album_id
+    selected = place_input(payload)
+    inherits = payload.inherits_place if payload.inherits_place is not None else not any(
+        x is not None for x in selected)
+    location = place_ids(r) if inherits else resolve_place(db, r.site_id, *selected)
 
     item = ShiftWorkItem(
         report_id=r.id, work_type_id=wt.id, fact_id=payload.fact_id,
-        section_id=item_section, album_id=item_album, zone_id=payload.zone_id,
+        inherits_place=inherits,
         volume=payload.volume, planned_volume=payload.planned_volume,
         percent=payload.percent if payload.percent is not None
         else auto_percent(payload.volume, payload.planned_volume),
@@ -700,6 +761,7 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         sort_order=payload.sort_order if payload.sort_order is not None else (
             (db.scalar(select(func.count(ShiftWorkItem.id)).where(ShiftWorkItem.report_id == rid)) or 0) + 1),
     )
+    set_place(item, location)
     db.add(item)
     db.flush()
 
@@ -756,7 +818,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     if payload.workers is not None:
         _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
     item.work_type_id = wt.id
-    for k in ("section_id", "album_id", "zone_id", "volume", "planned_volume", "percent",
+    _update_child_place(db, r, item, payload.model_dump(exclude_unset=True))
+    for k in ("volume", "planned_volume", "percent",
               "status", "deviation_reason", "description", "hours", "sort_order"):
         v = getattr(payload, k)
         if v is not None:

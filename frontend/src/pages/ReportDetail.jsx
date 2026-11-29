@@ -173,7 +173,7 @@ export default function ReportDetail() {
           { key: 'work_type', title: 'Вид работ', render: (r) => (
             <>{r.work_type}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
           ) },
-          { key: 'work_place', title: 'Место выполнения' },
+          { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
           { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
           { key: 'percent', title: '%', num: true, render: (r) => (
@@ -200,7 +200,7 @@ export default function ReportDetail() {
             { key: 'full_name', title: 'Сотрудник' },
             { key: 'speciality', title: 'Специальность' },
             { key: 'organization', title: 'Организация', cls: 'detailed' },
-            { key: 'work_place', title: 'Место работ' },
+            { key: 'work_place_path', title: 'Место работ' },
             { key: 'present', title: 'Явка', render: (r) => (r.present
               ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
             { key: 'hours', title: 'Часы', num: true, render: (r) => nf(r.hours, 1) },

@@ -122,7 +122,7 @@ function Shell() {
           <Route path="/progress" element={<Require roles={OFFICE}><Progress /></Require>} />
           <Route path="/headcount" element={<Require roles={OFFICE}><Headcount /></Require>} />
           <Route path="/timesheet" element={<Require roles={OFFICE}><WorkersTimesheet /></Require>} />
-          <Route path="/structure" element={<Require roles={OFFICE}><Structure /></Require>} />
+          <Route path="/structure" element={<Require><Structure /></Require>} />
           <Route path="/work-places" element={<Navigate to="/structure" replace />} />
           <Route path="/concrete" element={<Require roles={OFFICE}><Concrete /></Require>} />
           <Route path="/rebar" element={<Require roles={OFFICE}><Rebar /></Require>} />

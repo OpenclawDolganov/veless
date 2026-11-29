@@ -30,6 +30,7 @@ from ..load_rebar import SHOP_WORK_TYPE, load_shop, verify_against_progress
 from ..models import (
     DrawingAlbum,
     RebarPosition,
+    Section,
     ShopRecord,
     User,
     WorkFact,
@@ -55,6 +56,8 @@ from ..services.shop_autofact import (
 )
 from ..services.xlsx import filename, fmt_date
 
+from ..services.work_location import place_path, scoped_shop, zone_branch
+
 router = APIRouter(prefix="/rebar/shop", tags=["shop"])
 DbDep = Annotated[Session, Depends(get_db)]
 OFFICE = (ENGINEER, MANAGER, ADMIN)
@@ -66,7 +69,9 @@ def record_dict(r: ShopRecord) -> dict:
         "id": r.id,
         "record_date": r.record_date.isoformat(),
         "position_id": r.position_id,
-        "album_code": r.album_code,
+        "album_code": r.position.album.code if r.position and r.position.album else r.album_code,
+        "work_place_path": place_path(r.position.album.section, r.position.album)
+        if r.position and r.position.album else "",
         "album": (p.album.name if p and p.album else None),
         "construct": r.construct, "element": r.element, "position_no": r.position_no,
         "diameter": r.diameter, "grade": r.grade,
@@ -141,15 +146,17 @@ def shop_kpi(db: DbDep, user=Depends(current_user), date_from: str | None = None
 
 @router.get("/dynamics")
 def shop_dynamics(db: DbDep, user=Depends(current_user), date_from: str | None = None,
-                  date_to: str | None = None, fill_gaps: bool = True):
+                  date_to: str | None = None, fill_gaps: bool = True,
+                  section_id: int | None = None, album_id: int | None = None, zone_id: int | None = None):
     """Динамика выпуска по дням (с нулями — аналог листа «Прогресс цех»)."""
     d1, d2 = _default_period(date_from, date_to)
-    rows = db.execute(
+    q = (
         select(ShopRecord.record_date, func.coalesce(func.sum(ShopRecord.weight), 0.0),
                func.count(ShopRecord.id), func.coalesce(func.sum(ShopRecord.count), 0.0))
         .where(ShopRecord.record_date.between(d1, d2))
         .group_by(ShopRecord.record_date).order_by(ShopRecord.record_date)
-    ).all()
+    )
+    rows = db.execute(scoped_shop(q, db, section_id=section_id, album_id=album_id, zone_id=zone_id)).all()
     by_day = {d: (float(w or 0), int(c or 0), float(p or 0)) for d, w, c, p in rows}
     out, cum = [], 0.0
     day = d1
@@ -177,33 +184,43 @@ def shop_dynamics(db: DbDep, user=Depends(current_user), date_from: str | None =
 
 @router.get("/progress")
 def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
-                  date_to: str | None = None):
+                  date_to: str | None = None, section_id: int | None = None,
+                  album_id: int | None = None, zone_id: int | None = None):
     """Прогресс по альбомам РД: план / изготовлено / смонтировано (свод + журнал за период)."""
     d1, d2 = _default_period(date_from, date_to, days=90)
-    albums = list(db.scalars(select(DrawingAlbum).order_by(DrawingAlbum.code)).all())
+    tree_albums = select(DrawingAlbum).order_by(DrawingAlbum.code)
+    if album_id:
+        tree_albums = tree_albums.where(DrawingAlbum.id == album_id)
+    if section_id:
+        tree_albums = tree_albums.where(DrawingAlbum.section_id == section_id)
+    if zone_id:
+        tree_albums = tree_albums.where(DrawingAlbum.section.has(Section.zone_id.in_(zone_branch(db, zone_id))))
+    albums = list(db.scalars(tree_albums).all())
     plan_rows = db.execute(
-        select(RebarPosition.album_code, func.coalesce(func.sum(RebarPosition.planned_weight), 0.0),
+        select(RebarPosition.album_id, func.coalesce(func.sum(RebarPosition.planned_weight), 0.0),
                func.coalesce(func.sum(RebarPosition.manufactured_weight), 0.0),
                func.coalesce(func.sum(RebarPosition.installed_weight), 0.0),
                func.count(RebarPosition.id))
-        .group_by(RebarPosition.album_code)
+        .group_by(RebarPosition.album_id)
     ).all()
     plan = {code: (float(p or 0), float(m or 0), float(i or 0), int(c or 0))
             for code, p, m, i, c in plan_rows}
     period_rows = db.execute(
-        select(ShopRecord.album_code, func.coalesce(func.sum(ShopRecord.weight), 0.0))
+        select(RebarPosition.album_id, func.coalesce(func.sum(ShopRecord.weight), 0.0))
+        .select_from(ShopRecord).outerjoin(RebarPosition, ShopRecord.position_id == RebarPosition.id)
         .where(ShopRecord.record_date.between(d1, d2))
-        .group_by(ShopRecord.album_code)
+        .group_by(RebarPosition.album_id)
     ).all()
     period = {code: float(w or 0) for code, w in period_rows}
 
     items = []
     for a in albums:
-        p, m, i, cnt = plan.get(a.code, (0.0, 0.0, 0.0, 0))
+        p, m, i, cnt = plan.get(a.id, (0.0, 0.0, 0.0, 0))
         items.append({
             "album_id": a.id, "code": a.code, "name": a.name,
             "former_codes": a.former_codes or [],
             "section": a.section.name if a.section else None,
+            "work_place_path": place_path(a.section, a),
             "positions": cnt,
             "planned": round(p, 1),
             "manufactured": round(m, 1),
@@ -211,7 +228,7 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
             "remaining": round(m - i, 1),
             "manufacture_percent": round(m / p * 100, 1) if p else 0.0,
             "install_percent": round(i / p * 100, 1) if p else 0.0,
-            "period_weight": round(period.get(a.code, 0.0), 1),
+            "period_weight": round(period.get(a.id, 0.0), 1),
         })
     totals = {
         "planned": round(sum(x["planned"] for x in items), 1),
@@ -224,16 +241,18 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
         if totals["planned"] else 0.0
     totals["install_percent"] = round(totals["installed"] / totals["planned"] * 100, 1) \
         if totals["planned"] else 0.0
-    unassigned = round(sum(v for k, v in period.items() if k not in {a.code for a in albums}), 1)
+    unassigned = round(period.get(None, 0.0), 1) if not any((section_id, album_id, zone_id)) else 0.0
     return {"items": items, "totals": totals, "period": {"from": d1.isoformat(), "to": d2.isoformat()},
             "unassigned_album_weight": unassigned}
 
 
 @router.get("/progress.xlsx")
 def shop_progress_xlsx(db: DbDep, user=Depends(current_user), date_from: str | None = None,
-                       date_to: str | None = None):
-    dyn = shop_dynamics(db, user, date_from, date_to)["items"]
-    prog = shop_progress(db, user, date_from, date_to)["items"]
+                       date_to: str | None = None, section_id: int | None = None,
+                       album_id: int | None = None, zone_id: int | None = None):
+    dyn = shop_dynamics(db, user, date_from, date_to, section_id=section_id,
+                        album_id=album_id, zone_id=zone_id)["items"]
+    prog = shop_progress(db, user, date_from, date_to, section_id, album_id, zone_id)["items"]
     data = exports.shop_dynamics(
         [{"date": x["date"], "records": x["records"], "weight": x["weight"], "avg": x["weight"],
           "note": "выходной" if x["weekend"] else ""} for x in dyn],
@@ -250,15 +269,29 @@ def shop_progress_xlsx(db: DbDep, user=Depends(current_user), date_from: str | N
 # --------------------------------------------------------------------------- #
 # журнал
 # --------------------------------------------------------------------------- #
+def _text_matches(record, search):
+    if not search:
+        return True
+    album = record.position.album if record.position else None
+    return search.strip().casefold() in " ".join(str(v or "") for v in (
+        record.album_code, album.code if album else None,
+        " ".join(album.former_codes or []) if album else None,
+        record.construct, record.element, record.position_no, record.grade, record.brigade,
+        record.created_by.full_name if record.created_by else None,
+    )).casefold()
+
+
 @router.get("/records")
 def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = None,
                  date_to: str | None = None, album_code: str | None = None,
                  source: str | None = None, search: str | None = None,
                  only_unlinked: bool = False, created_by: int | None = None,
-                 mine: bool = False, limit: int = Query(default=200, le=5000), offset: int = 0):
+                 mine: bool = False, limit: int = Query(default=200, le=5000), offset: int = 0,
+                 section_id: int | None = None, album_id: int | None = None, zone_id: int | None = None):
     d1, d2 = _default_period(date_from, date_to)
     q = _filters(db, album_code, source, None, only_unlinked,
                  user.id if mine else created_by, None)
+    q = scoped_shop(q, db, section_id=section_id, album_id=album_id, zone_id=zone_id)
     q = q.where(ShopRecord.record_date.between(d1, d2))
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     sub = q.subquery()
@@ -268,11 +301,7 @@ def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = 
     ).one()
     items = list(db.scalars(q.order_by(ShopRecord.record_date.desc(), ShopRecord.id.desc())
                             .limit(limit).offset(offset)).all())
-    if search:
-        s = search.strip().lower()
-        items = [r for r in items if s in " ".join(str(v or "") for v in (
-            r.album_code, r.construct, r.element, r.position_no, r.grade, r.brigade,
-            r.created_by.full_name if r.created_by else "")).lower()]
+    items = [r for r in items if _text_matches(r, search)]
     return {
         "items": [record_dict(r) for r in items],
         "total": int(total), "limit": limit, "offset": offset,
@@ -482,13 +511,16 @@ def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
 def shop_export(db: DbDep, user=Depends(current_user), date_from: str | None = None,
                 date_to: str | None = None, album_code: str | None = None,
                 source: str | None = None, only_unlinked: bool = False,
-                created_by: int | None = None):
+                created_by: int | None = None, mine: bool = False, search: str | None = None,
+                section_id: int | None = None, album_id: int | None = None, zone_id: int | None = None):
     d1, d2 = _default_period(date_from, date_to, days=90)
-    q = _filters(db, album_code, source, None, only_unlinked, created_by, None)
+    q = _filters(db, album_code, source, None, only_unlinked, user.id if mine else created_by, None)
+    q = scoped_shop(q, db, section_id=section_id, album_id=album_id, zone_id=zone_id)
     items = list(db.scalars(q.where(ShopRecord.record_date.between(d1, d2))
                             .order_by(ShopRecord.record_date, ShopRecord.id)).all())
+    items = [r for r in items if _text_matches(r, search)]
     rows = [{
-        "record_date": r.record_date, "album_code": r.album_code, "construct": r.construct,
+        "record_date": r.record_date, "album_code": record_dict(r)["album_code"], "construct": r.construct,
         "element": r.element, "position_no": r.position_no, "diameter": r.diameter,
         "grade": r.grade, "count": r.count, "length": r.length, "weight": r.weight,
     } for r in items]

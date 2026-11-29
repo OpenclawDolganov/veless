@@ -200,7 +200,7 @@ export default function WorkersTimesheet() {
                 { key: 'shift', title: 'Смена', render: (r) => SHIFT_RU[r.shift] || r.shift },
                 { key: 'foreman', title: 'Прораб', render: (r) => r.foreman || '—' },
                 { key: 'work_place', title: 'Место выполнения работ', cls: 'small', render: (r) => (
-                  <>{[r.section, r.album, r.work_place].filter(Boolean).join(' · ') || '—'}
+                  <>{r.work_place || '—'}
                     {r.absence_reason ? <Chip>нет: {r.absence_reason}</Chip> : null}</>) },
                 { key: 'hours', title: 'Часы', num: true, render: (r) => (r.present ? nf(r.hours, 1) : '—') },
                 { key: 'present', title: 'Статус', render: (r) => (r.present
