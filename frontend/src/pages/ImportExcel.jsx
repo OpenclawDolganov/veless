@@ -139,7 +139,7 @@ export default function ImportExcel() {
             </Notice>
           )}
           {!!preview.blocking_errors.length && (
-            <Notice kind="err" title="Строки с ошибками (не блокируют остальные)">
+            <Notice kind="err" title="Исправьте ошибки в файле перед применением">
               {preview.blocking_errors.slice(0, 8).map((e) => `строка ${e.row}: ${e.error}`).join('; ')}
               {preview.blocking_errors.length > 8 ? '; …' : ''}
             </Notice>
@@ -176,7 +176,7 @@ export default function ImportExcel() {
 
           {mode === 'delete' && (
             <Notice kind="warn" title="Режим удаления">
-              Каждая строка файла ищется в базе по уникальному полю
+              Каждая строка файла ищется по точному совпадению уникального поля
               ({spec ? spec.unique.join(', ') : ''}). Неиспользуемые записи будут
               удалены безвозвратно, используемые — деактивированы (останутся в базе
               с пометкой «неактивна», как при ручном удалении). Ненайденные строки
