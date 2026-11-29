@@ -341,6 +341,17 @@ class Unit(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class WorkTypeCategory(Base):
+    __tablename__ = "work_type_categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow,
+                                                        onupdate=utcnow)
+
+
 class WorkType(Base):
     """Вид работы. Флаги: скрытые работы (фото в архиве), армирование, цех."""
 
@@ -358,7 +369,7 @@ class WorkType(Base):
     name: Mapped[str] = mapped_column(String(255), unique=True)
     code: Mapped[str | None] = mapped_column(String(32), index=True)
     unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))
-    category: Mapped[str | None] = mapped_column(String(64))
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("work_type_categories.id"), index=True)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)  # скрытые работы
     is_rebar: Mapped[bool] = mapped_column(Boolean, default=False)   # «Армирование»
     is_concrete: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -367,6 +378,11 @@ class WorkType(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     unit: Mapped[Unit | None] = relationship(lazy="joined")
+    category_ref: Mapped[WorkTypeCategory | None] = relationship(lazy="joined")
+
+    @property
+    def category(self) -> str | None:
+        return self.category_ref.name if self.category_ref else None
 
 
 class MaterialType(Base):

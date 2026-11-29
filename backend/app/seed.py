@@ -138,6 +138,8 @@ def _unit(db: Session, name: str) -> Unit:
 
 
 def seed_refs(db: Session) -> dict:
+    from .services.work_categories import ensure_work_type_category
+
     stats = {}
     for n in UNITS:
         _unit(db, n)
@@ -146,7 +148,11 @@ def seed_refs(db: Session) -> dict:
     for name, code, unit, extra in WORK_TYPES:
         wt = db.scalar(select(WorkType).where(WorkType.name == name))
         if not wt:
-            wt = WorkType(name=name, code=code, unit_id=_unit(db, unit).id, **extra)
+            fields = {**extra}
+            category = fields.pop("category", None)
+            wt = WorkType(name=name, code=code, unit_id=_unit(db, unit).id,
+                          category_ref=ensure_work_type_category(db, category) if category else None,
+                          **fields)
             db.add(wt)
     # цеховой вид работы «Изготовление арматурных деталей» создаётся загрузчиком журнала (is_shop)
     # 15 рабочих специальностей — полный набор справочника (не только встреченные в файле)

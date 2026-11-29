@@ -47,7 +47,8 @@ def body(s: Suite) -> None:
     r = eng.get("/api/refs/catalog")
     s.status("GET /api/refs/catalog", r, 200)
     cat = {x["key"]: x for x in r.json()["items"]}
-    s.check("в каталоге 10 ресурсов (9 справочников + персонал)", len(cat) == 10, str(sorted(cat)))
+    s.check("в каталоге 12 ресурсов, включая категории работ и ИТР",
+            len(cat) == 12 and {"work-type-categories", "itr"} <= set(cat), str(sorted(cat)))
     for key, want in EXPECTED_COUNTS.items():
         s.eq(f"справочник «{key}»: записей", cat.get(key, {}).get("count"), want)
     s.check("инженеру разрешено редактирование справочников", r.json()["can_edit"] is True)
@@ -396,6 +397,83 @@ def body(s: Suite) -> None:
             r = eng.get("/api/meta")
             s.eq("численность персонала после импорта не изменилась",
                  r.json()["counts"]["workers"], 652)
+
+    s.section("импорт: нормализация дублей и изоляция ошибок строк")
+    tag = uid("excel")
+    first, last = f"{tag} Проверка", f"{tag} Последняя"
+    d = upload(eng, "units", xlsx_bytes(["Наименование"], [[first], [first.upper()]])).json()
+    s.eq("вариант регистра отмечен дублем в файле", d["duplicates"]["in_file"], 1)
+    r = eng.post("/api/imports/apply", json={"resource": "units", "rows": [
+        *d["rows"], {"_row": 4, "name": ""}, {"_row": 5, "name": last},
+    ]})
+    if s.status("импорт продолжает работу после ошибки строки", r, 200):
+        result = r.json()
+        s.eq("две успешные записи сохранены", result["created"], 2)
+        s.eq("вариант регистра пропущен", result["skipped"], 1)
+        s.eq("ошибка привязана к своей строке", [x["row"] for x in result["errors"]], [4])
+        records = eng.get("/api/refs/units", params={"search": tag}).json()["items"]
+        s.eq("журнал соответствует сохранённым записям", {x["name"] for x in records}, {first, last})
+    r = eng.post("/api/imports/apply", json={"resource": "units", "mode": "delete", "rows": [
+        {"_row": 2, "name": first}, {"_row": 3, "name": ""}, {"_row": 4, "name": last},
+    ]})
+    if s.status("удаление продолжает работу после ошибки строки", r, 200):
+        s.eq("обе корректные строки удалены", r.json()["deleted"], 2)
+        s.eq("удалённые записи отсутствуют в базе",
+             eng.get("/api/refs/units", params={"search": tag}).json()["total"], 0)
+
+    s.section("категории работ: импорт, переименование и защита связи")
+    cat_url = "/api/refs/work-type-categories"
+    cat_name = uid("category")
+    work_name = uid("work")
+    r = upload(eng, "work_types", xlsx_bytes(["Наименование", "Категория"], [[work_name, cat_name]]))
+    if s.status("старый шаблон распознаёт категорию", r, 200):
+        preview = r.json()
+        r = eng.post("/api/imports/apply", json={"resource": "work_types", "rows": preview["rows"]})
+        if s.status("импорт вида работ со связанной категорией", r, 200):
+            s.eq("импортировано без ошибок", r.json()["created"], 1)
+            work = eng.get("/api/refs/work-types", params={"search": work_name}).json()["items"][0]
+            cid = work["category_id"]
+            s.eq("название категории сохранено для старых клиентов", work["category"], cat_name)
+            s.check("у вида работ есть ID категории", isinstance(cid, int))
+            if cid:
+                r = eng.patch(f"{cat_url}/{cid}", json={"data": {"name": cat_name + " new"}})
+                s.status("переименование категории", r, 200)
+                updated = eng.get("/api/refs/work-types", params={"search": work_name}).json()["items"][0]
+                s.eq("переименование сохранило связь", updated["category_id"], cid)
+                s.eq("список видов работ показывает новое название", updated["category"], cat_name + " new")
+                s.check("изменилась версия вида работ", updated["version"] > work["version"])
+                s.status("используемую категорию можно только деактивировать",
+                         eng.delete(f"{cat_url}/{cid}"), 409)
+                s.eq("категория в списке неактивных",
+                     eng.get(cat_url, params={"active": False, "search": cat_name}).json()["total"], 1)
+            eng.delete(f"/api/refs/work-types/{work['id']}")
+            if cid:
+                eng.delete(f"{cat_url}/{cid}")
+
+    s.section("сотрудники ИТР: разделение по должности")
+    itr_name = uid("itr")
+    itr_url = "/api/refs/itr"
+    pos = eng.post("/api/refs/positions", json={"data": {"name": itr_name, "kind": "itr"}})
+    if s.status("создание должности ИТР", pos, 201):
+        pid = pos.json()["id"]
+        s.status("нельзя добавить ИТР без должности",
+                 eng.post(itr_url, json={"data": {"full_name": itr_name}}), 422)
+        payload = {"data": {"full_name": itr_name, "position_id": pid}}
+        s.status("прораб не может добавить ИТР", pro.post(itr_url, json=payload), 403)
+        r = eng.post(itr_url, json=payload)
+        if s.status("создание сотрудника ИТР", r, 201):
+            employee = r.json()
+            wid = employee["id"]
+            s.eq("сотрудник доступен в списке ИТР", eng.get(itr_url, params={"search": itr_name}).json()["total"], 1)
+            s.eq("сотрудник скрыт в разделе рабочих", eng.get("/api/refs/workers",
+                 params={"staff_kind": "worker", "search": itr_name}).json()["total"], 0)
+            s.eq("старый список для отчётов сохранил сотрудника",
+                 eng.get("/api/refs/workers", params={"search": itr_name}).json()["total"], 1)
+            s.status("правка сотрудника ИТР",
+                     eng.patch(f"{itr_url}/{wid}", json={"data": {"full_name": itr_name + " new",
+                                                                 "version": employee["version"]}}), 200)
+            s.status("удаление неиспользуемого сотрудника ИТР", eng.delete(f"{itr_url}/{wid}"), 200)
+        eng.delete(f"/api/refs/positions/{pid}")
 
     for c in (eng, admin, pro):
         c.close()

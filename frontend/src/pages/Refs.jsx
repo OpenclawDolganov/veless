@@ -10,42 +10,45 @@ import {
 } from '../components/ui';
 
 const LABELS = {
-  name: 'Название', code: 'Код', kind: 'Тип', inn: 'ИНН', contact: 'Контакт',
+  name: 'Название', code: 'Код', kind: 'Тип',
   is_active: 'Активна', is_hidden: 'Скрытые работы', is_rebar: 'Арматурные',
-  is_concrete: 'Бетонные', is_shop: 'Цеховой вид', norm_hours: 'Норма часов',
   unit_id: 'Единица', material_type_id: 'Тип материала', organization_id: 'Организация',
-  machinery_type_id: 'Тип техники', position_id: 'Должность', speciality_id: 'Специальность',
+  machinery_type_id: 'Тип техники', position_id: 'Должность', category_id: 'Категория вида работ',
   diameter: 'Диаметр', grade: 'Класс', weight_per_meter: 'кг/м',
-  plate_number: 'Гос. номер', model: 'Марка', inventory_number: 'Инвентарный номер',
-  full_name: 'ФИО', personnel_number: 'Табельный номер', phone: 'Телефон', category: 'Категория',
+  plate_number: 'Гос. номер', model: 'Марка', full_name: 'ФИО',
 };
 
+const STAFF_META = {
+  text: ['full_name'], bool: ['is_active'],
+  fk: { position_id: 'positions', organization_id: 'organizations' },
+};
+const POSITION_TYPES = [{ id: 'worker', title: 'Рабочая специальность' },
+  { id: 'itr', title: 'ИТР / руководитель' }];
 const META = {
-  organizations: { text: ['name', 'inn', 'kind', 'contact'], bool: ['is_active'] },
+  organizations: { text: ['name'], bool: ['is_active'] },
   positions: { text: ['name', 'kind'], bool: ['is_active'] },
   specialities: { text: ['name', 'code'], bool: ['is_active'] },
   units: { text: ['name', 'code'], bool: ['is_active'] },
+  'work-type-categories': { text: ['name'], bool: ['is_active'] },
   'work-types': {
-    text: ['name', 'code', 'category'], num: ['norm_hours'],
-    bool: ['is_hidden', 'is_rebar', 'is_concrete', 'is_active'], fk: { unit_id: 'units' },
+    text: ['name', 'code'], bool: ['is_hidden', 'is_active'],
+    fk: { category_id: 'work-type-categories', unit_id: 'units' },
   },
   'material-types': { text: ['name', 'grade'], num: ['diameter', 'weight_per_meter'], bool: ['is_rebar', 'is_active'] },
   materials: { text: ['name', 'code'], bool: ['is_active'], fk: { material_type_id: 'material-types', unit_id: 'units' } },
   'machinery-types': { text: ['name'], bool: ['is_active'] },
   machinery: {
-    text: ['plate_number', 'model', 'inventory_number'], bool: ['is_active'],
-    fk: { machinery_type_id: 'machinery-types', organization_id: 'organizations' },
+    text: ['plate_number', 'model'], bool: ['is_active'],
+    fk: { machinery_type_id: 'machinery-types' },
   },
-  workers: {
-    text: ['full_name', 'personnel_number', 'phone'], bool: ['is_active'],
-    fk: { position_id: 'positions', speciality_id: 'specialities', organization_id: 'organizations' },
-  },
+  workers: STAFF_META,
+  itr: STAFF_META,
 };
 
 /* отображаемое имя FK в строке (сервер отдаёт и «человеческое» поле) */
 const DISPLAY = {
   unit_id: 'unit', material_type_id: 'material_type', organization_id: 'organization',
-  machinery_type_id: 'type', position_id: 'position', speciality_id: 'speciality',
+  machinery_type_id: 'type', position_id: 'position', category_id: 'category',
 };
 const PAGE = 100;
 
@@ -58,43 +61,39 @@ export default function Refs() {
   const [active, setActive] = useState('true');
   const [offset, setOffset] = useState(0);
   const [form, setForm] = useState(null);
-  const [specId, setSpecId] = useState('');
   const [orgId, setOrgId] = useState('');
-  const [extra, setExtra] = useState({});   // доп. справочники (типы техники)
-
+  const staff = resource === 'workers' || resource === 'itr';
   const meta = META[resource] || { text: [], bool: [] };
 
   const list = useLoad(() => get(`/api/refs/${resource}`, {
     search, limit: PAGE, offset,
     active: active === '' ? undefined : active === 'true',
-    spec_id: resource === 'workers' && specId ? specId : undefined,
-    organization_id: resource === 'workers' && orgId ? orgId : undefined,
-  }), [resource, search, active, offset, specId, orgId]);
+    staff_kind: resource === 'workers' ? 'worker' : undefined,
+    organization_id: staff && orgId ? orgId : undefined,
+  }), [resource, search, active, offset, orgId]);
 
-  /* догружаем справочники, нужные для FK-селектов, которых нет в общем хабе */
-  useEffect(() => {
-    const need = Object.values(meta.fk || {}).filter((r) => !['units', 'organizations', 'positions',
-      'specialities', 'material-types'].includes(r));
-    need.forEach((r) => {
-      if (extra[r]) return;
-      get(`/api/refs/${r}`, { limit: 500 }).then((d) => setExtra((p) => ({ ...p, [r]: d.items || [] })))
-        .catch(() => setExtra((p) => ({ ...p, [r]: [] })));
-    });
-    // eslint-disable-next-line
-  }, [resource]);
+  const lookup = resource === 'work-types' ? 'work-type-categories'
+    : (resource === 'machinery' ? 'machinery-types' : null);
+  const related = useLoad(() => get(`/api/refs/${lookup}`, { limit: 5000 }), [lookup], { skip: !lookup });
 
   const fkOptions = (r) => {
     if (r === 'units') return (refs && refs.units) || [];
     if (r === 'organizations') return (refs && refs.organizations) || [];
-    if (r === 'positions') return (refs && refs.positions) || [];
-    if (r === 'specialities') return (refs && refs.specialities) || [];
+    if (r === 'positions') return ((refs && refs.positions) || [])
+      .filter((p) => resource === 'itr' ? p.kind === 'itr' : form?.item || p.kind !== 'itr');
     if (r === 'material-types') return (refs && refs.materialTypes) || [];
-    return extra[r] || [];
+    return related.data?.resource === r ? related.data.items : [];
   };
+  const data = list.data?.resource === resource ? list.data : null;
+  const canEdit = !!data?.can_edit;
 
   const columns = useMemo(() => {
     const cols = [{ key: 'id', title: 'ID', num: true }];
-    (meta.text || []).forEach((f) => cols.push({ key: f, title: LABELS[f] || f, render: (r) => r[f] ?? '—' }));
+    (meta.text || []).forEach((f) => cols.push({ key: f, title: LABELS[f] || f, render: (r) => (
+      resource === 'positions' && f === 'kind'
+        ? (POSITION_TYPES.find((p) => p.id === r.kind)?.title || r.kind)
+        : (r[f] ?? '—')
+    ) }));
     Object.entries(meta.fk || {}).forEach(([fk]) => cols.push({
       key: DISPLAY[fk] || fk, title: LABELS[fk] || fk, render: (r) => r[DISPLAY[fk] || fk] || '—',
     }));
@@ -103,10 +102,10 @@ export default function Refs() {
       key: f, title: LABELS[f] || f,
       render: (r) => (r[f] ? <Badge kind={f === 'is_active' ? 'ok' : 'info'}>да</Badge> : <span className="muted">нет</span>),
     }));
-    if (resource === 'workers') {
+    if (staff) {
       cols.push({ key: 'source', title: 'Источник', cls: 'detailed', render: (r) => <Badge>{r.source}</Badge> });
     }
-    if (list.data && list.data.can_edit) {
+    if (canEdit) {
       cols.push({ key: 'act', title: '', render: (r) => (
         <span className="btn-row">
           <Btn sm onClick={() => setForm({ item: r })}>✎</Btn>
@@ -116,7 +115,7 @@ export default function Refs() {
     }
     return cols;
     // eslint-disable-next-line
-  }, [meta, resource, list.data && list.data.can_edit]);
+  }, [meta, resource, staff, canEdit]);
 
   const remove = async (row) => {
     const name = row.name || row.full_name || row.plate_number || `#${row.id}`;
@@ -126,15 +125,14 @@ export default function Refs() {
     list.reload(); catalog.reload(); reloadRefs();
   };
 
-  const items = (list.data && list.data.items) || [];
-  const canEdit = !!(list.data && list.data.can_edit);
+  const items = data?.items || [];
 
   return (
     <div>
       <PageHeader title="Справочники" subtitle="Каталог нормативно-справочной информации объекта"
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); catalog.reload(); }}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); catalog.reload(); if (lookup) related.reload(); }}>Обновить</Btn>
             {canEdit && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Добавить запись</Btn>}
           </>
         )} />
@@ -142,7 +140,7 @@ export default function Refs() {
       <div className="grid cols-4" style={{ marginBottom: 12 }}>
         <Kpi label="Справочников" value={(catalog.data && catalog.data.items || []).length} />
         <Kpi label="Текущий" value={(catalog.data && (catalog.data.items.find((c) => c.key === resource) || {}).title) || resource} />
-        <Kpi label="Записей" value={list.data ? nf(list.data.total, 0) : '—'} sub={`показано ${items.length}`} />
+        <Kpi label="Записей" value={data ? nf(data.total, 0) : '—'} sub={`показано ${items.length}`} />
         <Kpi label="Права" value={canEdit ? 'редактирование' : 'только просмотр'}
           kind={canEdit ? 'ok' : 'warn'} sub="инженер ПТО и администратор" />
       </div>
@@ -158,7 +156,7 @@ export default function Refs() {
                     borderColor: c.key === resource ? 'var(--brand)' : undefined,
                     background: c.key === resource ? 'rgba(31,59,87,.10)' : undefined,
                   }}
-                  onClick={() => { setResource(c.key); setOffset(0); setSearch(''); }}>
+                  onClick={() => { setResource(c.key); setOffset(0); setSearch(''); setOrgId(''); }}>
                   <div style={{ flex: 1 }}>
                     <div className="small" style={{ fontWeight: 650 }}>{c.title}</div>
                     <div className="tiny muted">{nf(c.count, 0)} записей · {c.key}</div>
@@ -172,8 +170,10 @@ export default function Refs() {
         <div className="stack">
           <Card title={(catalog.data && (catalog.data.items.find((c) => c.key === resource) || {}).title) || resource}
             subtitle={resource === 'workers'
-              ? 'База сотрудников: 652 записи из импорта, быстрый подбор в бригаду'
-              : 'Записи, используемые в фактах, отчётах и модулях'}
+              ? 'Сотрудники рабочих специальностей и сотрудники без назначенной должности'
+              : resource === 'itr'
+                ? 'Руководители и инженерно-технические работники. Тип должности задаётся в справочнике «Должности».'
+                : 'Записи, используемые в фактах, отчётах и модулях'}
             flat>
             <div className="filters">
               <Field label="Поиск" className="grow">
@@ -185,15 +185,7 @@ export default function Refs() {
                   options={[{ id: 'true', title: 'Только активные' }, { id: 'false', title: 'Только неактивные' },
                     { id: '', title: 'Все' }]} />
               </Field>
-              {resource === 'workers' && refs && (
-                <Field label="Специальность">
-                  <Select value={specId} placeholder="Все"
-                    onChange={(e) => { setSpecId(e.target.value); setOffset(0); }}>
-                    {refs.specialities.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </Select>
-                </Field>
-              )}
-              {resource === 'workers' && refs && (
+              {staff && refs && (
                 <Field label="Организация">
                   <Select value={orgId} placeholder="Все"
                     onChange={(e) => { setOrgId(e.target.value); setOffset(0); }}>
@@ -204,12 +196,12 @@ export default function Refs() {
               <Btn onClick={() => list.reload()}>Применить</Btn>
             </div>
 
-            {list.loading ? <Loading /> : (
+            {list.loading ? <Loading /> : list.error ? <Notice kind="err">{errText(list.error)}</Notice> : (
               <>
                 <Table compact rows={items} columns={columns} empty="Записей нет" />
                 <Pager page={Math.floor(offset / PAGE) + 1}
-                  pages={Math.max(1, Math.ceil(((list.data && list.data.total) || 0) / PAGE))}
-                  total={list.data && list.data.total} onPage={(p) => setOffset((p - 1) * PAGE)} />
+                  pages={Math.max(1, Math.ceil((data?.total || 0) / PAGE))}
+                  total={data?.total} onPage={(p) => setOffset((p - 1) * PAGE)} />
               </>
             )}
             {canEdit && (
@@ -235,7 +227,9 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
   const { toast } = useToast();
   const initial = useMemo(() => {
     const o = {};
-    (meta.text || []).forEach((f) => { o[f] = (item && item[f]) || ''; });
+    (meta.text || []).forEach((f) => {
+      o[f] = item?.[f] || (resource === 'positions' && f === 'kind' ? 'worker' : '');
+    });
     (meta.num || []).forEach((f) => { o[f] = item && item[f] != null ? item[f] : ''; });
     (meta.bool || []).forEach((f) => { o[f] = item ? !!item[f] : f === 'is_active'; });
     Object.keys(meta.fk || {}).forEach((f) => { o[f] = (item && item[f]) || ''; });
@@ -270,19 +264,21 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" onClick={save}>Сохранить</Btn>
+          <Btn kind="primary" disabled={resource === 'itr' && !f.position_id} onClick={save}>Сохранить</Btn>
         </>
       )}>
       <div className="grid cols-2">
         {(meta.text || []).map((k) => (
           <Field key={k} label={LABELS[k] || k}>
-            <Input value={f[k] || ''} onChange={(e) => set(k, e.target.value)} />
+            {resource === 'positions' && k === 'kind' ? (
+              <Select value={f[k]} options={POSITION_TYPES} onChange={(e) => set(k, e.target.value)} />
+            ) : <Input value={f[k] || ''} onChange={(e) => set(k, e.target.value)} />}
           </Field>
         ))}
         {Object.entries(meta.fk || {}).map(([k, r]) => (
           <Field key={k} label={LABELS[k] || k}>
             <Select value={f[k] || ''} placeholder="—" onChange={(e) => set(k, e.target.value)}>
-              {fkOptions(r).map((o) => (
+              {fkOptions(r).filter((o) => r !== 'work-type-categories' || o.is_active || o.id === item?.[k]).map((o) => (
                 <option key={o.id} value={o.id}>{o.name || o.plate_number || o.title || `#${o.id}`}</option>
               ))}
             </Select>
@@ -294,14 +290,20 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
           </Field>
         ))}
       </div>
-      {(meta.bool || []).map((k) => (
+      {(meta.bool || []).filter((k) => item || resource !== 'work-types' || k !== 'is_active').map((k) => (
         <Check key={k} label={LABELS[k] || k} checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />
       ))}
       {resource === 'workers' && !item && (
         <Notice kind="info">
-          Сотрудника можно добавить и прямо из подбора бригады в перекличке — должности, специальности
-          и организации создадутся автоматически.
+          Сотрудника также можно добавить из переклички при подборе бригады.
         </Notice>
+      )}
+      {resource === 'workers' && item && fkOptions('positions').some((p) =>
+        p.id === Number(f.position_id) && p.kind === 'itr') && (
+        <Notice kind="info">После сохранения сотрудник появится во вкладке «Сотрудники ИТР».</Notice>
+      )}
+      {resource === 'itr' && !fkOptions('positions').length && (
+        <Notice kind="info">Сначала добавьте должность с типом «ИТР / руководитель» в справочнике «Должности».</Notice>
       )}
     </Modal>
   );

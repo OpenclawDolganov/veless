@@ -70,7 +70,32 @@ def init_db() -> None:
         command.upgrade(cfg, "head")
         return
     Base.metadata.create_all(bind=engine)
+    _upgrade_legacy_work_categories()
     _auto_add_missing_columns()
+
+
+def _upgrade_legacy_work_categories() -> None:
+    """Preserve category names for installations that start without Alembic."""
+    from sqlalchemy import inspect, text
+
+    with engine.begin() as conn:
+        columns = {column["name"] for column in inspect(conn).get_columns("work_types")}
+        if "category_id" in columns or "category" not in columns:
+            return
+        conn.execute(text("ALTER TABLE work_types ADD COLUMN category_id "
+                          "INTEGER REFERENCES work_type_categories(id)"))
+        conn.execute(text("CREATE INDEX ix_work_types_category_id ON work_types (category_id)"))
+        conn.execute(text("""
+            INSERT INTO work_type_categories (name, updated_at)
+            SELECT DISTINCT w.category, CURRENT_TIMESTAMP FROM work_types w
+            WHERE w.category IS NOT NULL AND w.category <> ''
+              AND NOT EXISTS (SELECT 1 FROM work_type_categories c WHERE c.name = w.category)
+        """))
+        conn.execute(text("""
+            UPDATE work_types SET category_id = (
+                SELECT id FROM work_type_categories WHERE name = work_types.category
+            )
+        """))
 
 
 def _auto_add_missing_columns() -> None:

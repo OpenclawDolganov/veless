@@ -301,6 +301,7 @@ def load_rebar(db: Session, path: str | Path | None = None, *, sheet: str = "С�
 def ensure_shop_work_type(db: Session) -> WorkType:
     """Вид работы «Изготовление арматурных деталей» (кг, is_shop) создаётся автоматически."""
     from .models import Unit
+    from .services.work_categories import ensure_work_type_category
 
     wt = db.scalar(select(WorkType).where(WorkType.name == SHOP_WORK_TYPE))
     if wt:
@@ -318,7 +319,8 @@ def ensure_shop_work_type(db: Session) -> WorkType:
         db.add(unit)
         db.flush()
     wt = WorkType(name=SHOP_WORK_TYPE, code="SHOP-REBAR", unit_id=unit.id,
-                  category="Арматурный цех", is_shop=True, is_active=True)
+                  category_ref=ensure_work_type_category(db, "Арматурный цех"),
+                  is_shop=True, is_active=True)
     db.add(wt)
     db.flush()
     return wt

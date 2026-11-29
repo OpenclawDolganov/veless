@@ -9,10 +9,10 @@
 """
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..audit import write_audit
@@ -20,6 +20,8 @@ from ..models import utcnow
 from ..database import get_db
 from ..deps import full_worker, get_or_404, machinery_brief
 from ..models import (
+    FactMachinery,
+    FactMaterial,
     FactWorker,
     Machinery,
     MachineryType,
@@ -29,14 +31,18 @@ from ..models import (
     Position,
     RebarPosition,
     Section,
+    ShiftMachineryItem,
+    ShiftMaterialItem,
     ShiftRollcall,
     ShiftWorkWorker,
     Speciality,
     Unit,
+    User,
     Worker,
     WorkFact,
     WorkPlan,
     WorkType,
+    WorkTypeCategory,
 )
 from ..schemas import WorkerQuickIn
 from ..security import (
@@ -47,6 +53,7 @@ from ..security import (
     ensure_roles,
     require_roles,
 )
+from ..services.work_categories import ensure_work_type_category
 
 router = APIRouter(tags=["refs"])
 DbDep = Annotated[Session, Depends(get_db)]
@@ -98,11 +105,16 @@ RESOURCES: dict[str, Spec] = {
         unique=["name"], title="Единицы измерения", search_fields=["name"],
         used_by=[(WorkType, WorkType.unit_id), (Material, Material.unit_id)],
     ),
+    "work-type-categories": Spec(
+        WorkTypeCategory, fields=["name", "is_active"], writable=["name", "is_active"],
+        unique=["name"], title="Категории видов работ", search_fields=["name"],
+        bools=["is_active"], used_by=[(WorkType, WorkType.category_id)],
+    ),
     "work-types": Spec(
         WorkType,
-        fields=["name", "code", "unit", "unit_id", "category", "is_hidden", "is_rebar",
+        fields=["name", "code", "unit", "unit_id", "category", "category_id", "is_hidden", "is_rebar",
                 "is_concrete", "is_shop", "norm_hours", "is_active"],
-        writable=["name", "code", "unit_id", "category", "is_hidden", "is_rebar",
+        writable=["name", "code", "unit_id", "category", "category_id", "is_hidden", "is_rebar",
                   "is_concrete", "norm_hours", "is_active"],
         unique=["name"], title="Виды работ", search_fields=["name", "code", "category"],
         fks={"unit_id": (Unit, "name", "единица")},
@@ -126,6 +138,8 @@ RESOURCES: dict[str, Spec] = {
         fks={"material_type_id": (MaterialType, "name", "тип материала"),
              "unit_id": (Unit, "name", "единица")},
         bools=["is_active"],
+        used_by=[(FactMaterial, FactMaterial.material_id),
+                 (ShiftMaterialItem, ShiftMaterialItem.material_id)],
     ),
     "machinery-types": Spec(
         MachineryType, fields=["name", "is_active"], writable=["name", "is_active"],
@@ -142,6 +156,8 @@ RESOURCES: dict[str, Spec] = {
         fks={"machinery_type_id": (MachineryType, "name", "тип техники"),
              "organization_id": (Organization, "name", "организация")},
         bools=["is_active"], serializer=machinery_brief,
+        used_by=[(FactMachinery, FactMachinery.machinery_id),
+                 (ShiftMachineryItem, ShiftMachineryItem.machinery_id)],
     ),
 }
 
@@ -158,6 +174,47 @@ STAFF_SPEC = Spec(
          "organization_id": (Organization, "name", "организация")},
     bools=["is_active"], serializer=full_worker,
 )
+ITR_TITLE = "Сотрудники ИТР"
+
+
+def _staff_scope(kind: str):
+    itr = Worker.position.has(Position.kind == "itr")
+    return itr if kind == "itr" else ~itr
+
+
+def _check_itr_position(db: Session, position_id: int | None) -> None:
+    position = db.get(Position, position_id) if position_id is not None else None
+    if not position or position.kind != "itr":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Выберите должность с типом «ИТР / руководитель»")
+
+
+def _catalog_data(db: Session, resource: str, data: dict) -> dict:
+    if resource == "work-type-categories" and "name" in data:
+        name = str(data["name"] or "").strip()
+        if not 1 <= len(name) <= 64:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "Укажите название категории длиной до 64 символов")
+        return {**data, "name": name}
+    if resource == "work-types":
+        data = dict(data)
+        if "category_id" in data and data["category_id"] not in (None, ""):
+            try:
+                cid = int(str(data["category_id"]))
+            except ValueError:
+                cid = None
+            if cid is None or db.get(WorkTypeCategory, cid) is None:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Категория не найдена")
+            data["category_id"] = cid
+        elif "category" in data and "category_id" not in data:
+            # Старые клиенты передают название вместо идентификатора.
+            name = str(data["category"] or "").strip()
+            if len(name) > 64:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    "Название категории должно быть не длиннее 64 символов")
+            data["category_id"] = ensure_work_type_category(db, name).id if name else None
+        data.pop("category", None)
+    return data
 
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +335,10 @@ DISPLAY_RELS = {
 
 def _serialize(spec: Spec, obj) -> dict:
     if spec.serializer:
-        return spec.serializer(obj)
+        result = spec.serializer(obj)
+        if spec.model is Machinery:
+            result.update(machinery_type_id=obj.machinery_type_id, version=obj.version)
+        return result
     out: dict[str, Any] = {"id": obj.id}
     if hasattr(obj, "version"):
         out["version"] = obj.version   # оптимистичная блокировка (этап B)
@@ -316,9 +376,10 @@ def catalog(db: DbDep, user=Depends(current_user)):
             "fields": spec.writable, "unique": spec.unique,
             "can_edit": can_edit,
         })
-    items.append({"key": "workers", "title": STAFF_SPEC.title,
-                  "count": db.scalar(select(func.count(Worker.id))) or 0,
-                  "fields": STAFF_SPEC.writable, "unique": [], "can_edit": can_edit})
+    for key, title, kind in (("workers", STAFF_SPEC.title, "worker"), ("itr", ITR_TITLE, "itr")):
+        items.append({"key": key, "title": title,
+                      "count": db.scalar(select(func.count(Worker.id)).where(_staff_scope(kind))) or 0,
+                      "fields": STAFF_SPEC.writable, "unique": [], "can_edit": can_edit})
     return {"items": items, "can_edit": can_edit}
 
 
@@ -327,7 +388,7 @@ def list_ref(resource: str, db: DbDep, user=Depends(current_user),
              active: bool | None = None, search: str | None = None,
              limit: int = Query(default=1000, le=5000), offset: int = 0,
              spec_id: int | None = None, organization_id: int | None = None,
-             since: str | None = None):
+             since: str | None = None, staff_kind: Literal["worker", "itr"] | None = None):
     """Список справочника.
 
     Delta-синхронизация (этап C): передайте `since` (ISO-дата/время, UTC) —
@@ -336,9 +397,10 @@ def list_ref(resource: str, db: DbDep, user=Depends(current_user),
     удаление) — периодически сверяйтесь полным списком. Для `workers`
     параметр `since` игнорируется (персонал отдаётся полным списком).
     """
-    if resource == "workers":
+    if resource in ("workers", "itr"):
         return list_workers(db, user, active=active, search=search, limit=limit, offset=offset,
-                            speciality_id=spec_id, organization_id=organization_id)
+                            speciality_id=spec_id, organization_id=organization_id,
+                            kind="itr" if resource == "itr" else staff_kind, resource=resource)
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
@@ -369,12 +431,12 @@ def list_ref(resource: str, db: DbDep, user=Depends(current_user),
 def create_ref(resource: str, request: Request, db: DbDep,
                admin=Depends(require_roles(*EDIT_REF_ROLES)),
                data: dict = Body(..., embed=True)):
-    if resource == "workers":
-        return create_worker(request=request, db=db, admin=admin, data=data)
+    if resource in ("workers", "itr"):
+        return create_worker(request=request, db=db, admin=admin, data=data, resource=resource)
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
-    payload = data.get("data", data)
+    payload = _catalog_data(db, resource, data.get("data", data))
     _check_unique(db, spec, payload)
     obj = spec.model()
     applied = _apply(spec, obj, payload, db)
@@ -396,18 +458,24 @@ def create_ref(resource: str, request: Request, db: DbDep,
 def update_ref(resource: str, pk: int, request: Request, db: DbDep,
                admin=Depends(require_roles(*EDIT_REF_ROLES)),
                data: dict = Body(..., embed=True)):
-    if resource == "workers":
-        return update_worker(pk=pk, request=request, db=db, admin=admin, data=data)
+    if resource in ("workers", "itr"):
+        return update_worker(pk=pk, request=request, db=db, admin=admin, data=data, resource=resource)
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
     obj = get_or_404(db, spec.model, pk, spec.title)
-    payload = data.get("data", data)
+    payload = dict(data.get("data", data))
     _check_version(obj, payload.pop("version", None), spec.title)
+    payload = _catalog_data(db, resource, payload)
     _check_unique(db, spec, payload, obj)
+    renamed = resource == "work-type-categories" and "name" in payload and payload["name"] != obj.name
     applied = _apply(spec, obj, payload, db, partial=True)
     if hasattr(obj, "version"):
         obj.version = (obj.version or 0) + 1
+    if renamed:
+        # The category name is part of the work type's cached API representation.
+        db.execute(update(WorkType).where(WorkType.category_id == pk)
+                   .values(version=WorkType.version + 1, updated_at=utcnow()))
     db.commit()
     write_audit(db, action="ref_update", user=admin, request=request, entity=resource,
                 entity_id=pk, detail=applied)
@@ -419,15 +487,15 @@ def delete_ref(resource: str, pk: int, request: Request, db: DbDep,
                admin=Depends(require_roles(*EDIT_REF_ROLES),),
                force: bool = False):
     """Удаление; если запись используется — 409 и деактивация."""
-    if resource == "workers":
-        return delete_worker(pk=pk, request=request, db=db, admin=admin)
+    if resource in ("workers", "itr"):
+        return delete_worker(pk=pk, request=request, db=db, admin=admin, resource=resource)
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
     obj = get_or_404(db, spec.model, pk, spec.title)
     usage = _usage_count(db, spec, pk)
     used = {k: v for k, v in usage.items() if v}
-    if used and not force:
+    if used and (not force or resource == "work-type-categories"):
         if hasattr(obj, "is_active"):
             obj.is_active = False
             if hasattr(obj, "version"):
@@ -450,26 +518,33 @@ def delete_ref(resource: str, pk: int, request: Request, db: DbDep,
 # --------------------------------------------------------------------------- #
 def list_workers(db: Session, user, *, active: bool | None = True, search: str | None = None,
                  limit: int = 50, offset: int = 0, speciality_id: int | None = None,
-                 organization_id: int | None = None) -> dict:
+                 organization_id: int | None = None, kind: str | None = None,
+                 resource: str = "workers") -> dict:
     q = select(Worker)
+    if kind:
+        q = q.where(_staff_scope(kind))
     if active is not None:
         q = q.where(Worker.is_active.is_(active))
     if speciality_id:
         q = q.where(Worker.speciality_id == speciality_id)
     if organization_id:
         q = q.where(Worker.organization_id == organization_id)
-    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    items = list(db.scalars(q.order_by(Worker.full_name).limit(min(limit, 500)).offset(offset)).all())
+    q = q.order_by(Worker.full_name, Worker.id)
     if search:
-        s = search.strip().lower()
-        all_items = list(db.scalars(q.order_by(Worker.full_name).limit(5000)).all())
-        items = [w for w in all_items if s in w.full_name.lower()
-                 or s in ((w.personnel_number or "").lower())
-                 or (w.speciality and s in w.speciality.name.lower())][:min(limit, 500)]
-        total = len(items)
+        s = search.strip().casefold()
+        matches = [w for w in db.scalars(q.limit(5000)) if s in w.full_name.casefold()
+                   or (w.position and s in w.position.name.casefold())
+                   or (not kind and (s in (w.personnel_number or "").casefold()
+                                     or (w.speciality and s in w.speciality.name.casefold())))]
+        items = matches[offset:offset + min(limit, 500)]
+        total = len(matches)
+    else:
+        total = db.scalar(select(func.count()).select_from(q.order_by(None).subquery())) or 0
+        items = db.scalars(q.limit(min(limit, 500)).offset(offset)).all()
     return {"items": [full_worker(w) for w in items], "total": int(total),
-            "limit": limit, "offset": offset, "resource": "workers",
-            "title": STAFF_SPEC.title}
+            "limit": limit, "offset": offset, "resource": resource,
+            "can_edit": user.role in EDIT_REF_ROLES,
+            "title": ITR_TITLE if resource == "itr" else STAFF_SPEC.title}
 
 
 @router.get("/workers/search")
@@ -512,46 +587,50 @@ def quick_worker(payload: WorkerQuickIn, request: Request, db: DbDep, user=Depen
     return full_worker(w)
 
 
-@router.post("/refs/workers", status_code=status.HTTP_201_CREATED)
-def create_worker(request: Request, db: DbDep, admin=Depends(require_roles(*EDIT_REF_ROLES)),
-                  data: dict = Body(..., embed=True)):
+def create_worker(request: Request, db: Session, admin, data: dict, resource: str):
     payload = data.get("data", data)
-    if not payload.get("full_name"):
+    fio = " ".join(str(payload.get("full_name") or "").split())
+    if not fio:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Поле «ФИО» обязательно")
-    fio = " ".join(str(payload["full_name"]).split())
     if db.scalar(select(Worker).where(Worker.full_name == fio)):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Сотрудник «{fio}» уже есть в базе")
     w = Worker(full_name=fio, source="manual")
     _apply(STAFF_SPEC, w, {k: v for k, v in payload.items() if k != "full_name"}, db)
+    if resource == "itr":
+        _check_itr_position(db, w.position_id)
     db.add(w)
     db.commit()
     db.refresh(w)
-    write_audit(db, action="ref_create", user=admin, request=request, entity="workers",
+    write_audit(db, action="ref_create", user=admin, request=request, entity=resource,
                 entity_id=w.id, detail={"full_name": w.full_name})
     return full_worker(w)
 
 
-@router.patch("/refs/workers/{pk}")
-def update_worker(pk: int, request: Request, db: DbDep,
-                  admin=Depends(require_roles(*EDIT_REF_ROLES)),
-                  data: dict = Body(..., embed=True)):
+def _get_staff(db: Session, pk: int, resource: str) -> Worker:
     w = get_or_404(db, Worker, pk, "Сотрудник")
-    payload = data.get("data", data)
+    if resource == "itr" and (not w.position or w.position.kind != "itr"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Сотрудник ИТР не найден")
+    return w
+
+
+def update_worker(pk: int, request: Request, db: Session, admin, data: dict, resource: str):
+    w = _get_staff(db, pk, resource)
+    payload = dict(data.get("data", data))
     _check_version(w, payload.pop("version", None), "Сотрудник")
     if "full_name" in payload and payload["full_name"]:
         w.full_name = " ".join(str(payload["full_name"]).split())
     _apply(STAFF_SPEC, w, {k: v for k, v in payload.items() if k != "full_name"}, db, partial=True)
+    if resource == "itr":
+        _check_itr_position(db, w.position_id)
     w.version = (w.version or 0) + 1
     db.commit()
-    write_audit(db, action="ref_update", user=admin, request=request, entity="workers",
+    write_audit(db, action="ref_update", user=admin, request=request, entity=resource,
                 entity_id=pk, detail=payload)
     return full_worker(w)
 
 
-@router.delete("/refs/workers/{pk}")
-def delete_worker(pk: int, request: Request, db: DbDep,
-                  admin=Depends(require_roles(*EDIT_REF_ROLES))):
-    w = get_or_404(db, Worker, pk, "Сотрудник")
+def delete_worker(pk: int, request: Request, db: Session, admin, resource: str):
+    w = _get_staff(db, pk, resource)
     used = {
         "shift_rollcall": db.scalar(select(func.count()).select_from(ShiftRollcall)
                                     .where(ShiftRollcall.worker_id == pk)) or 0,
@@ -559,16 +638,19 @@ def delete_worker(pk: int, request: Request, db: DbDep,
                                 .where(FactWorker.worker_id == pk)) or 0,
         "timesheet": db.scalar(select(func.count()).select_from(ShiftWorkWorker)
                                .where(ShiftWorkWorker.worker_id == pk)) or 0,
+        "users": db.scalar(select(func.count()).where(User.worker_id == pk)) or 0,
+        "fact_drivers": db.scalar(select(func.count()).where(FactMachinery.driver_id == pk)) or 0,
+        "report_drivers": db.scalar(select(func.count()).where(ShiftMachineryItem.driver_id == pk)) or 0,
     }
     if any(used.values()):
         w.is_active = False
         w.version = (w.version or 0) + 1
         db.commit()
         write_audit(db, action="ref_deactivate", user=admin, request=request,
-                    entity="workers", entity_id=pk, detail=used)
+                    entity=resource, entity_id=pk, detail=used)
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            f"Сотрудник используется в отчётах ({used}) — выполнен перевод в неактивные")
+                            f"Сотрудник используется в системе ({used}) — выполнен перевод в неактивные")
     db.delete(w)
     db.commit()
-    write_audit(db, action="ref_delete", user=admin, request=request, entity="workers", entity_id=pk)
+    write_audit(db, action="ref_delete", user=admin, request=request, entity=resource, entity_id=pk)
     return {"ok": True, "deleted": pk}

@@ -22,6 +22,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from openpyxl import load_workbook
 from sqlalchemy import func, select
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from ..audit import write_audit
@@ -30,8 +31,6 @@ from ..load_staff import ensure_organization, ensure_position, ensure_speciality
 from ..models import (
     ConcreteStructure,
     DrawingAlbum,
-    FactMachinery,
-    FactMaterial,
     FactWorker,
     Machinery,
     MachineryType,
@@ -41,8 +40,6 @@ from ..models import (
     Position,
     RebarPosition,
     Section,
-    ShiftMachineryItem,
-    ShiftMaterialItem,
     ShiftRollcall,
     ShiftWorkItem,
     ShiftWorkWorker,
@@ -53,11 +50,13 @@ from ..models import (
     WorkFact,
     WorkPlan,
     WorkType,
+    WorkTypeCategory,
     Zone,
 )
 from ..schemas import ImportApplyIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services.exports import import_template
+from ..services.work_categories import ensure_work_type_category
 from ..services.xlsx import filename
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -169,10 +168,6 @@ STRUCT_USAGE: dict[str, list[tuple]] = {
 EXTRA_USAGE: dict[str, list[tuple]] = {
     "workers": [(ShiftRollcall, ShiftRollcall.worker_id), (FactWorker, FactWorker.worker_id),
                 (ShiftWorkWorker, ShiftWorkWorker.worker_id)],
-    "machinery": [(FactMachinery, FactMachinery.machinery_id),
-                  (ShiftMachineryItem, ShiftMachineryItem.machinery_id)],
-    "materials": [(FactMaterial, FactMaterial.material_id),
-                  (ShiftMaterialItem, ShiftMaterialItem.material_id)],
 }
 
 ALIASES = {
@@ -211,6 +206,7 @@ FK_FIELDS = {
     "machinery_type": (MachineryType, None),
     "material_type": (MaterialType, None),
     "unit": (Unit, None),
+    "category": (WorkTypeCategory, ensure_work_type_category),
     "zone": (Zone, None),
     "section": (Section, None),
     "parent": (Zone, None),
@@ -219,6 +215,17 @@ FK_FIELDS = {
 
 def _norm_header(h: str) -> str:
     return re.sub(r"\s+", " ", str(h or "")).strip().lower()
+
+
+def _row_key(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _start_import_transaction(db: Session) -> None:
+    conn = db.connection()
+    # sqlite3 legacy mode does not open a transaction on SELECT or SAVEPOINT.
+    if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN")
 
 
 def auto_map(headers: list[str], spec: Spec) -> dict[str, int]:
@@ -343,7 +350,7 @@ async def preview(resource: str, request: Request, db: DbDep,
     for u in spec.unique:
         for (v,) in db.execute(select(getattr(spec.model, u))
                                .where(getattr(spec.model, u).is_not(None))).all():
-            db_keys[_norm_header(str(v))] = 1
+            db_keys[_row_key(v)] = 1
     parsed, dups_file, dups_db, errors = [], {}, {}, []
     blocking: list[dict] = []
     seen: set[str] = set()
@@ -362,7 +369,7 @@ async def preview(resource: str, request: Request, db: DbDep,
         for r in spec.required:
             if not item.get(r):
                 problem = f"не заполнено обязательное поле «{spec.columns[r]}»"
-        key = _norm_header(str(item.get(spec.unique[0], ""))) if spec.unique else ""
+        key = _row_key(item.get(spec.unique[0])) if spec.unique else ""
         if key:
             if key in seen:
                 problem = problem or "дубль в файле"
@@ -402,7 +409,7 @@ def _used_counts(db: Session, resource: str, pk: int) -> dict[str, int]:
     """Счётчики использования записи (для режима delete — как в ручном удалении)."""
     pairs = STRUCT_USAGE.get(resource) or EXTRA_USAGE.get(resource)
     if pairs is None:
-        from .refs import RESOURCES, _usage_count
+        from .refs import RESOURCES
         ref_key = resource.replace("_", "-")
         ref_spec = RESOURCES.get(ref_key)
         pairs = ref_spec.used_by if ref_spec else []
@@ -413,46 +420,49 @@ def _used_counts(db: Session, resource: str, pk: int) -> dict[str, int]:
     return out
 
 
+def _row_error(error: Exception) -> str:
+    return str(error) if isinstance(error, ValueError) else "значения нарушают ограничения базы данных"
+
+
 def _apply_delete(payload: ImportApplyIn, spec: Spec, db: Session, user, request: Request):
     """Режим delete: неиспользуемые записи удаляются, используемые деактивируются."""
-    deleted = deactivated = not_found = 0
+    _start_import_transaction(db)
     log: list[dict] = []
     for row in payload.rows:
         no = row.get("_row")
         try:
-            data = {k: v for k, v in row.items() if not k.startswith("_")}
-            key = None
-            obj = None
-            for u in spec.unique:
-                if data.get(u):
-                    key = str(data[u]).strip()
-                    obj = db.scalar(select(spec.model).where(
-                        getattr(spec.model, u) == key))
-                    if obj:
-                        break
-            if not key:
-                raise ValueError(f"не заполнено уникальное поле «{spec.columns[spec.unique[0]]}»")
-            if obj is None:
-                not_found += 1
-                log.append({"row": no, "status": "not_found", "key": key,
-                            "error": "запись не найдена в БД"})
-                continue
-            pk = obj.id
-            used = {k: v for k, v in _used_counts(db, payload.resource, pk).items() if v}
-            if used:
-                if not hasattr(obj, "is_active"):
-                    raise ValueError(f"запись используется ({used}) и не поддерживает деактивацию")
-                obj.is_active = False
-                deactivated += 1
-                log.append({"row": no, "status": "deactivated", "key": key,
-                            "error": f"используется ({used}) — деактивирована вместо удаления"})
-            else:
-                db.delete(obj)
-                deleted += 1
-                log.append({"row": no, "status": "deleted", "key": key})
-        except Exception as e:  # noqa: BLE001
-            db.rollback()
-            log.append({"row": no, "status": "error", "error": f"{type(e).__name__}: {e}"})
+            with db.begin_nested():
+                field = spec.unique[0]
+                key = str(row.get(field) or "").strip()
+                if not key:
+                    raise ValueError(f"не заполнено уникальное поле «{spec.columns[field]}»")
+                column = getattr(spec.model, field)
+                matches = db.scalars(select(spec.model).where(column == key).limit(2)).all()
+                if len(matches) > 1:
+                    raise ValueError("ключ совпал с несколькими записями")
+                obj = matches[0] if matches else None
+                entry = {"row": no, "key": key}
+                if obj is None:
+                    entry.update(status="not_found", error="запись не найдена в БД")
+                else:
+                    used = {k: v for k, v in _used_counts(db, payload.resource, obj.id).items() if v}
+                    if used:
+                        if not hasattr(obj, "is_active"):
+                            raise ValueError(f"запись используется ({used}) и не поддерживает деактивацию")
+                        obj.is_active = False
+                        if hasattr(obj, "version"):
+                            obj.version += 1
+                        entry.update(status="deactivated", error=f"используется ({used}) — деактивирована")
+                    else:
+                        db.delete(obj)
+                        entry.update(status="deleted")
+            log.append(entry)
+        except (ValueError, IntegrityError, DataError) as e:
+            log.append({"row": no, "status": "error", "error": _row_error(e)})
+    deleted, deactivated, not_found = (
+        sum(entry["status"] == outcome for entry in log)
+        for outcome in ("deleted", "deactivated", "not_found")
+    )
     db.commit()
     total = db.scalar(select(func.count(spec.model.id))) or 0
     write_audit(db, action="excel_import_delete", user=user, request=request,
@@ -479,8 +489,13 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ресурс «{payload.resource}» не найден")
     if payload.mode == "delete":
         return _apply_delete(payload, spec, db, user, request)
-    created = updated = skipped = 0
+    _start_import_transaction(db)
     log: list[dict] = []
+    field_key = spec.unique[0]
+    column = getattr(spec.model, field_key)
+    keys: dict[str, list[tuple[int, str]]] = {}
+    for pk, name in db.execute(select(spec.model.id, column).where(column.is_not(None))):
+        keys.setdefault(_row_key(name), []).append((pk, name))
 
     def resolve_fk(field: str, value: Any):
         model, creator = FK_FIELDS[field]
@@ -505,69 +520,63 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
     for row in payload.rows:
         no = row.get("_row")
         try:
-            data = {k: v for k, v in row.items() if not k.startswith("_")}
-            for r in spec.required:
-                if not data.get(r):
-                    raise ValueError(f"не заполнено обязательное поле «{spec.columns[r]}»")
-            # дубль в БД?
-            existing = None
-            for u in spec.unique:
-                if data.get(u):
-                    existing = db.scalar(select(spec.model).where(
-                        getattr(spec.model, u) == str(data[u]).strip()))
-                    if existing:
-                        break
-            fk_ids = {}
-            for field in list(data):
-                if field in FK_FIELDS:
-                    rel = resolve_fk(field, data[field])
-                    # в модель пишется идентификатор, а не объект справочника
-                    fk_ids[field + "_id"] = getattr(rel, "id", None)
-                    data.pop(field)
-
-            if existing:
-                if payload.mode == "update":
-                    for k, v in data.items():
-                        if hasattr(existing, k) and v is not None:
-                            setattr(existing, k, v)
-                    for k, v in fk_ids.items():
-                        if hasattr(existing, k) and v is not None:
-                            setattr(existing, k, v)
-                    if hasattr(existing, "is_active"):
-                        existing.is_active = True
-                    updated += 1
-                    log.append({"row": no, "status": "updated", "key": str(data.get(spec.unique[0]))})
+            added = None
+            with db.begin_nested():
+                data = {k: v for k, v in row.items() if k in spec.columns}
+                if any(v is not None and not isinstance(v, (str, int, float, bool)) for v in data.values()):
+                    raise ValueError("ожидаются простые значения ячеек")
+                for field in spec.required:
+                    if not str(data.get(field) or "").strip():
+                        raise ValueError(f"не заполнено обязательное поле «{spec.columns[field]}»")
+                key = str(data[field_key]).strip()
+                normalized = _row_key(key)
+                matches = keys.get(normalized, [])
+                if matches and payload.mode == "skip":
+                    entry = {"row": no, "status": "skipped", "key": key,
+                             "error": "дубль в БД (режим skip)"}
                 else:
-                    skipped += 1
-                    log.append({"row": no, "status": "skipped",
-                                "error": "дубль в БД (режим skip)",
-                                "key": str(data.get(spec.unique[0]))})
-                continue
-
-            obj = spec.model()
-            for k, v in data.items():
-                if hasattr(obj, k):
-                    if k in FLOAT_FIELDS:
-                        v = _to_float(v)
-                    elif k in BOOL_FIELDS:
-                        v = _to_bool(v)
-                    setattr(obj, k, v)
-            for k, v in fk_ids.items():
-                if hasattr(obj, k):
-                    setattr(obj, k, v)
-            if hasattr(obj, "source"):
-                obj.source = "import"
-            if hasattr(obj, "is_active") and obj.is_active is None:
-                obj.is_active = True
-            if hasattr(obj, "site_id") and getattr(obj, "site_id", None) is None:
-                obj.site_id = _default_site_id(db)
-            db.add(obj)
-            db.flush()
-            created += 1
-            log.append({"row": no, "status": "created", "key": str(data.get(spec.unique[0]))})
-        except Exception as e:  # noqa: BLE001
-            db.rollback()
-            log.append({"row": no, "status": "error", "error": f"{type(e).__name__}: {e}"})
+                    exact = [match for match in matches if match[1] == key]
+                    candidates = exact or matches
+                    if len(candidates) > 1:
+                        raise ValueError("ключ совпал с несколькими записями")
+                    existing = db.get(spec.model, candidates[0][0]) if candidates else None
+                    obj = existing if existing is not None else spec.model()
+                    for field, value in data.items():
+                        if field == field_key:
+                            if existing is None:
+                                setattr(obj, field, key)
+                        elif field in FK_FIELDS:
+                            rel = resolve_fk(field, value)
+                            if rel is not None or existing is None:
+                                setattr(obj, field + "_id", getattr(rel, "id", None))
+                        elif hasattr(obj, field) and (value is not None or existing is None):
+                            if field in FLOAT_FIELDS:
+                                value = _to_float(value)
+                            elif field in BOOL_FIELDS:
+                                value = _to_bool(value)
+                            setattr(obj, field, value)
+                    if hasattr(obj, "is_active"):
+                        obj.is_active = True
+                    if existing is None:
+                        if hasattr(obj, "source"):
+                            obj.source = "import"
+                        if hasattr(obj, "site_id") and obj.site_id is None:
+                            obj.site_id = _default_site_id(db)
+                        db.add(obj)
+                        db.flush()
+                        added = (obj.id, key)
+                    elif hasattr(obj, "version"):
+                        obj.version += 1
+                    entry = {"row": no, "status": "created" if added else "updated", "key": key}
+            if added:
+                keys.setdefault(normalized, []).append(added)
+            log.append(entry)
+        except (ValueError, IntegrityError, DataError) as e:
+            log.append({"row": no, "status": "error", "error": _row_error(e)})
+    created, updated, skipped = (
+        sum(entry["status"] == outcome for entry in log)
+        for outcome in ("created", "updated", "skipped")
+    )
 
     db.commit()
     total = db.scalar(select(func.count(spec.model.id))) or 0
