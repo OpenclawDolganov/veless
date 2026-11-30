@@ -218,15 +218,9 @@ def recalc_position_totals(db: Session, position_ids: set[int] | None = None) ->
         manufactured[int(pid)] = float(w or 0)
 
     installed: dict[int, float] = {}
-    q2 = (
-        select(FactRebarItem.position_id, func.coalesce(func.sum(FactRebarItem.weight), 0.0))
-        .join(WorkFact, WorkFact.id == FactRebarItem.fact_id)
-        .where(FactRebarItem.position_id.is_not(None))
-    )
-    if position_ids:
-        q2 = q2.where(FactRebarItem.position_id.in_(position_ids))
-    for pid, w in db.execute(q2.group_by(FactRebarItem.position_id)).all():
-        installed[int(pid)] = float(w or 0)
+    for pid, _, _, weight, _ in rebar_install_rows(db):
+        if pid is not None and (not position_ids or pid in position_ids):
+            installed[pid] = installed.get(pid, 0.0) + float(weight or 0)
 
     ids = set(manufactured) | set(installed) | (position_ids or set())
     updated = 0
@@ -241,19 +235,13 @@ def recalc_position_totals(db: Session, position_ids: set[int] | None = None) ->
     return updated
 
 
-def rebar_kpi(db: Session, site_id: int | None = None) -> dict:
+def rebar_kpi(db: Session, site_id: int | None = None, *, rows=None, installs=None) -> dict:
     """KPI страницы /rebar: проект / изготовлено / смонтировано / остаток / готовность."""
-    pq = select(func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
-    if site_id:
-        pq = pq.join(DrawingAlbum, DrawingAlbum.id == RebarPosition.album_id).where(
-            DrawingAlbum.site_id == site_id
-        )
-    planned = float(db.scalar(pq) or 0)
+    installs = rebar_install_rows(db) if installs is None else installs
+    rows = rebar_view(db, installs) if rows is None else rows
+    planned = sum(p.planned_weight for p in rows if not site_id or (p.album and p.album.site_id == site_id))
     man = float(db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))) or 0)
-    inst_q = select(func.coalesce(func.sum(FactRebarItem.weight), 0.0)).join(
-        WorkFact, WorkFact.id == FactRebarItem.fact_id
-    )
-    inst = float(db.scalar(inst_q) or 0)
+    inst = sum(weight for _, _, _, weight, _ in installs)
     return {
         "planned": round(planned, 1),
         "manufactured": round(man, 1),
@@ -262,3 +250,102 @@ def rebar_kpi(db: Session, site_id: int | None = None) -> dict:
         "readiness": round(inst / planned * 100, 2) if planned else 0.0,
         "manufacture_readiness": round(man / planned * 100, 2) if planned else 0.0,
     }
+
+
+def rebar_install_details():
+    """Keep shift details and fact details, preferring the shift copy for a linked position."""
+    from sqlalchemy import exists
+    from ..models import ShiftWorkItem, ShiftWorkRebarItem
+
+    shifts = select(ShiftWorkRebarItem.position_id, ShiftWorkItem.album_id,
+                    ShiftWorkItem.construction_id, ShiftWorkRebarItem.weight, ShiftWorkRebarItem.count, ShiftWorkItem.fact_id).join(
+        ShiftWorkItem, ShiftWorkItem.id == ShiftWorkRebarItem.work_item_id)
+    duplicate = exists(select(ShiftWorkRebarItem.id).join(
+        ShiftWorkItem, ShiftWorkItem.id == ShiftWorkRebarItem.work_item_id).where(
+        ShiftWorkItem.fact_id == FactRebarItem.fact_id,
+        ShiftWorkRebarItem.position_id.is_not_distinct_from(FactRebarItem.position_id)))
+    facts = select(FactRebarItem.position_id, WorkFact.album_id, WorkFact.construction_id,
+                   FactRebarItem.weight, FactRebarItem.count, FactRebarItem.fact_id).join(WorkFact, WorkFact.id == FactRebarItem.fact_id).where(~duplicate)
+    return shifts.union_all(facts).subquery()
+
+
+def rebar_install_rows(db):
+    from sqlalchemy import exists
+    from ..models import ShiftWorkItem, ShiftWorkRebarItem, WorkType
+    from .album_specialty_plan import unit_factor
+
+    details = rebar_install_details().c
+    rows = list(db.execute(select(details.position_id, details.album_id, details.construction_id,
+                                  details.weight, details.count)))
+    # A scoped installation can be reported as a mass without a detailed bar position.
+    # Details take precedence over the volume of their parent work.
+    with_shift_details = exists(select(ShiftWorkRebarItem.id).join(
+        ShiftWorkItem, ShiftWorkItem.id == ShiftWorkRebarItem.work_item_id).where(
+        ShiftWorkItem.fact_id == WorkFact.id))
+    with_fact_details = exists(select(FactRebarItem.id).where(FactRebarItem.fact_id == WorkFact.id))
+    for fact in db.scalars(select(WorkFact).join(WorkType, WorkType.id == WorkFact.work_type_id).where(
+        WorkFact.report_id.is_not(None), WorkFact.construction_id.is_not(None),
+        WorkType.is_rebar.is_(True), WorkType.is_shop.is_(False), ~with_shift_details, ~with_fact_details,
+    )):
+        factor = unit_factor(fact.work_type.unit, "rebar")
+        if factor:
+            rows.append((None, fact.album_id, fact.construction_id, fact.volume * factor, 0))
+    return rows
+
+
+def rebar_view(db, installs=None):
+    """Combine detailed specifications with mass plans from the album."""
+    from collections import defaultdict
+    from ..models import AlbumMaterialItem, AlbumConstructionMember
+    from .album_specialty_plan import plan_rows
+    from .site_catalog import normalize
+
+    rows = list(db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))))
+    detailed = {(p.album_id, normalize(label), p.material_type_id)
+                for p in rows if p.material_type_id is not None
+                for label in (p.construct, p.element) if label}
+    imported_albums = {p.album_id for p in rows}
+    scope_rows = defaultdict(list)
+    for album, plan, ref, weight in plan_rows(db, "rebar"):
+        if plan.construction_id is None and not isinstance(plan, AlbumMaterialItem) and album.id in imported_albums:
+            continue
+        node = plan.construction
+        kind = ref.material_type if isinstance(plan, AlbumMaterialItem) else None
+        if (node and kind and (album.id, normalize(node.designation), kind.id) in detailed):
+            continue  # The identified specification already represents this material.
+        row = RebarPosition(
+            id=f"rd:{plan.__tablename__}:{plan.id}", album=album, album_id=album.id, album_code=album.code,
+            construct=f"{node.name} · {ref.name}" if node else ref.name, element=node.designation if node else None,
+            position_no=None, diameter=kind.diameter if kind else None, grade=kind.grade if kind else None,
+            material_type_id=kind.id if kind else None, material_type=kind,
+            weight_per_meter=kind.weight_per_meter if kind else None,
+            planned_weight=weight, manufactured_weight=0, source="rd", is_active=True,
+        )
+        rows.append(row)
+        scope_rows[album.id, plan.construction_id].append(row.id)
+
+    groups = defaultdict(list)
+    if scope_rows:
+        for group_id, member_id in db.execute(select(AlbumConstructionMember.group_id, AlbumConstructionMember.member_id)):
+            groups[member_id].append(group_id)
+    totals = defaultdict(float)
+    for pid, aid, cid, weight, _ in (rebar_install_rows(db) if installs is None else installs):
+        if pid is not None:
+            totals[pid] += weight
+        else:
+            candidates = scope_rows.get((aid, cid)) or [
+                key for gid in groups.get(cid, ()) for key in scope_rows.get((aid, gid), ())]
+            if len(candidates) == 1:
+                totals[candidates[0]] += weight
+
+    result = []
+    for row in rows:
+        installed = round(totals[row.id], 3)
+        if row.installed_weight == installed:
+            result.append(row)
+            continue
+        kwargs = {col.key: getattr(row, col.key) for col in RebarPosition.__table__.columns}
+        kwargs.update(album=row.album, section=row.section, material_type=row.material_type,
+                      installed_weight=installed)
+        result.append(RebarPosition(**kwargs))
+    return result

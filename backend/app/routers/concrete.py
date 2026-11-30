@@ -4,17 +4,15 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
 from ..deps import get_or_404
-from ..models import ConcreteStructure, DrawingAlbum, Section, User, WorkFact, WorkType
 from ..security import ADMIN, EDIT_REF_ROLES, current_user, require_roles
 from ..audit import write_audit
-from ..services.concrete import recalc_poured, unallocated_volume
-from ..services.work_location import place_path, scoped, section_for
+from ..services.concrete import concrete_view, recalc_poured
+from ..services.work_location import place_path, section_for, zone_branch
 from ..services.rebar import normalize_album_code
 from ..services.exports import concrete_registry
 from ..services.xlsx import filename
@@ -53,10 +51,12 @@ def _code_variants(raw: str | None) -> set[str]:
 
 
 def _structures(db, album_id=None, section_id=None, zone_id=None, search=None, only_incomplete=False):
-    q = scoped(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True)), db,
-               ConcreteStructure, album_id=album_id, section_id=section_id, zone_id=zone_id,
-               use_album_parent=True)
-    items = list(db.scalars(q.order_by(ConcreteStructure.album_code, ConcreteStructure.id)).all())
+    rows, _ = concrete_view(db)
+    zones = set(zone_branch(db, zone_id)) if zone_id else None
+    items = [c for c in rows if (not album_id or c.album_id == album_id)
+             and (not section_id or (section_for(c) and section_for(c).id == section_id))
+             and (zones is None or (section_for(c) and section_for(c).zone_id in zones))]
+    items.sort(key=lambda c: (c.album_code or "", isinstance(c.id, str), c.id))
     if search:
         s = search.strip().lower()
         norm = _code_variants(search)
@@ -101,7 +101,7 @@ def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = 
 @router.get("/summary")
 def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
     """Свод: объёмы бетонирования по альбомам РД или секциям."""
-    rows = db.scalars(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))).all()
+    rows, unallocated = concrete_view(db)
     if by == "section":
         key = lambda c: (section_for(c).id, section_for(c).name) if section_for(c) else (None, "Без секции")
     else:
@@ -125,7 +125,7 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
     items.sort(key=lambda x: x["title"])
     return {
         "by": by,
-        "unallocated": unallocated_volume(db, rows),
+        "unallocated": unallocated,
         "items": items,
         "totals": {
             "structures": sum(x["structures"] for x in items),

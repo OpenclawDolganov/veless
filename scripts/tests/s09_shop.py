@@ -21,6 +21,7 @@ PLAN_TOTAL = 6428809.3
 SHOP_WORK_TYPE = "Изготовление арматурных деталей"
 OCT_FROM = "2026-10-01"
 OCT_TO = "2026-10-31"
+IMPORT_PERIOD = {"date_from": "2026-09-01", "date_to": OCT_TO}
 
 
 def _texts(ws) -> list[str]:
@@ -71,7 +72,11 @@ def body(s: Suite) -> None:
 
     # ------------------------------------------------------------------ #
     s.section("динамика выпуска (лист «Прогресс цех»)")
-    rd = eng.get("/api/rebar/shop/dynamics")
+    default_dyn = eng.get("/api/rebar/shop/dynamics").raise_for_status().json()
+    s.eq("динамика по умолчанию охватывает последние 60 дней",
+         [default_dyn["period"]["from"], default_dyn["period"]["to"]],
+         [(today() - timedelta(days=60)).isoformat(), today().isoformat()])
+    rd = eng.get("/api/rebar/shop/dynamics", params=IMPORT_PERIOD)
     s.status("GET /api/rebar/shop/dynamics 200", rd, 200)
     dyn = rd.json()
     s.near("итог динамики = весу журнала", dyn["totals"]["weight"], WEIGHT_TOTAL, 0.5)
@@ -109,7 +114,7 @@ def body(s: Suite) -> None:
            rng["totals"]["weight"], WEIGHT_OCTOBER, 0.5)
     s.check("октябрьская часть меньше общей", rng["totals"]["weight"] < dyn["totals"]["weight"])
     s.eq("дней в октябре ≤ 31", len(rng["items"]) <= 31, True)
-    nogap = eng.get("/api/rebar/shop/dynamics", params={"fill_gaps": False}).json()
+    nogap = eng.get("/api/rebar/shop/dynamics", params={**IMPORT_PERIOD, "fill_gaps": False}).json()
     s.eq("fill_gaps=false — только дни с выпуском", len(nogap["items"]),
          nogap["totals"]["days_with_production"])
     s.near("итог без нулевых дней тот же", nogap["totals"]["weight"], WEIGHT_TOTAL, 0.5)
@@ -156,7 +161,7 @@ def body(s: Suite) -> None:
     # ------------------------------------------------------------------ #
     s.section("Excel «Прогресс цех»")
     from openpyxl import load_workbook
-    rx = eng.get("/api/rebar/shop/progress.xlsx")
+    rx = eng.get("/api/rebar/shop/progress.xlsx", params=IMPORT_PERIOD)
     s.check("GET /api/rebar/shop/progress.xlsx — xlsx",
             rx.status_code == 200 and rx.content[:2] == b"PK", str(rx.status_code))
     wb = load_workbook(io.BytesIO(rx.content))
@@ -182,7 +187,7 @@ def body(s: Suite) -> None:
 
     # ------------------------------------------------------------------ #
     s.section("реестр журнала: фильтры, итоги, инвариант веса")
-    rr = eng.get("/api/rebar/shop/records", params={"limit": 5000})
+    rr = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "limit": 5000})
     s.status("GET /api/rebar/shop/records 200", rr, 200)
     rec = rr.json()
     s.eq("записей в реестре", rec["total"], RECORDS)
@@ -225,13 +230,13 @@ def body(s: Suite) -> None:
                                                     "limit": 5000}).json()
     s.check("фильтр по шифру альбома", ra["total"] >= 1
             and all(x["album_code"] == "КЖ-15.1" for x in ra["items"]), str(ra["total"]))
-    rs = eng.get("/api/rebar/shop/records", params={"source": "import", "limit": 5000}).json()
+    rs = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "source": "import", "limit": 5000}).json()
     s.check("фильтр по источнику", rs["total"] >= RECORDS - 5
             and all(x["source"] == "import" for x in rs["items"]), str(rs["total"]))
     rq = eng.get("/api/rebar/shop/records", params={"search": str(r0["position_no"] or ""),
                                                     "limit": 5000}).json()
     s.check("поиск по номеру позиции", rq["total"] >= 1, str(rq["total"]))
-    rpg = eng.get("/api/rebar/shop/records", params={"limit": 5, "offset": 5}).json()
+    rpg = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "limit": 5, "offset": 5}).json()
     s.eq("пагинация реестра", [x["id"] for x in rpg["items"]],
          [x["id"] for x in rec["items"][5:10]])
     me = pro.get("/api/auth/me").json()

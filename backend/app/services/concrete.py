@@ -25,34 +25,36 @@ from ..models import ConcreteStructure, DrawingAlbum, WorkFact, WorkType
 from .work_location import section_for, zone_branch
 
 
-def concrete_fact_buckets(db: Session) -> list[tuple[int | None, int | None, int | None, float]]:
+def concrete_fact_buckets(db: Session, include_scope=False) -> list[tuple[int | None, int | None, int | None, int | None, float]]:
     """Фактический объём бетона по связкам «альбом + секция»."""
+    scope = WorkFact.construction_id if include_scope else func.nullif(1, 1)
     rows = db.execute(
-        select(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, func.coalesce(func.sum(WorkFact.volume), 0.0))
+        select(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope, func.coalesce(func.sum(WorkFact.volume), 0.0))
         .join(WorkType, WorkType.id == WorkFact.work_type_id)
         .where(WorkType.is_concrete.is_(True))
-        .group_by(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id)
+        .group_by(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope)
     ).all()
-    return [(a, s, z, float(v or 0)) for a, s, z, v in rows if float(v or 0) > 0]
+    return [(a, s, z, c, float(v or 0)) for a, s, z, c, v in rows if float(v or 0) > 0]
 
 
-def allocation_groups(db, structures):
+def allocation_groups(db, structures, *, include_scope=False):
     locations = [(c, section_for(c)) for c in structures]
     zones = {}
-    for album_id, section_id, zone_id, volume in concrete_fact_buckets(db):
+    for album_id, section_id, zone_id, construction_id, volume in concrete_fact_buckets(db, include_scope):
+        scope = (album_id, construction_id) if include_scope else ()
         if not any((album_id, section_id, zone_id)):
-            yield [], volume
+            yield ([], volume, *scope)
             continue
         album = db.get(DrawingAlbum, album_id) if album_id else None
         if album_id and (not album or (section_id and section_id != album.section_id)):
-            yield [], volume
+            yield ([], volume, *scope)
             continue
         if zone_id and zone_id not in zones:
             zones[zone_id] = set(zone_branch(db, zone_id))
         yield [c for c, section in locations
                if (album_id is None or c.album_id == album_id)
                and (section_id is None or (section and section.id == section_id))
-               and (zone_id is None or (section and section.zone_id in zones[zone_id]))], volume
+               and (zone_id is None or (section and section.zone_id in zones[zone_id]))], volume, *scope
 
 
 def unallocated_volume(db, structures):
@@ -90,3 +92,69 @@ def recalc_poured(db: Session, *, commit: bool = True) -> dict:
         db.flush()
     return {"structures": len(structures), "poured": poured, "volume": plan, "unallocated": round(unallocated, 2),
             "percent": round(poured / plan * 100, 1) if plan else 0.0}
+
+
+def concrete_view(db):
+    """Return the full register and unallocated facts for read-only views."""
+    from collections import defaultdict
+
+    from ..models import AlbumConstructionMember, AlbumWorkItem
+    from .album_specialty_plan import plan_rows
+    from .site_catalog import normalize
+
+    rows = list(db.scalars(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))))
+    imported_albums = {row.album_id for row in rows}
+    # Legacy unscoped BOQ lines and the Excel takeoff can represent the same album plan.
+    plans = [(album, plan, ref, qty) for album, plan, ref, qty in plan_rows(db, "concrete")
+             if not isinstance(plan, AlbumWorkItem) or plan.construction_id is not None
+             or album.id not in imported_albums]
+    if not plans:
+        return rows, unallocated_volume(db, rows)
+
+    # An exact designation in the original register identifies the same construction.
+    by_scope = defaultdict(list)
+    for album, plan, ref, quantity in plans:
+        by_scope[album.id, plan.construction_id].append((album, plan, ref, quantity))
+    designations = {(aid, normalize(items[0][1].construction.designation))
+                    for (aid, cid), items in by_scope.items() if cid is not None}
+    rows = [c for c in rows if not any(
+        (c.album_id, normalize(value)) in designations for value in (c.element, c.name))]
+    for (aid, cid), entries in by_scope.items():
+        album, plan, ref, _ = entries[0]
+        node = plan.construction
+        is_work = isinstance(plan, AlbumWorkItem)
+        rows.append(ConcreteStructure(
+            id=f"rd:{aid}:{cid}", album=album, album_id=aid, album_code=album.code,
+            name=node.name if node else album.name, element=node.designation if node else None,
+            mark=None if is_work else ", ".join(item[2].name for item in entries),
+            volume=sum(item[3] for item in entries), works_count=len(entries) if is_work else 1,
+            work_type_id=ref.id if is_work else None, source="РД", is_active=True,
+        ))
+    exact = {(aid, cid): f"rd:{aid}:{cid}" for aid, cid in by_scope if cid is not None}
+    groups = defaultdict(list)
+    for group_id, member_id in db.execute(select(AlbumConstructionMember.group_id, AlbumConstructionMember.member_id)):
+        groups[member_id].append(group_id)
+    row_by_id = {row.id: row for row in rows}
+    poured = defaultdict(float)
+    unallocated = 0.0
+    for candidates, volume, aid, cid in allocation_groups(db, rows, include_scope=True):
+        if cid is not None:
+            direct = exact.get((aid, cid))
+            matches = [exact[aid, gid] for gid in groups[cid] if (aid, gid) in exact]
+            if direct or matches:
+                allowed = {direct} if direct else set(matches)
+                candidates = [c for c in candidates if c.id in allowed] if len(allowed) == 1 else []
+            else:
+                candidates = [c for c in candidates if isinstance(c.id, int) or c.id == f"rd:{aid}:None"]
+        if not candidates:
+            unallocated += volume
+            continue
+        total = sum(c.volume or 0 for c in candidates)
+        for row in candidates:
+            poured[row.id] += volume * (row.volume / total if total else 1 / len(candidates))
+    # Rebuild detached display rows, leaving the persisted Excel recalc untouched.
+    for key, row in row_by_id.items():
+        attrs = {c.key: getattr(row, c.key) for c in ConcreteStructure.__table__.columns}
+        attrs.update(album=row.album, section=row.section, poured_volume=round(poured[key], 3))
+        row_by_id[key] = ConcreteStructure(**attrs)
+    return list(row_by_id.values()), round(unallocated, 2)

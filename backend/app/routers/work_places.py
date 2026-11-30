@@ -42,7 +42,9 @@ from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services import album_import, album_constructions
 from ..services.site_catalog import lock_catalog, new_reference, normalize
 from ..services.excel_history import tree_history
-from ..services.rebar import normalize_album_code
+from ..services.concrete import concrete_view
+from ..services.rebar import normalize_album_code, rebar_view
+from ..services.work_location import section_for
 
 router = APIRouter(tags=["work-places"])
 DbDep = Annotated[Session, Depends(get_db)]
@@ -298,15 +300,14 @@ def _album_stats_map(db: Session, album_ids: list[int]) -> dict[int, dict]:
     if not album_ids:
         return {}
     ids = tuple(album_ids)
-    concrete = dict(db.execute(
-        select(ConcreteStructure.album_id, func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
-        .where(ConcreteStructure.album_id.in_(ids)).group_by(ConcreteStructure.album_id)).all())
-    rebar_pos = dict(db.execute(
-        select(RebarPosition.album_id, func.count(RebarPosition.id))
-        .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id)).all())
-    rebar_w = dict(db.execute(
-        select(RebarPosition.album_id, func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
-        .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id)).all())
+    concrete, rebar_pos, rebar_w = {}, {}, {}
+    for row in concrete_view(db)[0]:
+        if row.album_id in ids:
+            concrete[row.album_id] = concrete.get(row.album_id, 0) + (row.volume or 0)
+    for row in rebar_view(db):
+        if row.album_id in ids:
+            rebar_pos[row.album_id] = rebar_pos.get(row.album_id, 0) + 1
+            rebar_w[row.album_id] = rebar_w.get(row.album_id, 0) + (row.planned_weight or 0)
     boq_lines = dict(db.execute(
         select(AlbumWorkItem.album_id, func.count(AlbumWorkItem.id))
         .where(AlbumWorkItem.album_id.in_(ids), AlbumWorkItem.is_active.is_(True))
@@ -357,6 +358,12 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
 
     stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
     history = tree_history(db, site.id, albums) if with_stats else {}
+    section_concrete = {}
+    if with_stats:
+        for row in concrete_view(db)[0]:
+            section = section_for(row)
+            if section:
+                section_concrete[section.id] = section_concrete.get(section.id, 0) + (row.volume or 0)
     # факты/объём по зонам (для веток)
     zone_stats: dict[int, dict] = {}
     if with_stats:
@@ -409,9 +416,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
                 keys = set().union(*(x.keys() for x in material_stats)) - {"has_history"}
                 n["excel_history"] = {k: round(sum(x.get(k, 0) for x in material_stats), 3) for k in keys}
             n["albums_count"] = len(kids)
-            n["concrete_volume"] = round(float(db.scalar(
-                select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
-                .where(ConcreteStructure.section_id == s.id)) or 0), 2)
+            n["concrete_volume"] = round(section_concrete.get(s.id, 0), 2)
         return n
 
     def zone_node(z: Zone) -> dict:
@@ -472,7 +477,9 @@ def _album_boq(db: Session, album_id: int) -> list[dict]:
 def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     """Альбом РД: краткая информация + ведомость объёмов работ (план/факт)."""
     a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
-    d = album_dict(a, db)
+    d = album_dict(a)
+    d.update({key: value for key, value in _album_stats_map(db, [aid])[aid].items()
+              if key in ("concrete_volume", "rebar_positions", "rebar_planned")})
     d["boq"] = _album_boq(db, aid)
     d["materials"] = _album_materials(db, aid)
     d["constructions"] = album_constructions.choices(db, album_id=aid)
