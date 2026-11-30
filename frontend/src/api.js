@@ -134,6 +134,31 @@ export async function download(path, params, fallbackName = 'выгрузка.xl
   return name;
 }
 
+/* Открываем вкладку сразу по нажатию, затем получаем форму с авторизацией. */
+export async function openPrint(path) {
+  const tab = window.open('', '_blank');
+  if (!tab) throw new Error('Разрешите всплывающие окна для печати отчёта');
+  tab.opener = null;
+  try {
+    const { blob } = await request(path, { raw: true });
+    if (tab.closed) return;
+    const html = await blob.text();
+    if (tab.closed) return;
+    tab.document.open();
+    tab.document.write(html);
+    tab.document.close();
+    // Печатная форма содержит inline-обработчик, который блокируется CSP приложения.
+    const button = tab.document.querySelector('.toolbar button');
+    if (button) {
+      button.removeAttribute('onclick');
+      button.addEventListener('click', () => tab.print());
+    }
+  } catch (e) {
+    tab.close();
+    throw e;
+  }
+}
+
 /* Форматирование чисел/дат в русской локали (как в формах заказчика). */
 export const nf = (v, digits = 2) => {
   const n = Number(v || 0);

@@ -5,7 +5,7 @@
 форма выводится только на русском языке. Одна таблица смены, в которой
 ПОД каждой работой идут её подпозиции-детали (арматура) и привязанные
 к работе материалы; справа — список рабочих с матрицей занятости по
-номерам работ и примечания; внизу — «Сумма часов за смену»,
+номерам работ; внизу — «Сумма часов за смену»,
 «По карнету» и подпись прораба.
 
 Состав формы (по требованию заказчика):
@@ -17,7 +17,7 @@
   * отраб. часы за смену;
   * матрица занятости рабочих по номерам работ (при >10 работ продолжается
     на том же листе — без ограничения в 10 колонок);
-  * всего часов, специальность;
+  * всего часов;
   * техника с гос. номером и машино-часами (и простоем);
   * сумма часов; блок «Итоги под каждый вид работ» ИСКЛЮЧЁН из формы;
   * подписи прораба и начальника участка.
@@ -270,10 +270,9 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     set_landscape_a4(ws)
 
     items = list(report.work_items)
-    has_matrix = bool(items)
-    matrix_first = 1 + (1 if has_matrix else 0)   # сквозная нумерация + колонка ФИО
-    n_cols = max(6, matrix_first + len(items) + 1)  # №, работа, объём, ед., ч + матрица + всего
-    n_cols = max(n_cols, 8)                        # справа — примечания
+    present = [rc for rc in (report.rollcall or []) if rc.present]
+    has_matrix = bool(items or present)
+    n_cols = max(8, 7 + len(items))  # пять колонок работ, ФИО, работы и всего
 
     # --- предварительный сбор текстов формы (для расчёта ширины колонок:
     # текст должен целиком помещаться в ячейку/объединённые ячейки) --------
@@ -294,15 +293,13 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
                        for m in loose_materials]
 
     worker_names: dict[int, str] = {}
-    worker_specs: dict[int, str] = {}
+    for rc in present:
+        worker_names[rc.worker_id] = rc.worker.full_name if rc.worker else f"#{rc.worker_id}"
     if has_matrix:
         for item in items:
             for ww in list(item.workers or []):
                 worker_names[ww.worker_id] = (ww.worker.full_name if ww.worker
                                               else f"#{ww.worker_id}")
-                spec = (ww.worker.speciality.name if ww.worker and ww.worker.speciality else "") or \
-                       (ww.worker.position.name if ww.worker and ww.worker.position else "")
-                worker_specs[ww.worker_id] = spec
 
     # ширина колонок по реальному содержимому (Arial-метрики), с последующей
     # подгонкой суммарной ширины под лист A4 (альбомная ориентация)
@@ -323,13 +320,10 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         widths += [5.0] * len(items)                                                # номера работ
         widths.append(_w(["К-во отработанных часов", "ИТОГО машино-часов"],
                          minimum=9.0, maximum=12.0))                                # всего часов
-        widths.append(_w(list(worker_specs.values()) + ["Специальность рабочих"],
-                         minimum=12.0, maximum=24.0))                               # специальность
         # колонки «использованная техника» и «машино-часы» из таблицы смены
         # ИСКЛЮЧЕНЫ: дублирование информации по технике устранено — все
         # данные о технике выводятся только внизу формы (раздел
         # «2. Работа строительной техники»), как в эталонном бланке.
-        widths.append(_w(["Примечания"], minimum=12.0, maximum=24.0))               # примечания
     while len(widths) < n_cols:
         widths.append(12)
     # форматирование под печать A4 (landscape): суммарная ширина колонок не
@@ -419,7 +413,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         # устранено — все данные о технике выводятся только один раз, внизу
         # формы (раздел «2. Работа строительной техники»).
         headers += ["Список рабочих"] + [str(i) for i in range(1, len(items) + 1)] \
-                   + ["К-во отработанных часов", "Специальность рабочих", "Примечания"]
+                   + ["К-во отработанных часов"]
     for i, h in enumerate(headers, start=1):
         # шапки колонок — однострочные: кегль подбирается под ширину колонки,
         # текст целиком помещается в ячейку без переноса частей слов
@@ -428,13 +422,9 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     ws.row_dimensions[r].height = 24
     r += 1
 
-    hours_by_worker: dict[int, dict[int, float]] = {}   # worker_id → {номер работы: часы}
-    worker_names: dict[int, str] = {}
-    worker_specs: dict[int, str] = {}
+    hours_by_worker: dict[int, dict[int, float]] = {rc.worker_id: {} for rc in present}
     total_hours = 0.0
     no = 0
-    # правые колонки (техника) заполняются после основного тела таблицы
-    machinery_start_row = None
 
     for item in items:
         no += 1
@@ -499,11 +489,10 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             r += 1
 
         # исполнители работы → матрица занятости
-        # (ФИО и специальность собраны заранее — см. расчёт ширины колонок)
+        # ФИО собраны заранее — см. расчёт ширины колонок.
         for ww in list(item.workers or []):
             per = hours_by_worker.setdefault(ww.worker_id, {})
             per[no] = per.get(no, 0.0) + float(ww.hours or 0)
-        # табель (перекличка) — часы без привязки к работе попадают в «всего часов»
         total_hours += hours
 
     # материалы без привязки к работе — общим списком после работ
@@ -535,9 +524,6 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             for c in range(6 + len(items) + 1, n_cols + 1):
                 _style(ws.cell(row=r, column=c, value=None))
             _style(ws.cell(row=r, column=7 + len(items), value=fmt_num(row_total, 1)), align=CENTER, font=BODY_BOLD)
-            _put(ws, r, 8 + len(items), worker_specs.get(wid, ""),
-                 align=LEFT, font=SMALL_FONT,
-                 avail_width=widths[7 + len(items)])
             # высота под однострочный ФИО (перенос слов в ячейке исключён)
             ws.row_dimensions[r].height = 14.0
             r += 1
@@ -554,7 +540,6 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
                    font=BODY_BOLD, align=CENTER, fill=TOTAL_FILL)
         _style(ws.cell(row=r, column=7 + len(items), value=fmt_num(col_sum, 1)),
                font=BODY_BOLD, align=CENTER, fill=TOTAL_FILL)
-        _style(ws.cell(row=r, column=8 + len(items), value=None), fill=TOTAL_FILL)
         r += 1
 
     # «2. Итоги под каждый вид работ» — блок исключён из формы по требованию

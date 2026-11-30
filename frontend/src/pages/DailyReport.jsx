@@ -7,7 +7,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link , useSearchParams } from 'react-router-dom';
-import { del, download, get, isOffline, nf, patch, post, todayIso, errText, dt } from '../api';
+import { del, download, get, isOffline, nf, openPrint, patch, post, todayIso, errText, dt } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { useI18n } from '../i18n';
 import { useRefs, useWorkerSearch } from '../data';
@@ -643,6 +643,7 @@ export default function DailyReport() {
 
   const exportFile = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
     .then((n) => toast(`Файл сохранён: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
+  const printReport = () => openPrint(`/api/reports/${rid}/print`).catch((e) => toast(errText(e), 'err'));
 
   return (
     <div>
@@ -712,7 +713,7 @@ export default function DailyReport() {
             <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
               {t('report.printform')}
             </Btn>
-            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')} icon="🖨">
+            <Btn kind="ghost" onClick={printReport} icon="🖨">
               {t('common.print')}
             </Btn>
           </>
@@ -1091,7 +1092,7 @@ export default function DailyReport() {
                 <Btn kind="ghost" onClick={() => exportFile('full.xlsx', 'otchet-polnyy.xlsx')}>Полный отчёт (XLSX)</Btn>
                 <Btn kind="ghost" onClick={() => exportFile('machinery.xlsx', 'mashino-chasy.xlsx')}>Машино-часы (XLSX)</Btn>
                 <Btn kind="ghost" onClick={() => exportFile('timesheet.xlsx', 'tabel.xlsx')}>Табель (XLSX)</Btn>
-                <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать (A4)</Btn>
+                <Btn kind="ghost" onClick={printReport}>Печать (A4)</Btn>
               </div>
             </div>
           </div>

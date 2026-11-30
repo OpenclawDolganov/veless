@@ -2,7 +2,7 @@
  * выгрузки в Excel и печать A4. */
 import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { download, dt, get, nf, post, errText } from '../api';
+import { download, dt, get, nf, openPrint, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
   Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
@@ -44,6 +44,7 @@ export default function ReportDetail() {
   };
   const file = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
     .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
+  const printReport = () => openPrint(`/api/reports/${rid}/print`).catch((e) => toast(errText(e), 'err'));
 
   const pending = [
     ...d.work_items.filter((row) => row.review_status === 'pending').map((row) => ({
@@ -65,7 +66,7 @@ export default function ReportDetail() {
             <Badge kind={KIND[d.status]}>{d.status_title}</Badge>
             <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
             <Btn icon="⬇" onClick={() => file('shift.xlsx', 'otchet-za-smenu.xlsx')}>Отчёт за смену (XLSX)</Btn>
-            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать A4</Btn>
+            <Btn kind="ghost" onClick={printReport}>Печать A4</Btn>
             {d.can_edit && (
               <Btn kind="primary" onClick={() => nav(`/daily-report?date=${d.report_date}&shift=${d.shift}`)}>
                 Редактировать
@@ -188,7 +189,7 @@ export default function ReportDetail() {
             <Btn kind="ghost" onClick={() => file('full.xlsx', 'otchet-polnyy.xlsx')}>Полный отчёт</Btn>
             <Btn kind="ghost" onClick={() => file('machinery.xlsx', 'mashino-chasy.xlsx')}>Машино-часы</Btn>
             <Btn kind="ghost" onClick={() => file('timesheet.xlsx', 'tabel.xlsx')}>Табель</Btn>
-            <Btn kind="ghost" onClick={() => window.open(`/api/reports/${rid}/print`, '_blank')}>Печать</Btn>
+            <Btn kind="ghost" onClick={printReport}>Печать</Btn>
           </div>
           <div className="tiny muted" style={{ marginTop: 8 }}>
             Форма «Отчёт за смену» — мастер-шаблон заказчика: сквозная нумерация, субпозиции в кг,

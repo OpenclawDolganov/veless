@@ -4,7 +4,7 @@
 («отчёт Терзич Горан 19.06.26.xlsx»): двухязычные шапки колонок
 (сербохорватский / русский), одна таблица смены, в которой под каждой
 работой идут её детали (арматура) и привязанные материалы, справа —
-список рабочих с матрицей занятости по номерам работ и примечания;
+список рабочих с матрицей занятости по номерам работ;
 внизу — «Укупно сати за смену / Сумма часов за смену», блок техники
 «2. Работа строительной техники» и подпись прораба.
 
@@ -59,6 +59,7 @@ th { background: #1f3b57; color: #fff; font-size: 6.5pt; text-align: center; fon
      line-height: 1.12; }
 th .hr { display: block; opacity: .75; font-weight: 400; font-style: italic; }
 td.n { text-align: right; } td.c { text-align: center; }
+td.worker-name { white-space: normal; }
 .hdr { table-layout: auto; }
 .hdr td { background: #dce6f1; font-weight: 700; }
 .hdr td.v { background: #fff; font-weight: 400; }
@@ -165,12 +166,12 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     for it in items:
         for w in it["workers"]:
             matrix.setdefault(w["worker_id"], {})[it["no"]] = float(w["hours"] or 0)
-            worker_info[w["worker_id"]] = {"name": w["full_name"], "spec": w.get("speciality") or ""}
+            worker_info[w["worker_id"]] = {"name": w["full_name"]}
     # рабочие переклички тоже попадают в «Списак радника» (как в эталоне)
     for rc in d["rollcall"]:
         if rc["present"]:
             worker_info.setdefault(rc["worker_id"],
-                                   {"name": rc["full_name"], "spec": rc.get("speciality") or ""})
+                                   {"name": rc["full_name"]})
             matrix.setdefault(rc["worker_id"], {})
             if not matrix[rc["worker_id"]]:
                 matrix[rc["worker_id"]][0] = 0.0   # заглушка, строка без часов
@@ -219,7 +220,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
 
     # ------------------------------------------------------------------ #
     # единая таблица смены (как в эталоне): работы + детали + материалы,
-    # справа — список рабочих, матрица занятости и примечания.
+    # справа — список рабочих и матрица занятости.
     # Колонки техники из этой таблицы ИСКЛЮЧЕНЫ: данные о технике
     # выводятся только один раз — в блоке внизу формы («2. Работа
     # строительной техники»), дублирование устранено.
@@ -248,24 +249,19 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
                                          if (v := w["hours"])), key=len, default="0"), 8) + .2))
     w_worker = min(6.2, max(2.6, _text_w(longest_word(info["name"] for info in worker_info.values())
                                          or "Рабочий", 8) + .2))
-    w_spec = min(4.6, max(2.0, _text_w(longest_word(info["spec"] for info in worker_info.values())
-                                       or "Специальность", 7) + .2))
-    note_texts = [*(m.get("note") or "" for m in (d["machinery_items"] or [])),
-                  *(ri["label"] for it in items for ri in (it["rebar_items"] or []))]
-    w_note = min(5.2, max(2.2, _text_w(longest_word(note_texts) or "Примечание", 7) + .2))
     # колонка работ: ширина самого длинного слова в наименованиях
     w_work_min = max(2.4, _text_w(longest_word(f'{it["work_type"] or ""} {it["work_place"] or ""}'
                                                for it in items) or "Работа", 8) + .2)
-    fixed_cm = w_no + w_unit + w_vol + w_hrs + w_r + w_tot + w_worker + w_spec + w_note \
+    fixed_cm = w_no + w_unit + w_vol + w_hrs + w_r + w_tot + w_worker \
         + w_matrix * len(items)
     w_work = max(w_work_min, _PAGE_CM - fixed_cm)
     total_cm = fixed_cm + w_work
     if total_cm > _PAGE_CM:      # не влезает даже по минимуму — равномерно сжимаем
         scale = _PAGE_CM / total_cm
-        w_work, w_worker, w_spec, w_note = (w * scale for w in (w_work, w_worker, w_spec, w_note))
+        w_work, w_worker = (w * scale for w in (w_work, w_worker))
         w_matrix = max(0.5, w_matrix * scale)
-        total_cm = (fixed_cm - w_matrix * len(items)) + w_matrix * len(items) \
-            + w_work + w_worker + w_spec + w_note
+        total_cm = w_no + w_unit + w_vol + w_hrs + w_r + w_tot + w_worker \
+            + w_matrix * len(items) + w_work
 
     def pct(cm: float) -> str:
         return f"{cm / total_cm * 100:.2f}%"
@@ -280,9 +276,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
                  f'<th style="width:{pct(w_worker)}">{_bi("Списак радника", "Список рабочих")}</th>')
     for i in range(1, len(items) + 1):
         parts.append(f'<th style="width:{pct(w_matrix)}">{i}</th>')
-    parts.append(f'<th style="width:{pct(w_tot)}">{_bi("К-во отработанных часов", "")}</th>'
-                 f'<th style="width:{pct(w_spec)}">{_bi("Специальность рабочих", "")}</th>'
-                 f'<th style="width:{pct(w_note)}">{_bi("Коментари", "Примечания")}</th>')
+    parts.append(f'<th style="width:{pct(w_tot)}">{_bi("К-во отработанных часов", "")}</th>')
     parts.append("</tr></thead><tbody>")
 
     work_by_id = {it["id"]: it for it in items}
@@ -310,27 +304,25 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
         else:
             cells.append('<td></td><td></td><td></td><td></td><td></td>')
 
-        # правая часть — список рабочих + матрица занятости + примечания
+        # правая часть — список рабочих + матрица занятости
         if ridx < len(workers_sorted):
             wid, info = workers_sorted[ridx]
             per_work = {k: v for k, v in matrix.get(wid, {}).items() if k}
             total = sum(per_work.values())
-            cells.append(f'<td class="c">{ridx + 1}</td><td>{info["name"]}</td>')
+            cells.append(f'<td class="c">{ridx + 1}</td><td class="worker-name">{escape(info["name"])}</td>')
             for i in range(1, len(items) + 1):
                 v = per_work.get(i)
                 cells.append(f'<td class="c">{_f(v) if v else ""}</td>')
-            cells.append(f'<td class="c"><b>{_f(total) if total else ""}</b></td>'
-                         f'<td class="small">{info["spec"]}</td>'
-                         '<td></td>')
+            cells.append(f'<td class="c"><b>{_f(total) if total else ""}</b></td>')
         else:
             cells.append('<td></td><td></td>' + '<td></td>' * len(items)
-                         + '<td></td><td></td><td></td>')
+                         + '<td></td>')
         parts.append("<tr>" + "".join(cells) + "</tr>")
 
         # строки-детали текущей работы: арматура и привязанные материалы
         if ridx < len(items):
             it = items[ridx]
-            detail_cols = 7 + len(items) + 3
+            detail_cols = 8 + len(items)
             for k, ri in enumerate(it["rebar_items"] or [], start=1):
                 parts.append(f'<tr class="detail"><td class="c">{it["no"]}.{k}</td>'
                              f'<td colspan="{detail_cols - 1}">{ri["label"]}</td></tr>')
@@ -354,7 +346,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     parts.append('<tr class="total"><td></td><td colspan="4">Итого часов по работам</td>'
                  '<td></td><td></td>'
                  + "".join(f'<td class="c">{v}</td>' for v in col_totals)
-                 + f'<td class="c">{_f(grand)}</td><td colspan="2"></td></tr>')
+                 + f'<td class="c">{_f(grand)}</td></tr>')
     # «Итоги под каждый вид работ» из формы исключены: объём и часы уже
     # показаны в строке каждой работы, материалы — под своей работой.
     parts.append("</tbody></table>")
@@ -394,18 +386,16 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     # ---------------------------------------------- сумма часов и подписи
     t = d["totals"]
     total_shift_hours = max(t["work_hours"], t["timesheet_hours"], t["matrix_hours"])
-    n_tbl_cols = 10 + len(items)   # колонок в таблице смены (для точного colspan)
     parts.append(f'<table><tr class="sum">'
                  f'<td style="width:34%">Укупно сати за смену / '
                  f'Сумма часов за смену · СУММА ЧАСОВ ЗА СМЕНУ</td>'
                  f'<td class="c">{_f(t["work_hours"])}</td>'
-                 + "".join('<td></td>' for _ in range(len(items)))
-                 + f'<td class="c">{_f(max(t["matrix_hours"], t["timesheet_hours"]))}</td>'
-                 f'<td class="c" colspan="{n_tbl_cols - 8 - len(items)}">{_f(total_shift_hours)} ч</td></tr>'
+                 f'<td class="c">{_f(max(t["matrix_hours"], t["timesheet_hours"]))}</td>'
+                 f'<td class="c">{_f(total_shift_hours)} ч</td></tr>'
                  f'<tr><td class="small" colspan="2">Работы — {_f(t["work_hours"])} ч; '
                  f'табель (по карнету) — {_f(t["timesheet_hours"])} ч; матрица занятости — '
                  f'{_f(t["matrix_hours"])} ч; явка {t["brigade_present"]} из {t["brigade_total"]} чел.</td>'
-                 f'<td colspan="{n_tbl_cols - 2}" class="small">Техника — '
+                 f'<td colspan="2" class="small">Техника — '
                  f'{_f(t["machinery_hours"])} маш.-ч; простой {_f(t["idle_hours"])} ч '
                  f'(подробно — раздел «2. Работа строительной техники»)</td>'
                  f'</tr></table>')
