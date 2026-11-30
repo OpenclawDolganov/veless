@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date as _date
 from datetime import timedelta
 from typing import Annotated, Any
@@ -208,6 +209,7 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
     if zone_id:
         tree_albums = tree_albums.where(DrawingAlbum.section.has(Section.zone_id.in_(zone_branch(db, zone_id))))
     albums = list(db.scalars(tree_albums).all())
+    balance = defaultdict(float)
     plan = {}
     for row in rebar_view(db):
         bucket = plan.setdefault(row.album_id, [0, 0, 0, 0])
@@ -215,6 +217,7 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
         bucket[1] += row.manufactured_weight
         bucket[2] += row.installed_weight
         bucket[3] += 1
+        balance[row.album_id] += row.remaining_weight or 0
     period_rows = db.execute(
         select(RebarPosition.album_id, func.coalesce(func.sum(ShopRecord.weight), 0.0))
         .select_from(ShopRecord).outerjoin(RebarPosition, ShopRecord.position_id == RebarPosition.id)
@@ -238,7 +241,7 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
             "planned": round(p, 1),
             "manufactured": round(m, 1),
             "installed": round(i, 1),
-            "remaining": round(m - i, 1),
+            "remaining": round(balance[a.id], 1),
             "manufacture_percent": round(m / p * 100, 1) if p else 0.0,
             "install_percent": round(i / p * 100, 1) if p else 0.0,
             "period_weight": round(period.get(a.id, 0.0), 1),
@@ -249,7 +252,7 @@ def shop_progress(db: DbDep, user=Depends(current_user), date_from: str | None =
         "installed": round(sum(x["installed"] for x in items), 1),
         "period_weight": round(sum(x["period_weight"] for x in items), 1),
     }
-    totals["remaining"] = round(totals["manufactured"] - totals["installed"], 1)
+    totals["remaining"] = round(sum(x["remaining"] for x in items), 1)
     totals["manufacture_percent"] = round(totals["manufactured"] / totals["planned"] * 100, 1) \
         if totals["planned"] else 0.0
     totals["install_percent"] = round(totals["installed"] / totals["planned"] * 100, 1) \

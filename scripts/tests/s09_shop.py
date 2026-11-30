@@ -131,8 +131,8 @@ def body(s: Suite) -> None:
               "install_percent", "period_weight"):
         s.check(f"поле прогресса «{f}»", f in p0, str(list(p0.keys())))
     s.near("план по прогрессу = плану свода", pr["totals"]["planned"], PLAN_TOTAL, 1)
-    s.near("остаток = изготовлено − смонтировано", pr["totals"]["remaining"],
-           pr["totals"]["manufactured"] - pr["totals"]["installed"], 0.5)
+    s.near("остаток = проект − смонтировано", pr["totals"]["remaining"],
+           pr["totals"]["planned"] - pr["totals"]["installed"], 0.5)
     s.near("процент изготовления = изготовлено/план", pr["totals"]["manufacture_percent"],
            pr["totals"]["manufactured"] / pr["totals"]["planned"] * 100, 0.15)
     s.near("процент монтажа = смонтировано/план", pr["totals"]["install_percent"],
@@ -372,8 +372,8 @@ def body(s: Suite) -> None:
     pos_after = eng.get(f"/api/rebar/positions/{pid}").json()
     s.near("«изготовлено» по позиции выросло на вес записи", pos_after["manufactured_weight"],
            float(pos_full["manufactured_weight"]) + expect_w2, 0.6)
-    s.near("остаток позиции = изготовлено − смонтировано", pos_after["remaining_weight"],
-           float(pos_after["manufactured_weight"]) - float(pos_after["installed_weight"]), 0.1)
+    s.near("остаток позиции = проект − смонтировано", pos_after["remaining_weight"],
+           float(pos_after["planned_weight"]) - float(pos_after["installed_weight"]), 0.1)
 
     r3 = shop.patch(f"/api/rebar/shop/records/{rid}", json={
         "record_date": day.isoformat(), "position_id": pid, "count": 20, "length": 3.5,

@@ -49,15 +49,15 @@ def body(s: Suite) -> None:
     s.eq("записей журнала цеха", k["shop_records"], SHOP_RECORDS)
     s.near("изготовлено по журналу цеха, кг", k["shop_weight"], SHOP_WEIGHT, 0.5)
     s.near("изготовлено = журналу цеха", k["manufactured"], SHOP_WEIGHT, 0.5)
-    s.near("остаток = изготовлено − смонтировано", k["remaining"],
-           k["manufactured"] - k["installed"], 0.1)
+    s.near("остаток = проект − смонтировано", k["remaining"],
+           k["planned"] - k["installed"], 0.1)
     s.near("готовность = смонтировано/план", k["readiness"],
            k["installed"] / k["planned"] * 100, 0.05)
     s.near("готовность изготовления = изготовлено/план", k["manufacture_readiness"],
            k["manufactured"] / k["planned"] * 100, 0.05)
-    s.check("смонтировано ≥ 0 и ≤ изготовлено",
-            0 <= k["installed"] <= k["manufactured"] + 0.5, str(k["installed"]))
-    s.check("остаток на складе ≥ 0", k["remaining"] >= -0.5, str(k["remaining"]))
+    s.check("смонтировано ≥ 0",
+            0 <= k["installed"], str(k["installed"]))
+    s.check("остаток монтажа ≥ 0", k["remaining"] >= -0.5, str(k["remaining"]))
     for label, cl in (("прораб", pro), ("менеджер", mgr), ("админ", adm)):
         s.eq(f"kpi доступен ({label})", cl.get("/api/rebar/kpi").status_code, 200)
     s.eq("kpi без токена — 401", s.client().get("/api/rebar/kpi").status_code, 401)
@@ -77,8 +77,8 @@ def body(s: Suite) -> None:
     s.check("шифры альбомов нормализованы",
             all(CODE_RE.match(x["album_code"] or "") for x in al["items"]),
             str([x["album_code"] for x in al["items"] if not CODE_RE.match(x["album_code"] or "")]))
-    s.check("остаток = изготовлено − смонтировано (по альбомам)",
-            all(abs(float(x["remaining"]) - (float(x["manufactured"]) - float(x["installed"])))
+    s.check("остаток = проект − смонтировано (по альбомам)",
+            all(abs(float(x["remaining"]) - (float(x["planned"]) - float(x["installed"])))
                 < 0.15 for x in al["items"]))
     s.check("готовность = смонтировано/план (по альбомам)",
             all(abs(float(x["readiness"])
@@ -119,8 +119,8 @@ def body(s: Suite) -> None:
     s.near("план по всем позициям = KPI", p0["totals"]["planned"], k["planned"], 1)
     s.near("изготовлено по позициям ≤ журналу цеха", p0["totals"]["manufactured"],
            k["manufactured"], diff + 1)
-    s.near("остаток по позициям = изготовлено − смонтировано", p0["totals"]["remaining"],
-           p0["totals"]["manufactured"] - p0["totals"]["installed"], 0.5)
+    s.near("остаток по позициям = проект − смонтировано", p0["totals"]["remaining"],
+           p0["totals"]["planned"] - p0["totals"]["installed"], 0.5)
     b0 = p0["items"][0]
     for f in ("id", "album_code", "album_id", "album_name", "section", "section_id", "construct",
               "element", "position_no", "diameter", "grade", "length", "total_count",
@@ -236,8 +236,8 @@ def body(s: Suite) -> None:
             str([(x["diameter"], x["weight_per_meter"]) for x in mt["items"]][:4]))
     m16 = next(x for x in mt["items"] if float(x["diameter"]) == 16 and x["grade"] == "А500")
     s.near("Ø16 А500 — 1,578 кг/м", m16["weight_per_meter"], 1.578, 0.001)
-    s.check("остаток материала = изготовлено − смонтировано",
-            all(abs(float(x["remaining"]) - (float(x["manufactured"]) - float(x["installed"])))
+    s.check("остаток материала = проект − смонтировано",
+            all(abs(float(x["remaining"]) - (float(x["planned"]) - float(x["installed"])))
                 < 0.15 for x in mt["items"]))
     s.near("план по материалам = плану свода", sum(float(x["planned"]) for x in mt["items"]),
            k["planned"], 1)

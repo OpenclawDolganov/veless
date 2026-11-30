@@ -194,12 +194,12 @@ def body(s):
         def get(path, **params):
             return eng.get("/api/" + path, params=params).raise_for_status().json()
         positions = get("rebar/positions", album_id=aid)
-        s.eq("свод арматуры: проект, выпуск, монтаж и склад", positions["totals"],
-             {"planned": 300, "manufactured": 30, "installed": 20, "remaining": 10, "pieces": 0})
+        s.eq("свод арматуры: проект, выпуск, монтаж и остаток монтажа", positions["totals"],
+             {"planned": 300, "manufactured": 30, "installed": 20, "remaining": 280, "pieces": 0})
         stock = get("rebar/stock/kpi", album_id=aid)
         s.eq("склад читает те же массы и дробные штуки", [stock[k] for k in
              ("planned_weight", "manufactured_weight", "installed_weight", "remaining_weight", "installed_count")],
-             [300, 30, 20, 10, 10.1])
+             [300, 30, 20, 280, 10.1])
         shop = get("rebar/shop/records", **params)
         s.eq("журнал цеха фильтрует историю по дате и ветке", [r["weight"] for r in shop["items"]], [30])
         s.eq("график цеха совпадает с журналом", get("rebar/shop/dynamics", **params)["totals"]["weight"], 30)
@@ -227,7 +227,7 @@ def body(s):
             "rebar_items": [{"position_id": pid, "count": 2, "length": 2, "weight_per_meter": 3}]})
         if s.status("ручной монтаж использует идентификатор импортированной позиции", manual, 201):
             s.eq("веб-монтаж заменил пересечение, выпуск сохранился", get("rebar/positions", album_id=aid)["totals"],
-                 {"planned": 300, "manufactured": 30, "installed": 12, "remaining": 18, "pieces": 0})
+                 {"planned": 300, "manufactured": 30, "installed": 12, "remaining": 288, "pieces": 0})
             s.eq("древо читает тот же монтаж", tree()[f"album:{aid}"]["excel_history"]["rebar_install_total"], 12)
         rebar_rows = journal("rebar")["rows"]
         install = next(r for r in rebar_rows if r["stream"] == "rebar_install")

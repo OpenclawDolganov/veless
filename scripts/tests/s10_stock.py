@@ -55,6 +55,7 @@ def body(s: Suite) -> None:
     if not s.status("GET /api/rebar/stock/kpi 200", r, 200):
         return
     k = r.json()
+    s.eq("складской остаток неизвестен без приходов и выдач", k["stock_weight"], None)
     rk = eng.get("/api/rebar/kpi").json()
     s.eq("позиций на складе", k["positions"], POSITIONS)
     s.near("план, кг", k["planned_weight"], PLAN_TOTAL, 1)
@@ -63,12 +64,12 @@ def body(s: Suite) -> None:
     s.near("изготовлено = KPI свода армирования", k["manufactured_weight"],
            rk["manufactured"], 0.5)
     s.near("смонтировано = KPI свода армирования", k["installed_weight"], rk["installed"], 0.5)
-    s.near("остаток = изготовлено − смонтировано", k["remaining_weight"],
-           k["manufactured_weight"] - k["installed_weight"], 0.2)
-    s.near("остаток в штуках = изготовлено − смонтировано", k["remaining_count"],
-           k["manufactured_count"] - k["installed_count"], 0.2)
-    s.near("% монтажа = смонтировано/изготовлено", k["install_percent"],
-           k["installed_weight"] / k["manufactured_weight"] * 100, 0.05)
+    s.near("остаток = проект − смонтировано", k["remaining_weight"],
+           k["planned_weight"] - k["installed_weight"], 0.2)
+    s.near("остаток в штуках = проект − смонтировано", k["remaining_count"],
+           k["planned_count"] - k["installed_count"], 0.2)
+    s.near("% монтажа = смонтировано/проект", k["install_percent"],
+           k["installed_weight"] / k["planned_weight"] * 100, 0.05)
     s.near("% плана = смонтировано/план", k["plan_percent"],
            k["installed_weight"] / k["planned_weight"] * 100, 0.05)
     s.eq("непривязанных записей цеха", k["unlinked"]["records"], UNLINKED_RECORDS)
@@ -118,14 +119,14 @@ def body(s: Suite) -> None:
                 for x in sec["rows"]),
             str([(x["title"], x["manufactured_weight"],
                   [c["manufactured_weight"] for c in x["children"]]) for x in sec["rows"]][:2]))
-    s.check("остаток = изготовлено − смонтировано (секции)",
+    s.check("остаток = проект − смонтировано (секции)",
             all(abs(float(x["remaining_weight"])
-                    - (float(x["manufactured_weight"]) - float(x["installed_weight"]))) < 0.2
+                    - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in sec["rows"]))
     s.check("% монтажа согласован (секции)",
             all(abs(float(x["install_percent"])
-                    - (float(x["installed_weight"]) / float(x["manufactured_weight"]) * 100
-                       if float(x["manufactured_weight"]) else 0)) < 0.05 for x in sec["rows"]))
+                    - (float(x["installed_weight"]) / float(x["planned_weight"]) * 100
+                       if float(x["planned_weight"]) else 0)) < 0.05 for x in sec["rows"]))
     s.near("план по секциям = плану склада", sec["total"]["planned_weight"],
            k["planned_weight"], 1)
     s.near("изготовлено по позициям + непривязанное = KPI",
@@ -158,9 +159,9 @@ def body(s: Suite) -> None:
            k["planned_weight"], 1)
     s.near("изготовлено по альбомам = разрезу секций", alb["total"]["manufactured_weight"],
            sec["total"]["manufactured_weight"], 0.5)
-    s.check("остаток = изготовлено − смонтировано (альбомы)",
+    s.check("остаток = проект − смонтировано (альбомы)",
             all(abs(float(x["remaining_weight"])
-                    - (float(x["manufactured_weight"]) - float(x["installed_weight"]))) < 0.2
+                    - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in alb["rows"]))
     ra_sum = eng.get("/api/rebar/albums").json()
     s.near("изготовлено по альбомам = своду армирования", alb["total"]["manufactured_weight"],
@@ -222,9 +223,9 @@ def body(s: Suite) -> None:
            k["planned_weight"], 1)
     s.near("изготовлено по позициям = журналу без непривязанных",
            pos["total"]["manufactured_weight"], SHOP_WEIGHT - UNLINKED_WEIGHT, 1)
-    s.check("остаток = изготовлено − смонтировано (позиции)",
+    s.check("остаток = проект − смонтировано (позиции)",
             all(abs(float(x["remaining_weight"])
-                    - (float(x["manufactured_weight"]) - float(x["installed_weight"]))) < 0.2
+                    - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in pos["rows"]))
 
     # ------------------------------------------------------------------ #
@@ -306,8 +307,8 @@ def body(s: Suite) -> None:
     after = eng.get("/api/rebar/stock/kpi").json()
     s.near("изготовлено на складе выросло", after["manufactured_weight"],
            before["manufactured_weight"] + w10, 0.6)
-    s.near("остаток вырос на выпущенный вес", after["remaining_weight"],
-           before["remaining_weight"] + w10, 0.6)
+    s.near("выпуск не меняет остаток монтажа", after["remaining_weight"],
+           before["remaining_weight"], 0.6)
     row_after = next(x for x in eng.get("/api/rebar/stock/cuts/position").json()["rows"]
                      if x["key"] == str(pid))
     s.near("изготовлено по позиции выросло", row_after["manufactured_weight"],
@@ -373,10 +374,10 @@ def body(s: Suite) -> None:
         txt = _texts(wb["Склад"])
         s.check(f"заголовок разреза ({cut})", any(TITLES[cut] in t for t in txt), str(txt[:3]))
         s.check(f"в файле правило остатка ({cut})",
-                any("изготовлено цехом" in t.lower() for t in txt), str(txt[:4]))
+                any("проект − смонтировано" in t.lower() for t in txt), str(txt[:4]))
         s.check(f"шапка колонок ({cut})",
                 all(h in txt for h in ("План, кг", "Изготовлено, кг", "Смонтировано, кг",
-                                       "Остаток, кг", "% монтажа", "% плана")), str(txt[:14]))
+                                       "Остаток монтажа, кг", "% монтажа", "% плана")), str(txt[:14]))
         s.check(f"строка ИТОГО ({cut})", "ИТОГО" in txt)
         s.check(f"выпуск без привязки вынесен отдельно ({cut})",
                 any("без привязки" in t for t in txt),

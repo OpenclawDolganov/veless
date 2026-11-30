@@ -23,7 +23,7 @@ export function useWorkLocations(siteId, skip = false) {
 }
 
 export function WorkLocation({ value = '', onChange, placeholder = 'Все ветки', disabled, siteId,
-  currentIds, currentPath, sharedTree, filter = false, ...props }) {
+  currentIds, currentPath, sharedTree, filter = false, albumsOnly = false, ...props }) {
   const ownTree = useWorkLocations(siteId, !!sharedTree);
   const tree = sharedTree || ownTree;
   const data = tree.data || {};
@@ -50,7 +50,7 @@ export function WorkLocation({ value = '', onChange, placeholder = 'Все ве�
       {value && (mismatch || !current) && (
         <option value={shownValue} disabled>{currentPath || 'Текущее место вне доступных веток'}</option>
       )}
-      {options.map((node) => <option key={node.key} value={node.key}>{node.title}</option>)}
+      {options.filter((node) => !albumsOnly || node.type === 'album').map((node) => <option key={node.key} value={node.key}>{node.title}</option>)}
     </Select>
   );
 }

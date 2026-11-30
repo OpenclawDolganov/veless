@@ -8,7 +8,7 @@ from .site_catalog import normalize
 
 _MATERIAL_NAMES = {
     "concrete": re.compile(r"(?<![\w-])бетон(?:а|ом|у|ы)?\b"),
-    "rebar": re.compile(r"(?<![\w-])арматур(?:а|ы|у|ой)\b"),
+    "rebar": re.compile(r"(?<![\w-])арматур(?:а|ы|у|ой|ная деталь)\b"),
 }
 _UNIT_FACTORS = {
     "concrete": {"м3": 1, "m3": 1},

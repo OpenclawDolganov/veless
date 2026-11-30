@@ -54,7 +54,13 @@ deploy/             прод на Ubuntu: veles.service (systemd), nginx-veles.c
   возвратов, метки времени отправки/проверки.
 * **Бетон и арматура**: `concrete_structures` (253 конструкции/267 работ в демо),
   `rebar_positions` (2 018 позиций, 18 альбомов), `shop_records` (журнал цеха,
-  503 записи), складской остаток = изготовлено − смонтировано (4 разреза).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6cfd1f7b78920586ca46a4d2889679328208c57fd337574611ba181da2ae1c1a -->
+
+  503 записи); изготовление и монтаж учитываются отдельно в четырёх разрезах. Остаток монтажа = проект − монтаж по позициям с планом. Фактический складской остаток требует учёта приходов и выдач.
+
+<!-- /coderabbit-ai-generated:v1 -->
 * **Сервис**: `notifications`, `audit_log`, `photos` (архив), `report_templates`,
   `report_schedules`, `report_deliveries`.
 

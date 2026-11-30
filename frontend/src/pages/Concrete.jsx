@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { download, get, nf, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
+import SpecialtyPlanForm from '../components/SpecialtyPlanForm';
 import { WorkLocation, placeValue } from '../components/WorkLocation';
 import {
   Badge, Bar, Btn, Card, Check, Field, Input, Kpi, Loading, Notice, PageHeader,
@@ -17,6 +18,7 @@ export default function Concrete() {
   const [search, setSearch] = useState('');
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [planForm, setPlanForm] = useState(false);
 
   const summary = useLoad(() => get('/api/concrete/summary', { by }), [by]);
   const list = useLoad(() => get('/api/concrete', {
@@ -95,7 +97,8 @@ export default function Concrete() {
         )}
       </Card>
 
-      <Card title="Конструкции" subtitle="Марки бетона, объёмы и прогресс по каждой конструкции">
+      <Card title="Конструкции" subtitle="Марки бетона, объёмы и прогресс по каждой конструкции"
+        right={app.can.editRefs && <Btn icon="+" onClick={() => setPlanForm(true)}>Добавить конструкцию или бетон</Btn>}>
         <div className="filters">
           <Field label="Ветка древа объекта">
             <WorkLocation filter value={placeValue(place)} onChange={setPlace} />
@@ -139,6 +142,13 @@ export default function Concrete() {
           </>
         )}
       </Card>
+      {planForm && <SpecialtyPlanForm specialty="concrete" initialPlace={place} onClose={() => setPlanForm(false)}
+        onSaved={(aid, material) => {
+          setPlanForm(false);
+          if (material) { setPlace({ album_id: aid }); setSearch(''); setOnlyIncomplete(false); }
+          summary.reload(); list.reload();
+          toast(material ? 'Проектный объём сохранён' : 'Конструкция добавлена в альбом РД', 'ok');
+        }} />}
     </div>
   );
 }

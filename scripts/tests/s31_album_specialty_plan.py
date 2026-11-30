@@ -109,6 +109,39 @@ def body(s):
         }).raise_for_status()
         s.eq("удалённый материал исчезает из свода", get("rebar/positions", search=key)["total"], 0)
 
+        # Both specialist forms post to the album's real material plan.
+        plan_path = base + "/specialty-plan"
+        mark = uid("PLAN")
+        payload = {"kind": "concrete", "grade": "B45", "quantity": 7.25,
+                   "construction": {"name": "Плита " + mark, "designation": mark}}
+        s.status("прораб не может изменить проект", pro.post(plan_path, json=payload), 403)
+        s.status("ошибка материала откатывает создание конструкции",
+                 eng.post(plan_path, json={**payload, "grade": ""}), 422)
+        new_node = eng.post(plan_path, json=payload).raise_for_status().json()
+        new_id = new_node["id"]
+        s.eq("бетон из формы виден в своде", get("concrete", album_id=aid, search=mark)["items"][0]["volume"], 7.25)
+        steel_plan = {"kind": "rebar", "grade": "A500", "diameter": 16,
+                      "quantity": 10, "construction_id": new_id}
+        eng.post(plan_path, json=steel_plan).raise_for_status()
+        s.status("повтор той же позиции не удваивает план", eng.post(plan_path, json=steel_plan), 409)
+        eng.post(plan_path, json={"kind": "detail", "name": "Каркас " + mark,
+                                "quantity": 25, "construction_id": new_id}).raise_for_status()
+        s.eq("арматура и деталь видны в своде", sorted(row["planned_weight"] for row in
+             get("rebar/positions", album_id=aid, search=mark)["items"]), [10, 25])
+        card = get(f"work-places/albums/{aid}")
+        plan = [row for row in card["materials"] if row["construction_id"] == new_id]
+        s.eq("в карточке три редактируемые плановые позиции", sorted(row["planned_quantity"] for row in plan),
+             [7.25, 10, 25])
+        detail_plan = next(row for row in plan if row["planned_quantity"] == 25)
+        eng.put(base + "/materials", json={"item_id": detail_plan["id"], "material_id": detail_plan["material_id"],
+                "construction_id": new_id, "planned_quantity": 30}).raise_for_status()
+        s.eq("редактирование в дереве обновляет свод", get("rebar/positions", album_id=aid, search=mark)["totals"]["planned"], 40)
+        for row in plan:
+            eng.delete(base + f"/materials/{row['material_id']}", params={"construction_id": new_id}).raise_for_status()
+        eng.delete(base + f"/constructions/{new_id}").raise_for_status()
+        s.eq("удаление из альбома обновляет оба свода",
+             [len(get("concrete", album_id=aid, search=mark)["items"]), get("rebar/positions", album_id=aid, search=mark)["total"]], [0, 0])
+
 
 if __name__ == "__main__":
     sys.exit(run(Suite("s31", "Ведомость и факты в сводах"), body))

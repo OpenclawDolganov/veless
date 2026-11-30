@@ -158,9 +158,15 @@ def concrete_view(db):
     rows = [row for row in rows if row.album_id not in planned_albums]
     imported_albums = {row.album_id for row in rows}
     # Legacy unscoped BOQ lines and the Excel takeoff can represent the same album plan.
-    excel_scopes = {(r.album_id, r.scope_id) for r in excel_rows}
+    excel_scopes = {(r.album_id, r.scope_id) for r in excel_rows if r.volume is not None}
+    excel_marks = {(r.album_id, r.scope_id, normalize(f"Бетон {r.mark or ''}"))
+                   for r in excel_rows if r.volume is not None}
     plans = [(album, plan, ref, qty) for album, plan, ref, qty in plan_rows(db, "concrete")
-             if (album.id not in planned_albums or (plan.construction_id and (album.id, plan.construction_id) not in excel_scopes)) and (not isinstance(plan, AlbumWorkItem)
+             if (album.id not in planned_albums or (plan.construction_id and (
+                 (album.id, plan.construction_id) not in excel_scopes or (
+                     not isinstance(plan, AlbumWorkItem)
+                     and (album.id, plan.construction_id, normalize(ref.name)) not in excel_marks))))
+             and (not isinstance(plan, AlbumWorkItem)
                  or plan.construction_id is not None or album.id not in imported_albums)]
     if not plans and not excel_rows:
         return rows, unallocated_volume(db, rows)
@@ -195,6 +201,10 @@ def concrete_view(db):
     for candidates, volume, aid, cid in allocation_groups(db, rows + excel_rows, include_scope=True):
         if aid in planned_albums:
             matched = [c for c in candidates if cid is not None and getattr(c, "scope_id", None) == cid]
+            if matched and (aid, cid) in exact:
+                # A construction with different marks in two sources needs a material-level fact.
+                unallocated += volume
+                continue
             if len(matched) == 1:
                 matched[0].poured_volume += volume
                 continue

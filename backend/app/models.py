@@ -584,8 +584,10 @@ class RebarPosition(Base):
     )
 
     @property
-    def remaining_weight(self) -> float:
-        return round(self.manufactured_weight - self.installed_weight, 3)
+    def remaining_weight(self) -> float | None:
+        if self.planned_weight is None:
+            return None
+        return round(self.planned_weight - self.installed_weight, 3)
 
 
 class ShopRecord(Base):

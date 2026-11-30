@@ -81,6 +81,7 @@ def albums_summary(db: DbDep, user=Depends(current_user)):
     """Свод по альбомам РД."""
     from collections import defaultdict
 
+    remaining = defaultdict(float)
     summary = defaultdict(lambda: [0, 0.0, 0.0, 0.0, 0.0])
     albums = {}
     for p in rebar_view(db):
@@ -91,6 +92,7 @@ def albums_summary(db: DbDep, user=Depends(current_user)):
         values[2] += p.manufactured_weight or 0
         values[3] += p.installed_weight or 0
         values[4] += p.total_count or 0
+        remaining[key] += p.remaining_weight or 0
         if p.album:
             albums[p.album_id] = p.album
     rows = [(*key, *values) for key, values in summary.items()]
@@ -107,7 +109,7 @@ def albums_summary(db: DbDep, user=Depends(current_user)):
             "planned": round(float(planned or 0), 1),
             "manufactured": round(float(man or 0), 1),
             "installed": round(float(inst or 0), 1),
-            "remaining": round(float(man or 0) - float(inst or 0), 1),
+            "remaining": round(remaining[aid, code], 1),
             "readiness": round(float(inst or 0) / float(planned or 1) * 100, 1) if planned else 0.0,
         })
     items.sort(key=lambda row: row["album_code"] or "")
@@ -213,7 +215,7 @@ def rebar_materials(db: DbDep, user=Depends(current_user)):
             "id": m.id, "name": m.name, "diameter": m.diameter, "grade": m.grade,
             "weight_per_meter": m.weight_per_meter,
             "planned": round(float(planned), 1), "manufactured": round(float(man), 1),
-            "installed": round(float(inst), 1), "remaining": round(float(man) - float(inst), 1),
+            "installed": round(float(inst), 1), "remaining": round(sum(p.remaining_weight or 0 for p in rows), 1),
             "is_active": m.is_active,
         })
     return {"items": out, "count": len(out)}
