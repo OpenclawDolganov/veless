@@ -27,8 +27,19 @@ const STATUSES = [
 
 const EMPTY_REBAR_SCOPE = { positions: [], materials: [] };
 const rebarWeight = (row) => row.position_id
-  ? Number(row.count || 0) * Number(row.length || 0) * Number(row.weight_per_meter || 0)
+  ? Math.round(Number(row.count || 0) * Number(row.length || 0) * Number(row.weight_per_meter || 0) * 1000) / 1000
   : Number(row.weight || 0);
+
+const rebarPositionLabel = (p) => [
+  p.position_no && `поз. ${p.position_no}`, p.element || p.construct,
+  [p.diameter && `Ø${p.diameter}`, p.grade].filter(Boolean).join(' '),
+  p.length != null && `${p.length} м`,
+].filter(Boolean).join(' · ');
+
+const newRebarRow = (p) => ({
+  position_id: p.id, count: 1, length: p.length, weight_per_meter: p.weight_per_meter,
+  title: [p.album_code, rebarPositionLabel(p)].filter(Boolean).join(' · '),
+});
 
 const STAGE_TITLES = {
   rollcall: 'Перекличка', works: 'Работы за смену', timesheet: 'Табель (часы)',
@@ -37,7 +48,7 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState, constructions }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
   const empty = {
     work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
@@ -67,18 +78,22 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
         rebar_items: (item.rebar_items || []).map((r) => ({
           position_id: r.position_id, count: r.count, length: r.length, weight: r.weight,
           weight_per_meter: r.weight_per_meter, title: r.title || [r.album_code, r.element || r.construct, r.position_no && `поз. ${r.position_no}`, r.diameter && `Ø${r.diameter}`, r.grade].filter(Boolean).join(' · '),
-        })),
+        })).concat(selectedRebar && !item.rebar_items?.some((r) => r.position_id === selectedRebar.id)
+          ? [newRebarRow(selectedRebar)] : []),
       });
     } else setF(empty);
     setPq(''); setPfound([]);
     // eslint-disable-next-line
-  }, [open, item]);
+  }, [open, item, selectedRebar]);
 
   const albumId = f.inherits_place ? reportAlbumId : f.album_id;
   const scopes = constructions.filter((r) => r.album_id === Number(albumId) && !r.is_group);
   const scopeMissing = !f.construction_id && (!!item?.construction_id || (!item && scopes.length > 0));
   const manual = f.mode === 'manual';
   const wt = !manual && entries.find((w) => w.id === Number(f.work_type_id));
+  const rebarKg = f.rebar_items.reduce((sum, row) => sum + rebarWeight(row), 0);
+  const rebarIncomplete = !manual && f.rebar_items.some((row) => row.position_id
+    && !(Number(row.length) > 0 && Number(row.weight_per_meter) > 0));
   const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
 
@@ -149,15 +164,13 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     };
   };
 
-  const rebarKg = f.rebar_items.reduce((sum, row) => sum + rebarWeight(row), 0);
-
   return (
     <Modal open={open} onClose={onClose} wide
       title={item ? `Работа №${item.no}: ${item.work_type}` : 'Новая работа за смену'}
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={scopeMissing || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
+          <Btn kind="primary" disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
             onClick={() => onSave(payload())}>Сохранить</Btn>
         </>
       )}>
@@ -230,7 +243,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
         <Area value={f.description} onChange={(e) => set('description', e.target.value)} />
       </Field>
 
-      {showRebar && (
+      {(showRebar || (!manual && f.rebar_items.length > 0)) && (
         <div className="card flat" style={{ marginBottom: 12 }}>
           <h4 style={{ marginBottom: 6 }}>Арматурные позиции (шт → кг)</h4>
           {f.construction_id && <>
@@ -255,13 +268,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
                     ...s,
                     rebar_items: s.rebar_items.some((r) => Number(r.position_id) === p.id)
                       ? s.rebar_items
-                      : [...s.rebar_items, {
-                        position_id: p.id, count: 1, length: p.length,
-                        weight_per_meter: p.weight_per_meter,
-                        title: `${p.album_code || ''} · ${p.element || p.construct || ''} · поз. ${p.position_no || '—'} · Ø${p.diameter || '—'} ${p.grade || ''} · ${p.length ?? '—'} м`,
-                      }],
+                      : [...s.rebar_items, newRebarRow(p)],
                   }))}>
-                  + поз. {p.position_no || "—"} · {p.element || p.construct || ""} · Ø{p.diameter || "—"} {p.grade || ""} · {p.length ?? "—"} м
+                  + {rebarPositionLabel(p)}
                 </button>
               ))}
             </div>
@@ -284,13 +293,13 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, length: e.target.value } : x)),
                 }))} />
-              <Num disabled={!r.position_id} style={{ width: 100 }} value={r.weight_per_meter ?? ''} title="кг/м"
+              <Num disabled={!r.position_id} style={{ width: 100 }} value={r.weight_per_meter ?? ''} min="0" title="кг/м"
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, weight_per_meter: e.target.value } : x)),
                 }))} />
               <span className="small mono nowrap">
-                = {nf(rebarWeight(r), 1)} кг
+                = {nf(rebarWeight(r), 3)} кг
               </span>
               <Btn sm kind="ghost" onClick={() => setF((s) => ({
                 ...s, rebar_items: s.rebar_items.filter((x, j) => j !== i),
@@ -298,10 +307,10 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
               }))}>✕</Btn>
             </div>
           ))}
+          {rebarIncomplete && <Notice kind="warn">Укажите длину и вес метра для позиций, где этих данных нет.</Notice>}
           {!!f.rebar_items.length && (
             <div className="small muted" style={{ marginTop: 6 }}>
-              Итого по позициям: <b>{nf(rebarKg, 1)} кг</b>. Если объём работы не указан,
-              сервер примет сумму веса как объём в кг.
+              Итого по позициям: <b>{nf(rebarKg, 3)} кг</b>.
             </div>
           )}
         </div>
@@ -386,7 +395,31 @@ function CatalogAvailability({ state }) {
 }
 
 /* -------------------------------------------------------------- материалы */
-function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbumId, catalogState, constructions }) {
+function ConstructionRebarMaterials({ reportId, work, onOpenRebar }) {
+  const [selected, setSelected] = useState('');
+  const { data, loading, error } = useLoad(
+    () => get(`/api/reports/${reportId}/constructions/${work.construction_id}/rebar`),
+    [reportId, work.construction_id],
+  );
+  const positions = data?.positions || [];
+  const position = positions.find((row) => row.id === Number(selected));
+  if (loading) return <div className="small muted">Загрузка спецификации арматуры…</div>;
+  if (error) return <Notice kind="warn">Не удалось загрузить спецификацию арматуры.</Notice>;
+  if (!positions.length) return <div className="small muted">В спецификации конструкции нет арматурных позиций.</div>;
+  return <div className="card flat">
+    <Field label="Арматура и детали по спецификации">
+      <Select value={selected} onChange={(e) => setSelected(e.target.value)} placeholder="Выберите позицию…">
+        {positions.map((row) => <option key={row.id} value={row.id}>
+          {rebarPositionLabel(row)}{work.rebar_items?.some((r) => r.position_id === row.id) ? ' (есть в работе)' : ''}
+        </option>)}
+      </Select>
+    </Field>
+    <Btn sm disabled={!position} onClick={() => onOpenRebar(work, position)}>Указать монтаж позиции</Btn>
+    <div className="small muted">Количество и вес позиции сохраняются в связанной работе и показываются в материалах.</div>
+  </div>;
+}
+
+function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbumId, reportId, catalogState, constructions, onOpenRebar }) {
   const empty = { material_id: '', construction_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
@@ -399,6 +432,8 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
     || r.member_ids.includes(linkedWork.construction_id)
   ));
   const scope = f.construction_id || linkedWork?.construction_id || '';
+  const showSpecification = linkedWork?.construction_id && !linkedWork.is_auto && !linkedWork.is_shop
+    && (linkedWork.is_rebar || /арматур/i.test(linkedWork.work_type || ''));
   const manualName = f.manual_name.trim();
   const canSave = (!scopes.length || !!scope) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
   return (
@@ -418,6 +453,16 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
             })}>Сохранить</Btn>
         </>
       )}>
+      <Field label="Привязать к работе">
+        <Select value={f.work_item_id} onChange={(e) => setF((p) => ({ ...p, work_item_id: e.target.value, construction_id: '', material_id: '', unit_id: '' }))} placeholder="—">
+          {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
+        </Select>
+      </Field>
+      {scopes.length > 0 && <ConstructionSelect rows={scopes} value={scope}
+        onChange={(value) => setF((p) => ({ ...p, construction_id: value, material_id: '', unit_id: '' }))} />}
+
+      {showSpecification && f.mode === 'db' && <ConstructionRebarMaterials key={linkedWork.id}
+        reportId={reportId} work={linkedWork} onOpenRebar={onOpenRebar} />}
       <Field label="Источник материала">
         <div className="btn-row">
           <Btn sm kind={f.mode === 'db' ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>Из базы «Материалы»</Btn>
@@ -425,7 +470,7 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
         </div>
       </Field>
       {f.mode === 'db' ? (
-        <><CatalogAvailability state={catalogState} /><CatalogSelect entries={entries} albumId={albumId} scopeId={scope}
+        <><CatalogAvailability state={catalogState} /><CatalogSelect key={`${albumId}:${scope}`} entries={entries} albumId={albumId} scopeId={scope}
           value={f.material_id} onChange={(e) => setF((prev) => ({ ...prev, material_id: e.target.value, unit_id: '' }))} /></>
       ) : (
         <Field label="Название материала *">
@@ -447,14 +492,6 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
           </Select>
         </Field>
       </div>
-      <Field label="Привязать к работе">
-        <Select value={f.work_item_id} onChange={(e) => setF((p) => ({ ...p, work_item_id: e.target.value, construction_id: '' }))} placeholder="—">
-          {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
-        </Select>
-      </Field>
-      {scopes.length > 0 && <ConstructionSelect rows={scopes} value={scope}
-        onChange={(value) => set('construction_id', value)} />}
-
       <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
     </Modal>
   );
@@ -937,6 +974,18 @@ export default function DailyReport() {
               })}>✕</Btn>
             ) },
           ].filter(Boolean)} rows={data.material_items} empty="Материалы не указаны" />
+          {data.work_items.some((item) => item.rebar_items.length) && <>
+            <h4>Арматура и детали, учтённые в работах</h4>
+            <Table compact rows={data.work_items.flatMap((work) => work.rebar_items.map((row) => ({
+              ...row, id: `${work.id}:${row.id}`, work,
+            })))} columns={[
+              { key: 'position', title: 'Позиция', render: (r) => rebarPositionLabel(r) || r.label },
+              { key: 'work', title: 'Работа', render: (r) => `№${r.work.no} ${r.work.work_type}` },
+              { key: 'construction', title: 'Конструкция', render: (r) => constructionLabel(r.work.construction) || '—' },
+              { key: 'count', title: 'Количество, шт', num: true },
+              { key: 'weight', title: 'Масса, кг', num: true, render: (r) => nf(r.weight, 3) },
+            ]} />
+          </>}
           {!!data.material_summary.length && (
             <div className="detailed" style={{ marginTop: 10 }}>
               <div className="tiny muted" style={{ marginBottom: 4 }}>Сводка по типам материалов:</div>
@@ -1052,7 +1101,7 @@ export default function DailyReport() {
       {/* модалки */}
       {refs && workModal && (
         <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
-          brigade={brigade} item={workModal.item} reportId={data && data.id}
+          brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
           reportPlace={data.work_place_path || ''} reportAlbumId={data.album_id}
           entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
@@ -1078,7 +1127,8 @@ export default function DailyReport() {
           }} />
       )}
       {refs && matModal && (
-        <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items} reportAlbumId={data.album_id}
+        <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items} reportAlbumId={data.album_id} reportId={rid}
+          onOpenRebar={(item, selectedRebar) => { setMatModal(false); setWorkModal({ item, selectedRebar }); }}
           entries={forReport?.materials || common(refs.materials)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             await send({ method: 'POST', path: `/api/reports/${rid}/materials`, body, title: `Материал: ${body.manual_name || body.material_id}`, okText: 'Материал добавлен' });
