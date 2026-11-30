@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import write_audit
 from ..database import get_db
-from ..deps import get_or_404
+from ..deps import find_work_site, get_or_404
 from ..models import (
     AlbumConstruction,
     AlbumConstructionMember,
@@ -99,7 +99,7 @@ def section_dict(s: Section, db: Session | None = None) -> dict:
 def work_places(db: DbDep, user=Depends(current_user), site_id: int | None = None,
                 with_stats: bool = True):
     """Места выполнения работ: секции/подобъекты и альбомы РД."""
-    site = db.get(Site, site_id) if site_id else db.scalar(select(Site).order_by(Site.id))
+    site = find_work_site(db, site_id)
     if not site:
         return {"site": None, "sections": [], "albums": []}
     sections = list(db.scalars(select(Section).where(Section.site_id == site.id)
@@ -340,7 +340,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
     Альбом — конечный листик ветки; у листика краткая сводка (бетон/арматура/
     число позиций ведомости). Секции и альбомы без привязки попадают в `unattached`.
     """
-    site = db.get(Site, site_id) if site_id else db.scalar(select(Site).order_by(Site.id))
+    site = find_work_site(db, site_id)
     can_edit = user.role in EDIT_REF_ROLES
     if not site:
         return {"site": None, "tree": [], "unattached": [], "can_edit": can_edit}

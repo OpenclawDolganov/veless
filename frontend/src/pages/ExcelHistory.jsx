@@ -45,14 +45,14 @@ function Pages({ page, pages, setPage }) {
   </div>;
 }
 
-function Confirmed({ siteId, kind }) {
+function Confirmed({ kind }) {
   const [page, setPage] = useState(0);
   const [album, setAlbum] = useState('');
   const [stream, setStream] = useState('');
-  const tree = useLoad(() => get('/api/work-places', { site_id: siteId, with_stats: false }), [siteId]);
+  const tree = useLoad(() => get('/api/work-places', { with_stats: false }), []);
   const journal = useLoad(() => get('/api/imports/history', {
-    site_id: siteId, kind, offset: page * 50, album_id: album || undefined, stream: stream || undefined,
-  }), [siteId, kind, page, album, stream]);
+    kind, offset: page * 50, album_id: album || undefined, stream: stream || undefined,
+  }), [kind, page, album, stream]);
   if (journal.error) return <Notice kind="err">{errText(journal.error)}</Notice>;
   if (!journal.data?.batch) return null;
   const { batch, count, rows } = journal.data;
@@ -89,29 +89,18 @@ function Confirmed({ siteId, kind }) {
 
 export default function ExcelHistory() {
   const { toast } = useToast();
-  const sites = useLoad(async () => {
-    const data = await get('/api/imports/history/sites');
-    if (!Array.isArray(data?.items)) throw new Error('Сервер вернул неожиданный ответ.');
-    return data.items;
-  }, []);
-  const [site, setSite] = useState('');
   const [kind, setKind] = useState('concrete');
   const [file, setFile] = useState(null);
-  const [checkedBook, setCheckedBook] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [failure, setFailure] = useState(null);
   const [accept, setAccept] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const choices = sites.data || [];
-  const selected = choices.find((item) => String(item.id) === site);
-  const siteId = !sites.error && (choices.length === 1 ? choices[0].id : selected?.id);
-  const preview = checkedBook && checkedBook.siteId === siteId ? checkedBook.data : null;
-
-  const reset = () => { setCheckedBook(null); setAccept(false); setFailure(null); };
+  const reset = () => { setPreview(null); setAccept(false); setFailure(null); };
   async function run(apply) {
     setBusy(true);
     try {
-      const params = { site_id: siteId, kind };
+      const params = { kind };
       if (apply) {
         const result = await upload('/api/imports/history/apply', file,
           { ...params, token: preview.token, accept_issues: accept, confirm_mapping: accept });
@@ -120,7 +109,7 @@ export default function ExcelHistory() {
         toast(result.unchanged ? 'Эта версия уже загружена' : `Загружена версия ${result.revision}`, 'ok');
       } else {
         reset();
-        setCheckedBook({ siteId, data: await upload('/api/imports/history/preview', file, params) });
+        setPreview(await upload('/api/imports/history/preview', file, params));
       }
     } catch (e) {
       reset();
@@ -134,25 +123,14 @@ export default function ExcelHistory() {
       <p>Загрузите полную книгу с планом и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
         Если шифр не распознан, сначала добавьте альбом или укажите прежний шифр в его карточке.</p>
       <div className="filters">
-        {choices.length > 1 && !sites.error && <Field label="Объект">
-          <Select disabled={busy || sites.loading} value={siteId || ''} options={choices} titleKey="name"
-            placeholder="Выберите объект" onChange={(e) => { setSite(e.target.value); reset(); }} />
-        </Field>}
         <Field label="Тип книги">
           <Select disabled={busy} value={kind} options={BOOKS} onChange={(e) => { setKind(e.target.value); reset(); }} />
         </Field>
         <Field label="Книга истории XLSX (до 12 МБ)" className="grow">
           <Input type="file" accept=".xlsx" disabled={busy} onChange={(e) => { setFile(e.target.files[0]); reset(); }} />
         </Field>
-        <Btn kind="primary" busy={busy} disabled={sites.loading || !siteId || !file} onClick={() => run(false)}>Проверить книгу</Btn>
+        <Btn kind="primary" busy={busy} disabled={!file} onClick={() => run(false)}>Проверить книгу</Btn>
       </div>
-      {sites.loading && <p className="small muted" role="status">Проверяем доступность объекта…</p>}
-      {!sites.loading && (sites.error || !choices.length) && (
-        <Notice kind={sites.error ? 'err' : 'warn'} title={sites.error ? 'Не удалось загрузить объекты для импорта' : 'Нет активного объекта'}>
-          {sites.error ? errText(sites.error) : 'Попросите администратора проверить, что объект в приложении активен.'}{' '}
-          <Btn sm onClick={() => { reset(); sites.reload(); }}>Проверить снова</Btn>
-        </Notice>
-      )}
       {failure && <Notice kind="err" title="Не удалось обработать книгу">{failure}</Notice>}
     </Card>
     {preview && <Card title="Предпросмотр истории" subtitle="На этом шаге данные не записываются">
@@ -203,7 +181,7 @@ export default function ExcelHistory() {
         ]} />
       <List key={`${preview.token}-issues`} title={`Спорные строки: ${preview.issues.length}`} rows={preview.issues}
         columns={ISSUE_COLUMNS} keyFor={rowKey} />
-      {!preview.unchanged && preview.can_apply && siteId && !sites.loading && <>
+      {!preview.unchanged && preview.can_apply && <>
         <Check checked={accept} disabled={busy} onChange={(e) => setAccept(e.target.checked)}
           label={preview.issues.length
             ? 'Сверил альбомы и секции. Подтверждаю загрузку без спорных строк'
@@ -216,6 +194,6 @@ export default function ExcelHistory() {
         Строка Excel остаётся в журнале. После загрузки проект, выполнение и остаток можно посмотреть
         в <Link to="/structure">дереве объекта</Link>, а детализацию — в карточке альбома.</p>
     </Card>}
-    {siteId && <Confirmed key={`${siteId}-${kind}-${refresh}`} siteId={siteId} kind={kind} />}
+    <Confirmed key={`${kind}-${refresh}`} kind={kind} />
   </>;
 }

@@ -5,6 +5,7 @@ from datetime import date, datetime
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import (
@@ -37,6 +38,13 @@ def get_or_404(db: Session, model, pk: Any, what: str | None = None):
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             (what or model.__tablename__) + f" #{pk} не найден")
     return obj
+
+
+def find_work_site(db: Session, site_id: int | None = None) -> Site | None:
+    """Resolve the configured site used by the project tree."""
+    if site_id is not None:
+        return db.get(Site, site_id)
+    return db.scalar(select(Site).order_by(Site.id).limit(1))
 
 
 def _v(v: Any) -> Any:
