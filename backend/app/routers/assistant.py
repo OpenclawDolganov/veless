@@ -24,7 +24,7 @@ from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
 from ..models import (
-    AssistantChat, AssistantEvent, AssistantReminder, RebarPosition,
+    AssistantChat, AssistantEvent, AssistantReminder,
     ReportDelivery, ShiftReport, ShiftWorkItem, ShopRecord, User,
 )
 from ..security import current_user
@@ -157,23 +157,28 @@ def _brief_shop(db: Session, user: User) -> list[dict]:
                            "позиция по базе не соответствует изготовленной: укажите причину "
                            "в примечании или привяжите запись к позиции.",
                            {"type": "note_record", "record_id": rec.id, "to": "/shop/my-day"}))
-    rows = db.execute(select(ShopRecord.position_id, func.sum(ShopRecord.weight))
-                      .where(ShopRecord.position_id.is_not(None), ShopRecord.record_date >= since)
-                      .group_by(ShopRecord.position_id)).all()
-    over_sum = over_plan = over_inst = 0
-    for pos_id, sum_w in rows:
-        pos = db.get(RebarPosition, pos_id)
-        if pos is None:
+    from ..services.excel_history import workbook_entries
+    from ..services.rebar import rebar_view
+    recent = set(db.scalars(select(ShopRecord.position_id).where(ShopRecord.record_date >= since,
+                     ShopRecord.position_id.is_not(None)).distinct()))
+    recent.update(r.catalog.position_id for _, r in workbook_entries(db, ("rebar_shop",), start=since)
+                  if r.catalog and r.catalog.position_id)
+    # Audit the legacy native cache against the entire native journal (same period and source).
+    from ..models import RebarPosition
+    sums = select(ShopRecord.position_id.label("pid"), func.sum(ShopRecord.weight).label("weight")).where(
+        ShopRecord.position_id.in_(recent)).group_by(ShopRecord.position_id).subquery()
+    for pid, journal, cached in db.execute(select(RebarPosition.id, sums.c.weight, RebarPosition.manufactured_weight)
+            .join(sums, sums.c.pid == RebarPosition.id)
+            .where(func.abs(sums.c.weight - RebarPosition.manufactured_weight) > 0.5).limit(3)):
+        items.append(_item(f"shop.sum.{pid}", "check", "err", "Требуется пересчёт позиции",
+                           f"В журнале цеха {journal:.1f} кг, сохранено после пересчёта {cached:.1f} кг.",
+                           {"type": "goto", "to": "/rebar"}))
+    over_plan = over_inst = 0
+    for pos in rebar_view(db) if recent else ():
+        pos_id = pos.id
+        if pos_id not in recent:
             continue
-        if abs((sum_w or 0) - (pos.manufactured_weight or 0)) > 0.5:
-            over_sum += 1
-            if over_sum <= 3:
-                items.append(_item(f"shop.sum.{pos_id}", "check", "err",
-                                   f"Позиция {pos.album_code or ''} {pos.position_no or ''}: журнал ≠ «изготовлено»",
-                                   f"Сумма записей цеха {sum_w or 0:.1f} кг, в карточке позиции "
-                                   f"{pos.manufactured_weight or 0:.1f} кг — сверьте и скорректируйте записи.",
-                                   {"type": "goto", "to": "/rebar"}))
-        if (pos.manufactured_weight or 0) > (pos.planned_weight or 0) + 0.5:
+        if pos.planned_weight is not None and pos.manufactured_weight > pos.planned_weight + 0.5:
             over_plan += 1
             if over_plan <= 3:
                 items.append(_item(f"shop.overplan.{pos_id}", "check", "warn",
@@ -226,9 +231,9 @@ def _brief_manager(db: Session, user: User) -> list[dict]:
                            f"Возвраты за неделю: {len(ret)}",
                            "Прорабы с возвратами: " + ", ".join(names[:5]) + ".",
                            {"type": "goto", "to": "/reports"}))
-    pos = db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))).all()
-    plan = sum(x.planned_weight or 0 for x in pos)
-    made = sum(x.manufactured_weight or 0 for x in pos)
+    from ..services.rebar import rebar_kpi
+    steel = rebar_kpi(db)
+    plan, made = steel["planned"], steel["manufactured"]
     if plan > 0:
         items.append(_item("digest.rebar", "digest", "info",
                            f"Арматура: изготовлено {made / plan * 100:.0f}% плана РД",

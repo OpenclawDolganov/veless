@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .models import (
-    RebarPosition, ShiftReport, ShiftWorkItem, User, WorkType, Worker,
+    ShiftReport, ShiftWorkItem, User, WorkType, Worker,
 )
 
 ASK_ROLES = ("engineer", "manager")
@@ -100,10 +100,9 @@ def build_context(db: Session, user: User) -> tuple[list[str], list[str], dict]:
             for n, v, h in top) + ".")
         facts.update(top_work=top[0][0], top_volume=round(top[0][1] or 0, 1))
 
-    pos = db.scalars(select(RebarPosition).where(
-        RebarPosition.is_active.is_(True))).all()
-    plan = sum(x.planned_weight or 0 for x in pos)
-    made = sum(x.manufactured_weight or 0 for x in pos)
+    from .services.rebar import rebar_kpi
+    steel = rebar_kpi(db)
+    plan, made = steel["planned"], steel["manufactured"]
     if plan:
         keys.append("rebar")
         lines.append(

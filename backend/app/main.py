@@ -42,6 +42,12 @@ def _bootstrap() -> dict:
         users = db.scalar(select(func.count(User.id))) or 0
         workers = db.scalar(select(func.count(Worker.id))) or 0
         shop = db.scalar(select(func.count(ShopRecord.id))) or 0
+        from .services.workbook_catalog import bind_rows
+        from .services.site_catalog import lock_catalog
+        db.commit()
+        lock_catalog(db)
+        bind_rows(db)
+        db.commit()
         if users == 0 or workers == 0 or shop == 0:
             return seed_all(db)
         return {"skipped": "база уже наполнена",

@@ -336,24 +336,37 @@ def list_facts(db: DbDep, user=Depends(current_user),
         q = q.where(WorkFact.is_hidden.is_(hidden))
     if with_deviation:
         q = q.where(WorkFact.deviation_reason.is_not(None))
-    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    items = list(db.scalars(q.order_by(WorkFact.fact_date.desc(), WorkFact.id.desc())
-                            .limit(limit).offset(offset)).all())
-    if search:
-        s = search.strip().lower()
-        items = [f for f in items if s in " ".join(str(v or "") for v in (
-            f.work_type.name if f.work_type else "", f.section.name if f.section else "",
-            f.album.code if f.album else "", f.foreman.full_name if f.foreman else "",
-            f.description)).lower()]
-    return {
-        "items": [fact_brief(f) for f in items],
-        "total": int(total), "limit": limit, "offset": offset,
-        "period": {"from": d1.isoformat(), "to": d2.isoformat()},
-        "totals": {"volume_by_unit": _volume_by_unit(items),
-                   "hidden": sum(1 for f in items if f.is_hidden),
-                   "deviations": sum(1 for f in items if f.deviation_reason)},
-        "can_edit": user.role == FOREMAN,
-    }
+    from ..services.excel_history import dated_work
+    history = []
+    if user.role in OFFICE_ROLES and not (mine or foreman_id or status_ or with_deviation or hidden is True):
+        history = [r for r in dated_work(db, d1, d2, album_id=album_id, section_id=section_id)
+                   if not work_type_id or r["work_type_id"] == work_type_id]
+    q = q.order_by(WorkFact.fact_date.desc(), WorkFact.id.desc())
+    total = db.scalar(select(func.count()).select_from(q.order_by(None).subquery())) or 0
+    if not search:
+        q = q.limit(offset + limit) if history else q.limit(limit).offset(offset)
+    rows = [fact_brief(f) | {"description": f.description} for f in db.scalars(q)]
+    if history or search:
+        rows.extend(history)
+        if search:
+            term = search.strip().casefold()
+            rows = [r for r in rows if term in " ".join(str(r.get(k) or "") for k in (
+                "work_type", "work_place_path", "foreman", "construction_name", "description")).casefold()]
+            total = len(rows)
+        else:
+            total += len(history)
+        rows.sort(key=lambda r: r["fact_date"], reverse=True)
+        rows = rows[offset:offset + limit]
+    volumes = {}
+    for r in rows:
+        unit = r["unit"] or "—"
+        volumes[unit] = volumes.get(unit, 0) + r["volume"]
+    return {"items": rows, "total": total, "limit": limit, "offset": offset,
+            "period": {"from": d1.isoformat(), "to": d2.isoformat()},
+            "totals": {"volume_by_unit": {k: round(v, 2) for k, v in volumes.items()},
+                       "hidden": sum(bool(r.get("is_hidden")) for r in rows),
+                       "deviations": sum(bool(r.get("deviation_reason")) for r in rows)},
+            "can_edit": user.role == FOREMAN}
 
 
 @router.get("/facts/{fid}")

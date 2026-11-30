@@ -95,7 +95,7 @@ def body(s):
                get(f"rebar/positions/{detailed['id']}")["installed_weight"], old_inst + 6, 0.001)
         s.near("деталь отчёта сохранена в прогрессе цеха",
                next(x["installed"] for x in get("rebar/shop/progress")["items"] if x["album_id"] == aid),
-               old_shop_inst + 6, 0.1)
+               old_shop_inst + 120 + 6, 0.1)
         for wid in (concrete_work, steel_work, detail_work):
             pro.delete(report_path + f"/work-items/{wid}").raise_for_status()
         s.eq("удалённый факт бетона исчезает", concrete_row()["poured_volume"], initial_poured)

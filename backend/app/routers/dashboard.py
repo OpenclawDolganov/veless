@@ -35,6 +35,7 @@ from ..models import (
 from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_roles
 from ..services.concrete import concrete_view
 from ..services.rebar import rebar_kpi, rebar_view
+from ..services.excel_history import dated_work, workbook_entries
 from ..services.report_center import DAY_SHIFT_DEADLINE, NIGHT_SHIFT_DEADLINE
 
 router = APIRouter(tags=["dashboard"])
@@ -144,6 +145,12 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
         .order_by(func.sum(WorkFact.volume).desc())
     ).all()
 
+    history = list(dated_work(db, week_from, day))
+    combined = {name: [count, volume] for name, count, volume, _ in wt_rows}
+    for r in history:
+        totals = combined.setdefault(r["work_type"], [0, 0])
+        totals[0] += 1
+        totals[1] += r["volume"]
     return {
         "role": user.role,
         "date": day.isoformat(),
@@ -154,7 +161,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
             "reports_verified": sum(1 for r in reports_week if r.status == "verified"),
             "reports_returned": len(returned),
             "reports_draft": sum(1 for r in reports_week if r.status == "draft"),
-            "facts_week": len(facts_week),
+            "facts_week": len(facts_week) + len(history),
             "hours_week": hours_week,
             "machinery_hours_week": machinery_week,
             "deviations_week": sum(1 for f in facts_week if f.deviation_reason),
@@ -169,7 +176,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
             "rebar": rb,
             "concrete": concrete,
             "work_types": [{"name": n, "facts": int(c), "volume": round(float(v or 0), 2)}
-                           for n, c, v, _ in wt_rows][:12],
+                           for n, (c, v) in sorted(combined.items(), key=lambda item: -item[1][1])][:12],
         },
         "deadlines": {
             "day_shift": settings.day_shift_deadline,
@@ -214,7 +221,12 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
         .where(WorkFact.fact_date.between(d1, d2)).group_by(WorkType.name)).all()
     plan_map = {n: float(v or 0) for n, v in plans}
     by_type = []
-    for n, v, c in facts:
+    combined = {n: [v, c] for n, v, c in facts}
+    for row in dated_work(db, d1, d2):
+        entry = combined.setdefault(row["work_type"], [0, 0])
+        entry[0] += row["volume"]
+        entry[1] += 1
+    for n, (v, c) in combined.items():
         p = plan_map.get(n, 0.0)
         by_type.append({
             "work_type": n, "plan": round(p, 2), "fact": round(float(v or 0), 2),
@@ -249,17 +261,18 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
             "concrete_percent": round(poured / concrete * 100, 1) if concrete else 0.0,
         })
 
+    historical_shop = [r for _, r in workbook_entries(db, ("rebar_shop",))]
     return {
         "period": {"from": d1.isoformat(), "to": d2.isoformat()},
         "by_work_type": by_type,
         "albums": albums,
         "rebar": rebar_kpi(db),
         "shop": {
-            "records": db.scalar(select(func.count(ShopRecord.id))) or 0,
-            "weight": round(float(db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))) or 0), 1),
+            "records": (db.scalar(select(func.count(ShopRecord.id))) or 0) + len(historical_shop),
+            "weight": round(float(db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))) or 0) + sum(r.amount for r in historical_shop), 1),
             "period_weight": round(float(db.scalar(
                 select(func.coalesce(func.sum(ShopRecord.weight), 0.0))
-                .where(ShopRecord.record_date.between(d1, d2))) or 0), 1),
+                .where(ShopRecord.record_date.between(d1, d2))) or 0) + sum(r.amount for r in historical_shop if d1 <= r.record_date <= d2), 1),
         },
     }
 

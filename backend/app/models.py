@@ -1378,3 +1378,14 @@ class ExcelHistoryRow(Base):
     record_date: Mapped[datetime | None] = mapped_column(Date)
     amount: Mapped[float] = mapped_column(Float)
     details: Mapped[dict] = mapped_column(JSON)
+    catalog: Mapped["WorkbookCatalogLink | None"] = relationship(lazy="joined", passive_deletes=True)
+
+
+class WorkbookCatalogLink(Base):
+    """Shared editable identities of a source row. Quantities live only in the source."""
+    __tablename__ = "workbook_catalog_links"
+    row_id: Mapped[int] = mapped_column(ForeignKey("excel_history_rows.id", ondelete="CASCADE"), primary_key=True)
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    material_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id"))
+    work_type_id: Mapped[int | None] = mapped_column(ForeignKey("work_types.id"))
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("rebar_positions.id"), index=True)

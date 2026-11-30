@@ -123,9 +123,9 @@ export default function FactsJournal() {
       {loading ? <Loading /> : (
         <>
           <Table compact rows={items} empty="Фактов по фильтрам нет" columns={[
-            { key: 'id', title: '№', render: (r) => <Link to={`/facts/${r.id}`}>#{r.id}</Link> },
+            { key: 'id', title: '№', render: (r) => r.source === "Excel" ? <Badge>Excel</Badge> : <Link to={`/facts/${r.id}`}>#{r.id}</Link> },
             { key: 'fact_date', title: 'Дата' },
-            { key: 'shift', title: 'Смена', render: (r) => (r.shift === 'night' ? 'Ночь' : 'День') },
+            { key: 'shift', title: 'Смена', render: (r) => (r.source === 'Excel' ? r.shift || '—' : r.shift === 'night' ? 'Ночь' : 'День') },
             { key: 'work_type', title: 'Вид работ', render: (r) => (
               <>{r.work_type}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
             ) },

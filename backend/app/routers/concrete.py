@@ -11,7 +11,7 @@ from ..database import get_db
 from ..deps import get_or_404
 from ..security import ADMIN, EDIT_REF_ROLES, current_user, require_roles
 from ..audit import write_audit
-from ..services.concrete import concrete_view, recalc_poured
+from ..services.concrete import balance_poured, concrete_view, recalc_poured, row_remaining
 from ..services.work_location import place_path, section_for, zone_branch
 from ..services.rebar import normalize_album_code
 from ..services.exports import concrete_registry
@@ -23,6 +23,7 @@ DbDep = Annotated[Session, Depends(get_db)]
 
 def cs_dict(c: ConcreteStructure) -> dict:
     poured = c.poured_volume or 0.0
+    remaining = row_remaining(c)
     section = section_for(c)
     return {
         "id": c.id, "album_id": c.album_id, "album_code": c.album.code if c.album else c.album_code,
@@ -32,7 +33,9 @@ def cs_dict(c: ConcreteStructure) -> dict:
         "name": c.name, "element": c.element, "mark": c.mark,
         "volume": c.volume, "works_count": c.works_count,
         "poured_volume": round(float(poured), 2),
-        "percent": round(poured / c.volume * 100, 1) if c.volume else 0.0,
+        "remaining": remaining,
+        "percent": (round(poured / c.volume * 100, 1) if c.volume else 0.0) if remaining is not None else None,
+        "overlap": getattr(c, "history_overlap", False),
         "work_type": c.work_type_id,
         "source": c.source, "is_active": c.is_active,
     }
@@ -76,7 +79,7 @@ def _structures(db, album_id=None, section_id=None, zone_id=None, search=None, o
 
         items = [c for c in items if _hit(c)]
     if only_incomplete:
-        items = [c for c in items if (c.poured_volume or 0) < (c.volume or 0)]
+        items = [c for c in items if (row_remaining(c) or 0) > 0]
     return items
 
 
@@ -93,7 +96,7 @@ def concrete_list(db: DbDep, user=Depends(current_user), album_id: int | None = 
         "totals": {
             "volume": round(sum(float(c.volume or 0) for c in items), 2),
             "poured": round(sum(float(c.poured_volume or 0) for c in items), 2),
-            "works": int(sum(int(c.works_count or 1) for c in items)),
+            "works": sum(int(c.works_count if c.works_count is not None else 1) for c in items),
         },
     }
 
@@ -110,19 +113,28 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
     for c in rows:
         k, title = key(c)
         a = agg.setdefault(k, {"id": k, "title": title, "structures": 0, "works": 0,
-                               "volume": 0.0, "poured": 0.0})
-        a["structures"] += 1
-        a["works"] += int(c.works_count or 1)
+                               "volume": 0.0, "poured": 0.0, "balance_poured": 0.0,
+                               "has_plan": False, "unallocated_overlap": False})
+        a["structures"] += c.source != "Веб-учёт"
+        a["works"] += int(c.works_count if c.works_count is not None else 1)
         a["volume"] += float(c.volume or 0)
         a["poured"] += float(c.poured_volume or 0)
+        a["balance_poured"] += balance_poured(c)
+        a["has_plan"] |= c.volume is not None
+        a["unallocated_overlap"] |= getattr(c, "unallocated_overlap", False)
     items = []
     for a in agg.values():
         a["volume"] = round(a["volume"], 2)
         a["poured"] = round(a["poured"], 2)
-        a["remaining"] = round(a["volume"] - a["poured"], 2)
-        a["percent"] = round(a["poured"] / a["volume"] * 100, 1) if a["volume"] else 0.0
+        done = a.pop("balance_poured")
+        resolved = a.pop("has_plan") and not a["unallocated_overlap"]
+        a["remaining"] = round(a["volume"] - done, 2) if resolved else None
+        a["percent"] = (round(done / a["volume"] * 100, 1) if a["volume"] else 0.0) if resolved else None
         items.append(a)
     items.sort(key=lambda x: x["title"])
+    total_volume = round(sum(x["volume"] for x in items), 2)
+    known = [x["remaining"] for x in items if x["remaining"] is not None]
+    remaining = None if any(x["unallocated_overlap"] for x in items) or not known else round(sum(known), 2)
     return {
         "by": by,
         "unallocated": unallocated,
@@ -130,11 +142,11 @@ def concrete_summary(db: DbDep, user=Depends(current_user), by: str = "album"):
         "totals": {
             "structures": sum(x["structures"] for x in items),
             "works": sum(x["works"] for x in items),
-            "volume": round(sum(x["volume"] for x in items), 2),
+            "volume": total_volume,
             "poured": round(sum(x["poured"] for x in items), 2),
-            "remaining": round(sum(x["remaining"] for x in items), 2),
-            "percent": round(sum(x["poured"] for x in items) / sum(x["volume"] for x in items) * 100, 1)
-            if sum(x["volume"] for x in items) else 0.0,
+            "remaining": remaining,
+            "percent": (round((total_volume - remaining) / total_volume * 100, 1) if total_volume
+                        else 0.0) if remaining is not None else None,
         },
     }
 
@@ -148,10 +160,11 @@ def concrete_export(db: DbDep, user=Depends(current_user), album_id: int | None 
         "album_code": c.album.code if c.album else c.album_code, "section": section_for(c).name if section_for(c) else "",
         "name": c.name, "element": c.element, "mark": c.mark, "volume": c.volume,
         "poured_volume": c.poured_volume,
+        "remaining": row_remaining(c), "source": c.source,
     } for c in items]
     data = concrete_registry(rows, meta={
         "structures": len(items),
-        "works": sum(int(c.works_count or 1) for c in items),
+        "works": sum(int(c.works_count if c.works_count is not None else 1) for c in items),
         "volume": round(sum(float(c.volume or 0) for c in items), 2),
     })
     return Response(

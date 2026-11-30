@@ -207,7 +207,7 @@ function PositionModal({ pid, onClose }) {
           <div className="grid cols-2">
             <Card title={`Изготовление в цехе (${data.totals.shop_records})`} flat>
               <Table compact rows={data.shop_history || []} empty="Записей цеха нет" columns={[
-                { key: 'record_date', title: 'Дата' },
+                { key: 'date', title: 'Дата' },
                 { key: 'count', title: 'Шт', num: true, render: (r) => nf(r.count, 0) },
                 { key: 'weight', title: 'Вес, кг', num: true, render: (r) => nf(r.weight, 1) },
                 { key: 'brigade', title: 'Бригада', render: (r) => r.brigade || '—' },
@@ -217,7 +217,7 @@ function PositionModal({ pid, onClose }) {
             </Card>
             <Card title={`Монтаж (${data.totals.install_records})`} flat>
               <Table compact rows={data.install_history || []} empty="Монтажа пока нет" columns={[
-                { key: 'fact_date', title: 'Дата' },
+                { key: 'date', title: 'Дата' },
                 { key: 'count', title: 'Шт', num: true, render: (r) => nf(r.count, 0) },
                 { key: 'weight', title: 'Вес, кг', num: true, render: (r) => nf(r.weight, 1) },
                 { key: 'foreman', title: 'Прораб', render: (r) => r.foreman || '—' },
@@ -400,7 +400,7 @@ function ShopTab() {
               (app.can.foreman || app.can.admin) && { key: 'act', title: '', render: (x) => (
                 <span className="btn-row">
                   {x.source === 'manual' && <Btn sm onClick={() => setForm({ item: x })}>✎</Btn>}
-                  {(x.source === 'manual' || app.can.admin) && <Btn sm kind="ghost" onClick={() => removeRecord(x.id)}>✕</Btn>}
+                  {(x.source === 'manual' || (app.can.admin && x.source !== 'Excel')) && <Btn sm kind="ghost" onClick={() => removeRecord(x.id)}>✕</Btn>}
                 </span>
               ) },
             ].filter(Boolean)} />
