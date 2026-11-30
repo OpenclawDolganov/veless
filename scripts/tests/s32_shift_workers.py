@@ -3,9 +3,12 @@ from contextlib import closing
 from datetime import timedelta
 from html.parser import HTMLParser
 from io import BytesIO
+from pathlib import Path
 import sys
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from PIL import ImageFont
 from _harness import Suite, run, today
 
 
@@ -71,13 +74,31 @@ def body(s):
                     "hours": 8, "workers": [{"worker_id": workers[0]["id"], "hours": 3}] if i == 0 else []})
                 result.raise_for_status()
                 if i == 0:
-                    rows = list(workbook().active.values)
+                    ws = workbook().active
+                    rows = list(ws.values)
                     header = next(row for row in rows if "Список рабочих" in row)
                     col = header.index("Список рабочих")
                     s.eq("одна работа: столбцы матрицы", list(header[col:col + 3]),
                          ["Список рабочих", "1", "К-во отработанных часов"])
                     row = next(row for row in rows if row[col] == workers[0]["full_name"])
                     s.eq("одна работа: часы и итог", [row[col + 1], row[col + 2]], [3, 3])
+                    work_row = rows[rows.index(header) + 1]
+                    work = result.json()["work_items"][0]
+                    s.eq("объём под заголовком", work_row[header.index("Итого выполнено")], 1)
+                    s.eq("единица под заголовком", work_row[header.index("Ед. изм.")], work["unit"])
+
+                    # Сравниваем реальные метрики текста с шириной Excel, независимо от
+                    # используемого генератором расчёта. Проверка защищает от обрезания ФИО.
+                    font_dir = Path('/usr/share/fonts/truetype/liberation')
+                    regular = font_dir / 'LiberationSans-Regular.ttf'
+                    if regular.exists():
+                        name_cell = next(c for row in ws for c in row if c.value == workers[0]["full_name"])
+                        font = ImageFont.truetype(str(regular), round(name_cell.font.sz * 4))
+                        zero = ImageFont.truetype(str(regular), 40).getlength('0')
+                        need = font.getlength(name_cell.value) / zero
+                        width = ws.column_dimensions[get_column_letter(name_cell.column)].width
+                        s.check("ФИО помещается в столбец", need + 0.8 <= width,
+                                f"текст {need:.1f}, ширина {width:.1f}")
             item_id = result.json()["work_items"][0]["id"]
             material_type = pro.get("/api/refs/material-types").raise_for_status().json()["items"][0]
             pro.post(path + "/materials", json={"work_item_id": item_id, "material_type_id": material_type["id"],
@@ -90,6 +111,10 @@ def body(s):
                 col = header.index("Список рабочих")
                 s.eq(f"{endpoint}: заголовки матрицы", list(header[col:col + 14]),
                      ["Список рабочих"] + [str(i) for i in range(1, 13)] + ["К-во отработанных часов"])
+                work_row = rows[rows.index(header) + 1]
+                s.eq(f"{endpoint}: объём и единица под своими заголовками",
+                     [work_row[header.index("Итого выполнено")], work_row[header.index("Ед. изм.")]],
+                     [1, work["unit"]])
                 s.check(f"{endpoint}: столбцы удалены", "Специальность рабочих" not in header and "Примечания" not in header)
                 row = next(row for row in rows if row[col] == workers[0]["full_name"])
                 s.eq(f"{endpoint}: часы привязаны к работе и итог", [row[col + 1], row[col + 13]], [3, 3])

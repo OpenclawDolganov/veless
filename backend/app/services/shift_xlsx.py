@@ -27,6 +27,7 @@ A4, альбомная ориентация, нормализованные шр
 from __future__ import annotations
 
 import base64
+import math
 from datetime import date as _date
 from io import BytesIO
 from pathlib import Path
@@ -147,12 +148,11 @@ def _text_units(text, pt: float = 10.0, bold: bool = False,
     if not s:
         return 0.0
     f = _pil_font(pt, bold, italic)
-    if f is not None:
-        px = f.getlength(s)                 # измерено при кегле pt*4
-        em = px / (pt * 4.0)
-    else:                                   # fallback: средняя ширина символа
-        em = len(s) * 0.52
-    return em * pt / 10.0
+    reference = _pil_font(10.0, False, False)
+    if f is not None and reference is not None:
+        # Excel задаёт ширину в количестве цифр стандартного шрифта, не в em.
+        return f.getlength(s) / reference.getlength("0")
+    return len(s) * pt / 10.0  # консервативная оценка при отсутствии шрифта
 
 
 def _fit(text, avail_width: float, base_pt: float, *, bold=False,
@@ -164,7 +164,7 @@ def _fit(text, avail_width: float, base_pt: float, *, bold=False,
     if w10 * base_pt / 10.0 <= avail:
         return base_pt
     pt = 10.0 * avail / w10 if w10 else base_pt
-    return max(MIN_FONT_PT, min(base_pt, round(pt * 2) / 2))
+    return max(MIN_FONT_PT, min(base_pt, math.floor(pt * 2) / 2))
 
 
 def _font_at(base_font, pt: float):
@@ -199,12 +199,19 @@ def _put(ws, row, col, value, *, font=BODY_FONT, align=LEFT, fill=None,
 A4_LANDSCAPE_MAX_WIDTH = 175.0
 
 
-def _fit_widths(widths: list[float], limit: float = A4_LANDSCAPE_MAX_WIDTH) -> list[float]:
+def _fit_widths(widths: list[float], limit: float = A4_LANDSCAPE_MAX_WIDTH,
+                minimums: list[float] | None = None) -> list[float]:
     """Суммарная ширина колонок ≤ ширины листа A4 (альбомная): колонки
     сжимаются пропорционально, минимальная ширина — 4 ед."""
+    minimums = minimums or [4.0] * len(widths)
+    widths = [max(w, m) for w, m in zip(widths, minimums)]
     total = sum(widths)
     if total <= limit:
         return widths
+    min_total = sum(minimums)
+    if min_total <= limit:
+        scale = (limit - min_total) / (total - min_total)
+        return [m + (w - m) * scale for w, m in zip(widths, minimums)]
     k = limit / total
     out = [max(4.0, round(w * k, 1)) for w in widths]
     # точная подгонка остатка в последнюю широкую колонку
@@ -326,10 +333,42 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         # «2. Работа строительной техники»), как в эталонном бланке.
     while len(widths) < n_cols:
         widths.append(12)
+    # Минимальные ширины оставляют текст читаемым при 6 pt и не разрезают слова.
+    minimums = [4.0] * n_cols
+    def reserve(col, texts, *, bold=False):
+        minimums[col] = max(minimums[col], _w(texts, base=MIN_FONT_PT, bold=bold))
+
+    reserve(0, ["№ позиции по контракту", "№"], bold=True)
+    reserve(1, work_titles + ["Наименование вида строительных работ, оси, отметки", "Тип техники"], bold=True)
+    reserve(2, ["Итого выполнено", "Гос. номер"], bold=True)
+    reserve(3, ["Ед. изм.", "Машино-часы"], bold=True)
+    reserve(4, ["Отраб. часы за смену", "Простой, ч"], bold=True)
+    machinery = list(report.machinery_items or [])
+    reserve(1, [(m.machinery.machinery_type.name if m.machinery and m.machinery.machinery_type else "—")
+                for m in machinery])
+    reserve(2, [(m.machinery.plate_number if m.machinery else "") or "" for m in machinery])
+    reserve(5, [m.idle_reason or "" for m in machinery] + ["Причина простоя"], bold=True)
+    if has_matrix:
+        reserve(5, list(worker_names.values()) + ["Список рабочих", "Итого часов по работам", "Причина простоя"], bold=True)
+        reserve(6 + len(items), ["К-во отработанных часов"], bold=True)
+    mid = max(4, n_cols // 2 + 1)
+
+    def reserve_group(start, end, texts, *, bold=False):
+        needed = _w(texts, base=MIN_FONT_PT, bold=bold)
+        deficit = needed - sum(minimums[start:end])
+        if deficit > 0:
+            minimums[max(range(start, end), key=lambda i: minimums[i])] += deficit
+
+    reserve_group(0, 2, ["Ф.И.О. прораба (мастера)"], bold=True)
+    reserve_group(2, mid, [site_name, weather_line(report), foreman.full_name])
+    reserve_group(mid, mid + 2, ["Шифр прораба", "Статус отчёта", "Обозначить", "Подрядчик"], bold=True)
+    reserve_group(mid + 2, n_cols, [contractor, "☑ ДЕНЬ      ☐ НОЧЬ", foreman.code or "—"])
+    reserve_group(5, n_cols, ["ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ"], bold=True)
+    reserve_group(5, n_cols, [f"ВЕЛЕССТРОЙМОНТАЖ — {site_name}"])
     # форматирование под печать A4 (landscape): суммарная ширина колонок не
     # превышает ширину листа — колонки сжимаются пропорционально, а длинные
     # строки дополнительно уменьшают кегль (перенос частей слов исключён)
-    widths = _fit_widths(widths)
+    widths = _fit_widths(widths, minimums=minimums)
     ws.column_dimensions["A"].width = widths[0]
     for i, w in enumerate(widths[1:], start=2):
         ws.column_dimensions[get_column_letter(i)].width = w
@@ -381,7 +420,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         mid = max(4, n_cols // 2 + 1)
         ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=mid)
         _put(ws, r, 3, left_val, align=LEFT,
-             avail_width=sum(widths[2:mid + 1]))
+             avail_width=sum(widths[2:mid]))
         for c in range(4, mid + 1):
             _style(ws.cell(row=r, column=c, value=None), align=LEFT)
         ws.merge_cells(start_row=r, start_column=mid + 1, end_row=r, end_column=mid + 2)
@@ -405,7 +444,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     head_row = r
     headers = ["№ позиции по контракту",
                "Наименование вида строительных работ, оси, отметки",
-               "Ед. изм.", "Итого выполнено",
+               "Итого выполнено", "Ед. изм.",
                "Отраб. часы за смену"]
     if has_matrix:
         # Колонки техники («Использованная техника», «Машино-часы») из
@@ -531,7 +570,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         _style(ws.cell(row=r, column=1, value=None), fill=TOTAL_FILL)
         for c in range(2, 6):
             _style(ws.cell(row=r, column=c, value=None), fill=TOTAL_FILL)
-        _style(ws.cell(row=r, column=6, value="Итого часов по работам"), font=BODY_BOLD, align=LEFT, fill=TOTAL_FILL)
+        _put(ws, r, 6, "Итого часов по работам", font=BODY_BOLD, align=LEFT, fill=TOTAL_FILL,
+             avail_width=widths[5])
         col_sum = 0.0
         for i in range(1, len(items) + 1):
             s = sum(v.get(i, 0.0) for v in hours_by_worker.values())
@@ -553,25 +593,15 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
          avail_width=sum(widths))
     r += 1
     mach_headers = ["№", "Тип техники", "Гос. номер", "Машино-часы", "Простой, ч", "Причина простоя"]
-    m_texts = {1: [str(i) for i in range(1, len(list(report.machinery_items or [])) + 1)],
-               2: [(m.machinery.machinery_type.name if m.machinery and m.machinery.machinery_type else "—")
-                   for m in (report.machinery_items or [])],
-               3: [(m.machinery.plate_number if m.machinery else "") or ""
-                   for m in (report.machinery_items or [])],
-               4: [], 5: [],
-               6: [m.idle_reason or "" for m in (report.machinery_items or [])]}
-    # ширина ≥ требуемой заголовком (9 pt, bold) и значением (10 pt) — без переноса
-    mach_w = [round(max(_text_units(h, 9.0, True),
-                        max((_text_units(t, 10.0) for t in m_texts[i + 1]), default=0.0))
-                    + CELL_PAD_UNITS, 1)
-              for i, h in enumerate(mach_headers)]
+    # Ширина таблицы техники соответствует фактической ширине столбцов листа.
+    mach_w = widths[:len(mach_headers)]
     for i, h in enumerate(mach_headers, start=1):
         _put(ws, r, i, h, font=HEAD_FONT, align=CENTER, fill=HEAD_FILL,
              avail_width=mach_w[i - 1])
     ws.row_dimensions[r].height = 15
     r += 1
     total_mh = total_idle = 0.0
-    m_items = list(report.machinery_items or [])
+    m_items = machinery
     if not m_items:
         ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
         _style(ws.cell(row=r, column=1, value="Техника в смену не задействована"), font=SMALL_FONT, align=LEFT)
