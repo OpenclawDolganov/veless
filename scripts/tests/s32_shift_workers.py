@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from openpyxl import load_workbook
+from openpyxl.cell import MergedCell
 from openpyxl.utils import get_column_letter
 from PIL import ImageFont
 from _harness import Suite, run, today
@@ -138,13 +139,22 @@ def body(s):
 
             html = pro.get(path + "/print").raise_for_status().text
             s.check("печать: фактические часы исполнителей без нормо-часов",
-                    "Часы исполнителей по работам — 3.0 ч; табель (по карнету) — 15.0 ч" in html)
+                    "часы исполнителей) — 3.0 ч; табель / по карнету — 15.0 ч" in html)
             parser = Tables()
             parser.feed(html)
-            table = next(t for t in parser.tables if t and any("Список рабочих" in cell[1] for cell in t[0]))
-            s.check("печать: нет удалённых столбцов", not any("Специальность рабочих" in c[1] or "Примечания" in c[1] for c in table[0]))
-            expected = sum(c[0] for c in table[0])
-            s.check("печать: все строки соответствуют ширине таблицы", all(sum(c[0] for c in row) == expected for row in table))
+            table = next(t for t in parser.tables if any(
+                cell[1] == "Список рабочих" for row in t for cell in row))
+            header_row = next(i for i, row in enumerate(table) if any(c[1] == "Список рабочих" for c in row))
+            sheet = workbook().active
+            sheet_header = next(c.row for row in sheet for c in row if c.value == "Список рабочих")
+            merged = {r.start_cell.coordinate: r.max_col - r.min_col + 1 for r in sheet.merged_cells.ranges}
+            expected = [
+                [[merged.get(c.coordinate, 1), "" if c.value is None else str(c.value)]
+                 for c in row if not isinstance(c, MergedCell)]
+                for row in sheet.iter_rows(min_row=sheet_header, max_row=sheet_header + len(table) - header_row - 1)
+            ]
+            s.eq("печать совпадает с Excel: заголовки, детали, рабочие, часы и объединения",
+                 table[header_row:], expected)
             s.check("печать: вышедшие рабочие присутствуют", all(w["full_name"] in html for w in workers[:2]))
         finally:
             admin.delete(path).raise_for_status()

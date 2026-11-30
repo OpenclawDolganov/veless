@@ -40,7 +40,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import ShiftReport, User
-from .print_html import weather_line
 from .xlsx import (
     BODY_BOLD,
     BODY_FONT,
@@ -60,7 +59,7 @@ from .xlsx import (
     set_landscape_a4,
 )
 
-SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
+MACHINERY_HEADING = "2. Работа строительной техники (использованная техника)"
 
 # Логотип из эталонного бланка заказчика («отчёт Терзич Горан 19.06.26 (1).xlsx»)
 # — размещается в форме отчёта сверху слева, как в образце.
@@ -73,6 +72,30 @@ MONTHS = [
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
 ]
+
+
+def _f(v, digits=1):
+    if v is None or v == "":
+        return "—"
+    try:
+        return f"{float(v):,.{digits}f}".replace(",", " ")
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def weather_line(report) -> str:
+    """Погода смены: осадки + температура и ветер в зависимости от времени
+    смены (день/ночь) и даты смены — значения сохраняются по часам смены."""
+    parts = [report.weather or "—"]
+    tmin, tmax = report.temperature_min, report.temperature_max
+    if tmin is not None or tmax is not None:
+        if tmin is not None and tmax is not None and abs(float(tmax) - float(tmin)) < 0.05:
+            parts.append(f"{_f(tmin)} °C")
+        else:
+            parts.append(f"{_f(tmin)}…{_f(tmax)} °C")
+    if report.wind is not None:
+        parts.append(f"ветер {_f(report.wind)} км/ч")
+    return ", ".join(parts)
 
 
 def _ru_date(d) -> str:
@@ -374,7 +397,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     r += 1
 
     # --- техника (справочный блок под таблицей смены) ----------------------
-    put(r, 1, n_cols, "2. Работа строительной техники (использованная техника)",
+    put(r, 1, n_cols, MACHINERY_HEADING,
         font=BODY_BOLD, border=None)
     r += 1
     for first, last, label in [(1, 1, "№"), (2, 3, "Тип техники"), (4, 4, "Гос. номер"),
