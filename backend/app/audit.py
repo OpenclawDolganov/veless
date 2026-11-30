@@ -18,6 +18,7 @@ def write_audit(
     entity_id: Any = None,
     detail: dict | None = None,
     request: Request | None = None,
+    commit: bool = True,
 ) -> AuditLog:
     log = AuditLog(
         user_id=getattr(user, "id", None),
@@ -30,6 +31,7 @@ def write_audit(
         user_agent=(request.headers.get("user-agent") or "")[:255] if request is not None else None,
     )
     db.add(log)
-    db.commit()
-    db.refresh(log)
+    if commit:
+        db.commit()
+        db.refresh(log)
     return log

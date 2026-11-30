@@ -20,6 +20,8 @@ from ..models import utcnow
 from ..database import get_db
 from ..deps import full_worker, get_or_404, machinery_brief
 from ..models import (
+    AlbumMaterialItem,
+    AlbumWorkItem,
     FactMachinery,
     FactMaterial,
     FactWorker,
@@ -34,6 +36,7 @@ from ..models import (
     ShiftMachineryItem,
     ShiftMaterialItem,
     ShiftRollcall,
+    ShiftWorkItem,
     ShiftWorkWorker,
     Speciality,
     Unit,
@@ -103,7 +106,9 @@ RESOURCES: dict[str, Spec] = {
     "units": Spec(
         Unit, fields=["name", "code", "is_active"], writable=["name", "code", "is_active"],
         unique=["name"], title="Единицы измерения", search_fields=["name"],
-        used_by=[(WorkType, WorkType.unit_id), (Material, Material.unit_id)],
+        used_by=[(WorkType, WorkType.unit_id), (Material, Material.unit_id),
+                 (AlbumMaterialItem, AlbumMaterialItem.unit_id), (AlbumWorkItem, AlbumWorkItem.unit_id),
+                 (ShiftWorkItem, ShiftWorkItem.manual_unit_id), (ShiftMaterialItem, ShiftMaterialItem.unit_id)],
     ),
     "work-type-categories": Spec(
         WorkTypeCategory, fields=["name", "is_active"], writable=["name", "is_active"],
@@ -113,14 +118,15 @@ RESOURCES: dict[str, Spec] = {
     "work-types": Spec(
         WorkType,
         fields=["name", "code", "unit", "unit_id", "category", "category_id", "is_hidden", "is_rebar",
-                "is_concrete", "is_shop", "norm_hours", "is_active"],
+                "is_concrete", "is_shop", "norm_hours", "is_active", "catalog_only"],
         writable=["name", "code", "unit_id", "category", "category_id", "is_hidden", "is_rebar",
                   "is_concrete", "norm_hours", "is_active"],
         unique=["name"], title="Виды работ", search_fields=["name", "code", "category"],
         fks={"unit_id": (Unit, "name", "единица")},
         floats=["norm_hours"],
         bools=["is_hidden", "is_rebar", "is_concrete", "is_shop", "is_active"],
-        used_by=[(WorkFact, WorkFact.work_type_id), (WorkPlan, WorkPlan.work_type_id)],
+        used_by=[(WorkFact, WorkFact.work_type_id), (WorkPlan, WorkPlan.work_type_id),
+                 (AlbumWorkItem, AlbumWorkItem.work_type_id)],
     ),
     "material-types": Spec(
         MaterialType,
@@ -132,14 +138,15 @@ RESOURCES: dict[str, Spec] = {
     ),
     "materials": Spec(
         Material,
-        fields=["name", "code", "material_type", "material_type_id", "unit", "unit_id", "is_active"],
+        fields=["name", "code", "material_type", "material_type_id", "unit", "unit_id", "is_active", "catalog_only"],
         writable=["name", "code", "material_type_id", "unit_id", "is_active"],
         unique=["name"], title="Материалы", search_fields=["name", "code"],
         fks={"material_type_id": (MaterialType, "name", "тип материала"),
              "unit_id": (Unit, "name", "единица")},
         bools=["is_active"],
         used_by=[(FactMaterial, FactMaterial.material_id),
-                 (ShiftMaterialItem, ShiftMaterialItem.material_id)],
+                 (ShiftMaterialItem, ShiftMaterialItem.material_id),
+                 (AlbumMaterialItem, AlbumMaterialItem.material_id)],
     ),
     "machinery-types": Spec(
         MachineryType, fields=["name", "is_active"], writable=["name", "is_active"],
@@ -495,7 +502,9 @@ def delete_ref(resource: str, pk: int, request: Request, db: DbDep,
     obj = get_or_404(db, spec.model, pk, spec.title)
     usage = _usage_count(db, spec, pk)
     used = {k: v for k, v in usage.items() if v}
-    if used and (not force or resource == "work-type-categories"):
+    if used and (not force or resource == "work-type-categories" or
+                 {"album_work_items", "album_material_items"}.intersection(used) or
+                 resource == "units" and {"shift_work_items", "shift_material_items"}.intersection(used)):
         if hasattr(obj, "is_active"):
             obj.is_active = False
             if hasattr(obj, "version"):

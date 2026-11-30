@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 from typing import Annotated
+from pathlib import PurePosixPath
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -15,10 +19,12 @@ from ..audit import write_audit
 from ..database import get_db
 from ..deps import get_or_404
 from ..models import (
+    AlbumMaterialItem,
     AlbumWorkItem,
     ConcreteStructure,
     DrawingAlbum,
     ExcelHistoryRow,
+    Material,
     RebarPosition,
     Section,
     Site,
@@ -29,6 +35,8 @@ from ..models import (
 )
 from ..schemas import AlbumIn, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
+from ..services import album_import
+from ..services.site_catalog import lock_catalog
 from ..services.excel_history import tree_history
 from ..services.rebar import normalize_album_code
 
@@ -456,6 +464,7 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
     d = album_dict(a, db)
     d["boq"] = _album_boq(db, aid)
+    d["materials"] = _album_materials(db, aid)
     history = tree_history(db, a.site_id, [a]).get(aid)
     if history:
         d["excel_history"] = history
@@ -463,10 +472,107 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     return d
 
 
+AlbumEditor = Annotated[object, Depends(require_roles(*EDIT_REF_ROLES))]
+ALBUM_IMPORT = "/work-places/albums/{aid}/import"
+
+
+def _album_materials(db, aid):
+    return [{"material_id": row.material_id, "name": row.material.name,
+             "code": row.material.code, "unit": row.unit.name,
+             "planned_quantity": row.planned_quantity, "note": row.note}
+            for row in db.scalars(select(AlbumMaterialItem).where(
+                AlbumMaterialItem.album_id == aid).order_by(AlbumMaterialItem.material_id))]
+
+
+def _active_album(db, aid):
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    if not album.is_active:
+        raise HTTPException(409, "Альбом неактивен")
+    return album
+
+
+@router.get(ALBUM_IMPORT + "/template")
+def album_import_template(aid: int, db: DbDep, user: AlbumEditor):
+    _active_album(db, aid)
+    return Response(album_import.template(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="album-import.xlsx"'})
+
+
+@router.post(ALBUM_IMPORT + "/preview")
+def preview_album_import(aid: int, db: DbDep, user: AlbumEditor, file: UploadFile = File(...),
+                         update: bool = False):
+    preview = album_import.prepare(db, _active_album(db, aid), album_import.read_upload(file), update)
+    return {**preview, "row_count": len(preview["rows"]), "issue_count": len(preview["issues"]),
+            "rows": preview["rows"][:200], "issues": preview["issues"][:200]}
+
+
+@router.post(ALBUM_IMPORT + "/apply")
+def apply_album_import(aid: int, token: str, request: Request, db: DbDep, user: AlbumEditor,
+                       file: UploadFile = File(...), update: bool = False):
+    raw = album_import.read_upload(file)
+    lock_catalog(db)
+    album = _active_album(db, aid)
+    preview = album_import.prepare(db, album, raw, update)
+    if token != preview["token"]:
+        raise HTTPException(409, "Файл или данные изменились. Повторите предпросмотр.")
+    if not preview["can_apply"]:
+        raise HTTPException(422, "Исправьте ошибки в книге")
+    album_import.apply(db, album, preview)
+    write_audit(db, action="album_import", user=user, request=request, entity="album",
+                entity_id=aid, detail={"filename": PurePosixPath(
+                    (file.filename or "").replace(chr(92), "/")).name[:255],
+                    **preview["counts"]}, commit=False)
+    db.commit()
+    return preview["counts"]
+
+
+class MaterialPlanIn(BaseModel):
+    material_id: int
+    planned_quantity: float = Field(ge=0, allow_inf_nan=False)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@router.put("/work-places/albums/{aid}/materials")
+def put_album_material(aid: int, payload: MaterialPlanIn, request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    _active_album(db, aid)
+    obj = get_or_404(db, Material, payload.material_id, "Материал")
+    if not obj.is_active or not obj.unit_id:
+        raise HTTPException(422, "Выберите активный материал с единицей измерения")
+    item = db.get(AlbumMaterialItem, (aid, obj.id))
+    if item and item.unit_id != obj.unit_id:
+        raise HTTPException(409, "Единица изменилась в справочнике. Проверьте план перед заменой позиции.")
+    if item is None:
+        item = AlbumMaterialItem(album_id=aid, material_id=obj.id, unit_id=obj.unit_id)
+        db.add(item)
+    item.planned_quantity = payload.planned_quantity
+    item.note = payload.note
+    write_audit(db, action="album_material_save", user=user, request=request, entity="album",
+                entity_id=aid, detail=payload.model_dump(), commit=False)
+    db.commit()
+    return _album_materials(db, aid)
+
+
+@router.delete("/work-places/albums/{aid}/materials/{mid}")
+def delete_album_material(aid: int, mid: int, request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    _active_album(db, aid)
+    item = db.get(AlbumMaterialItem, (aid, mid))
+    if not item:
+        raise HTTPException(404, "Материал отсутствует в альбоме")
+    db.delete(item)
+    write_audit(db, action="album_material_delete", user=user, request=request, entity="album",
+                entity_id=aid, detail={"material_id": mid}, commit=False)
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/work-places/albums/{aid}/boq", status_code=status.HTTP_201_CREATED)
 def add_boq_item(aid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep,
                  admin=Depends(require_roles(*EDIT_REF_ROLES))):
-    get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    lock_catalog(db)
+    _active_album(db, aid)
     wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работы")
     dup = db.scalar(select(AlbumWorkItem).where(
         AlbumWorkItem.album_id == aid, AlbumWorkItem.work_type_id == payload.work_type_id))
@@ -492,6 +598,7 @@ def add_boq_item(aid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep
 @router.patch("/work-places/album-work-items/{iid}")
 def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep,
                     admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
     if payload.work_type_id != it.work_type_id:
         dup = db.scalar(select(AlbumWorkItem).where(
@@ -522,6 +629,7 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
 @router.delete("/work-places/album-work-items/{iid}")
 def delete_boq_item(iid: int, request: Request, db: DbDep,
                     admin=Depends(require_roles(*EDIT_REF_ROLES))):
+    lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
     aid = it.album_id
     db.delete(it)

@@ -1,0 +1,80 @@
+"""Shared nomenclature and the subset available on each construction site."""
+from sqlalchemy import or_, select, text
+
+from ..models import (
+    AlbumMaterialItem, AlbumWorkItem, DrawingAlbum, Material, SiteCatalogMaterial,
+    SiteCatalogWork, WorkType,
+)
+
+ENTRIES = {
+    "works": (WorkType, SiteCatalogWork, SiteCatalogWork.work_type_id,
+              AlbumWorkItem, AlbumWorkItem.work_type_id),
+    "materials": (Material, SiteCatalogMaterial, SiteCatalogMaterial.material_id,
+                  AlbumMaterialItem, AlbumMaterialItem.material_id),
+}
+
+
+def lock_catalog(db):
+    # Reference names are shared across sites; serialize preview application and approval.
+    if db.bind.dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+    elif db.bind.dialect.name == "postgresql":
+        db.execute(text("LOCK TABLE work_types, materials, drawing_albums, album_work_items, "
+                        "album_material_items, site_catalog_works, site_catalog_materials "
+                        "IN SHARE ROW EXCLUSIVE MODE"))
+
+
+def normalize(value):
+    return " ".join(str(value or "").split()).casefold()
+
+
+def album_entries(kind, site_id):
+    _, _, _, plan, plan_ref = ENTRIES[kind]
+    q = (select(plan_ref, plan.album_id).join(DrawingAlbum, DrawingAlbum.id == plan.album_id)
+         .where(DrawingAlbum.site_id == site_id, DrawingAlbum.is_active.is_(True)))
+    return q.where(plan.is_active.is_(True)) if kind == "works" else q
+
+
+def catalog(db, site_id):
+    out = {}
+    for kind, (ref, link, link_ref, _, _) in ENTRIES.items():
+        albums = {}
+        for ref_id, album_id in db.execute(album_entries(kind, site_id)):
+            albums.setdefault(ref_id, []).append(album_id)
+        extras = set(db.scalars(select(link_ref).where(link.site_id == site_id)))
+        linked = set(albums) | extras
+        q = select(ref).where(ref.is_active.is_(True),
+                              or_(ref.catalog_only.is_not(True), ref.id.in_(linked)))
+        if kind == "works":
+            q = q.where(ref.is_shop.is_(False))
+        out[kind] = [
+            {"id": row.id, "name": row.name, "code": row.code, "unit_id": row.unit_id,
+             "unit": row.unit.name if row.unit else None, "album_ids": albums.get(row.id, []),
+             "on_site": row.id in linked,
+             **({"is_rebar": row.is_rebar, "is_hidden": row.is_hidden,
+                 "category": row.category} if kind == "works" else {})}
+            for row in db.scalars(q.order_by(ref.name, ref.id))
+        ]
+    return out
+
+
+def is_available(db, kind, obj, site_id):
+    if not obj.catalog_only:
+        return True
+    _, link, link_ref, _, _ = ENTRIES[kind]
+    return bool(db.get(link, (site_id, obj.id)) or
+                db.execute(album_entries(kind, site_id).where(
+                    ENTRIES[kind][4] == obj.id).limit(1)).first())
+
+
+def link_to_site(db, kind, site_id, ref_id):
+    _, model, _, _, _ = ENTRIES[kind]
+    if not db.get(model, (site_id, ref_id)):
+        db.add(model(site_id=site_id, **{ENTRIES[kind][2].key: ref_id}))
+
+
+def new_reference(db, kind, name, unit_id, code=None):
+    ref = ENTRIES[kind][0](name=name, unit_id=unit_id, code=code, catalog_only=True)
+    db.add(ref)
+    db.flush()
+    return ref

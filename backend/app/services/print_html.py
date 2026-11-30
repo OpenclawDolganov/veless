@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 from datetime import date as _date
+from html import escape
 
 from ..models import ShiftReport
 
@@ -291,7 +292,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
             place = f' <span class="small">({it["work_place"]})</span>' if it["work_place"] else ""
             hidden_mark = " · скрытые работы" if it["is_hidden"] else ""
             cells.append(f'<td class="c"{cls}>{it["no"]}.</td>'
-                         f'<td class="name"{cls}><span class="workname">{it["work_type"] or ""}</span>'
+                         f'<td class="name"{cls}><span class="workname">{escape(it["work_type"] or "")}</span>'
                          f'{place}{hidden_mark}</td>'
                          f'<td class="c">{it["unit"] or ""}</td>'
                          f'<td class="n">{_f(it["volume"], 2)}</td>'
@@ -300,7 +301,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
             m = loose_materials[ridx - len(items)]
             label = f'{m["material"] or m.get("material_type") or "Материал"} — {_f(m["quantity"], 3)} {m["unit"] or ""}'
             cells.append('<td class="c"></td>'
-                         f'<td class="name material-line">Материал (без привязки): {label}</td>'
+                         f'<td class="name material-line">Материал (без привязки): {escape(label)}</td>'
                          '<td></td><td></td><td></td>')
         else:
             cells.append('<td></td><td></td><td></td><td></td><td></td>')
@@ -332,9 +333,9 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
             for m in materials_by_work.get(it["id"], []):
                 label = f'{m["material"] or m.get("material_type") or "Материал"} — ' \
                         f'{_f(m["quantity"], 3)} {m["unit"] or ""}'
-                note = f' <span class="small">{m["note"]}</span>' if m.get("note") else ""
+                note = f' <span class="small">{escape(m["note"])}</span>' if m.get("note") else ""
                 parts.append(f'<tr class="material"><td class="c">м.{it["no"]}</td>'
-                             f'<td class="name" colspan="{detail_cols - 1}">{label}{note}</td></tr>')
+                             f'<td class="name" colspan="{detail_cols - 1}">{escape(label)}{note}</td></tr>')
             if it["deviation_reason"]:
                 parts.append(f'<tr class="detail"><td></td><td colspan="{detail_cols - 1}">'
                              f'<b>Причина отклонения:</b> {it["deviation_reason"]}</td></tr>')

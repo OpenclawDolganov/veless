@@ -4,12 +4,14 @@
  * Паспорт площадки и показатели структуры — компактно сверху.
  */
 import React, { useEffect, useState } from 'react';
-import { del, get, nf, patch, post, errText, dmy } from '../api';
+import { del, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
   Area, Badge, Btn, Card, Check, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
   PageHeader, Select, Table,
 } from '../components/ui';
+
+import AlbumImport from "../components/AlbumImport";
 
 const nodeKey = (n) => `${n.type}:${n.id}`;
 
@@ -264,10 +266,13 @@ export default function Structure() {
 function AlbumDrawer({ albumId, canEdit, onClose }) {
   const { toast } = useToast();
   const [d, setD] = useState(null);
-  const [itemForm, setItemForm] = useState(null);   // null | {item?}
+  const [itemForm, setItemForm] = useState(null);
+  const [materialForm, setMaterialForm] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [tab, setTab] = useState('works');   // null | {item?}
   const load = () => get(`/api/work-places/albums/${albumId}`).then(setD).catch((e) => toast(errText(e), 'err'));
   useEffect(() => { load(); }, [albumId]);           // eslint-disable-line
-  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), []);
+  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), [], { skip: !canEdit });
 
   const mutate = async (fn, okText) => {
     try { await fn(); toast(okText, 'ok'); load(); }
@@ -277,9 +282,8 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
   if (!d) return <Modal open wide onClose={onClose} title="Альбом РД"><Loading /></Modal>;
 
   const boq = d.boq || [];
-  const plannedSum = boq.reduce((s, x) => s + Number(x.planned_volume || 0), 0);
   return (
-    <Modal open wide onClose={onClose}
+    <Modal open wide onClose={importOpen || materialForm || itemForm ? undefined : onClose}
       title={`Альбом ${d.code}${d.name ? ` — ${d.name}` : ''}`}
       footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
       <div className="pill-list" style={{ marginBottom: 8 }}>
@@ -294,9 +298,19 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
 
       <MaterialHistory stats={d.excel_history} />
       <div className="spread" style={{ alignItems: 'center', marginBottom: 6 }}>
-        <h3 style={{ margin: 0 }}>Ведомость объёмов работ</h3>
-        {canEdit && <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>}
+        <div className="btn-row">
+          <Btn kind={tab === 'works' ? 'primary' : 'ghost'} onClick={() => setTab('works')}>Работы</Btn>
+          <Btn kind={tab === 'materials' ? 'primary' : 'ghost'} onClick={() => setTab('materials')}>Материалы</Btn>
+        </div>
+        {canEdit && d.is_active && <div className="btn-row">
+          <Btn sm kind="primary" icon="+" onClick={() => tab === 'works' ? setItemForm({}) : setMaterialForm({})}>
+            {tab === 'works' ? 'Добавить работу' : 'Добавить материал'}
+          </Btn>
+          <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+        </div>}
       </div>
+      {tab === 'works' ? <>
+        <h3>Ведомость объёмов работ</h3>
       <Table compact rows={boq} empty="Позиций пока нет — добавьте виды работ и объёмы." columns={[
         { key: 'work_type', title: 'Вид работы', render: (r) => (<span>{r.work_type}{r.note ? <div className="tiny muted">{r.note}</div> : null}</span>) },
         { key: 'unit', title: 'Ед.', render: (r) => r.unit || '—' },
@@ -313,9 +327,36 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         ) },
       ].filter(Boolean)} />
       <div className="small muted" style={{ marginTop: 6 }}>
-        Позиций: {boq.length} · план всего: {nf(plannedSum, 2)} (в единицах видов работ).
+        Позиций: {boq.length}.
         Факт считается автоматически из отчётов прорабов по этому альбому.
       </div>
+
+      </> : <Table compact rowKey="material_id" rows={d.materials || []} empty="Плановая потребность пока не внесена" columns={[
+        { key: 'name', title: 'Материал' }, { key: 'code', title: 'Код' }, { key: 'unit', title: 'Ед.' },
+        { key: 'planned_quantity', title: 'Плановая потребность', num: true,
+          render: (r) => nf(r.planned_quantity, 3) },
+        { key: 'note', title: 'Примечание' },
+        canEdit && d.is_active && { key: 'actions', title: '', render: (r) => <span className="btn-row">
+          <Btn sm onClick={() => setMaterialForm(r)}>Изменить</Btn>
+          <Btn sm kind="ghost" onClick={() => window.confirm('Удалить плановую позицию материала?')
+            && mutate(() => del(`/api/work-places/albums/${albumId}/materials/${r.material_id}`), 'Позиция удалена')}>
+            Удалить
+          </Btn>
+        </span> },
+      ].filter(Boolean)} />}
+      {importOpen && <AlbumImport album={d} onClose={() => setImportOpen(false)} onApplied={(counts) => {
+        setImportOpen(false);
+        toast(`Добавлено: ${counts.create} · Обновлено: ${counts.update} · Пропущено: ${counts.skip}`, 'ok');
+        load();
+        workTypes.reload();
+      }} />}
+      {materialForm && <AlbumMaterialForm item={materialForm} onClose={() => setMaterialForm(null)}
+        onSave={async (body) => {
+          await put(`/api/work-places/albums/${albumId}/materials`, body);
+          setMaterialForm(null);
+          load();
+          toast('Материал сохранён', 'ok');
+        }} />}
 
       {itemForm && (
         <BoqItemForm open item={itemForm.item} workTypes={(workTypes.data && workTypes.data.items) || []}
@@ -329,6 +370,43 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
       )}
     </Modal>
   );
+}
+
+function AlbumMaterialForm({ item, onClose, onSave }) {
+  const [id, setId] = useState(item.material_id || '');
+  const [quantity, setQuantity] = useState(item.planned_quantity ?? '');
+  const [note, setNote] = useState(item.note || '');
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const materials = useLoad(() => get('/api/refs/materials', { active: true, limit: 100, search }),
+    [search], { skip: !!item.material_id });
+  return <Modal open narrow onClose={onClose} title="Плановая потребность в материале"
+    footer={<Btn kind="primary" busy={busy} disabled={!id || quantity === '' || Number(quantity) < 0}
+      onClick={async () => {
+        setBusy(true); setError('');
+        try { await onSave({ material_id: Number(id), planned_quantity: Number(quantity), note: note.trim() || null }); }
+        catch (e) { setError(errText(e)); }
+        finally { setBusy(false); }
+      }}>Сохранить</Btn>}>
+    {error && <Notice kind="err">{error}</Notice>}
+    {item.material_id ? <p>{item.name} · {item.unit}</p> : <>
+      <Field label="Поиск по справочнику">
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} />
+        <Btn sm onClick={() => { setId(''); setSearch(query.trim()); }}>Найти</Btn>
+      </Field>
+      {materials.error && <Notice kind="err">{errText(materials.error)}</Notice>}
+      <Field label="Материал">
+        <Select value={id} placeholder="Выберите…" onChange={(e) => setId(e.target.value)}>
+          {(materials.data?.items || []).filter((m) => m.unit_id).map((m) =>
+            <option key={m.id} value={m.id}>{m.name} · {m.unit}</option>)}
+        </Select>
+      </Field>
+    </>}
+    <Field label="Плановое количество"><Num min="0" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></Field>
+    <Field label="Примечание"><Input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} /></Field>
+  </Modal>;
 }
 
 function BoqItemForm({ open, onClose, onSave, item, workTypes }) {

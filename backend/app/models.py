@@ -323,6 +323,32 @@ class AlbumWorkItem(Base):
     __table_args__ = (UniqueConstraint("album_id", "work_type_id", name="uq_album_work_item"),)
 
 
+class AlbumMaterialItem(Base):
+    __tablename__ = "album_material_items"
+
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), primary_key=True)
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"), primary_key=True)
+    unit_id: Mapped[int] = mapped_column(ForeignKey("units.id"))
+    planned_quantity: Mapped[float] = mapped_column(Float)
+    note: Mapped[str | None] = mapped_column(Text)
+    material: Mapped[Material] = relationship(lazy="joined")
+    unit: Mapped[Unit] = relationship(lazy="joined")
+
+
+class SiteCatalogWork(Base):
+    __tablename__ = "site_catalog_works"
+
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True)
+    work_type_id: Mapped[int] = mapped_column(ForeignKey("work_types.id", ondelete="CASCADE"), primary_key=True)
+
+
+class SiteCatalogMaterial(Base):
+    __tablename__ = "site_catalog_materials"
+
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True)
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id", ondelete="CASCADE"), primary_key=True)
+
+
 # --------------------------------------------------------------------------- #
 # 3. Работы, материалы, техника
 # --------------------------------------------------------------------------- #
@@ -377,6 +403,7 @@ class WorkType(Base):
     is_concrete: Mapped[bool] = mapped_column(Boolean, default=False)
     is_shop: Mapped[bool] = mapped_column(Boolean, default=False)    # «Изготовление арматурных деталей»
     norm_hours: Mapped[float | None] = mapped_column(Float)
+    catalog_only: Mapped[bool | None] = mapped_column(Boolean)  # offered only on linked sites
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     unit: Mapped[Unit | None] = relationship(lazy="joined")
@@ -425,6 +452,7 @@ class Material(Base):
     material_type_id: Mapped[int | None] = mapped_column(ForeignKey("material_types.id"))
     unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))
     code: Mapped[str | None] = mapped_column(String(32))
+    catalog_only: Mapped[bool | None] = mapped_column(Boolean)  # offered only on linked sites
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     material_type: Mapped[MaterialType | None] = relationship(lazy="joined")
@@ -864,7 +892,13 @@ class ShiftWorkItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(ForeignKey("shift_reports.id", ondelete="CASCADE"), index=True)
-    work_type_id: Mapped[int] = mapped_column(ForeignKey("work_types.id"))
+    work_type_id: Mapped[int | None] = mapped_column(ForeignKey("work_types.id"))
+    manual_name: Mapped[str | None] = mapped_column(String(255))
+    manual_unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime)
+    verified_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    review_rejection: Mapped[str | None] = mapped_column(Text)
+    manual_unit: Mapped[Unit | None] = relationship(lazy="joined")
     fact_id: Mapped[int | None] = mapped_column(ForeignKey("work_facts.id"))
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"))
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"))
@@ -882,7 +916,7 @@ class ShiftWorkItem(Base):
     is_auto: Mapped[bool] = mapped_column(Boolean, default=False)  # авто-позиция цеха
 
     report: Mapped[ShiftReport] = relationship(back_populates="work_items")
-    work_type: Mapped[WorkType] = relationship(lazy="joined")
+    work_type: Mapped[WorkType | None] = relationship(lazy="joined")
     section: Mapped[Section | None] = relationship(lazy="joined")
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
     zone: Mapped[Zone | None] = relationship(lazy="joined")
@@ -948,6 +982,7 @@ class ShiftMaterialItem(Base):
     # ручная запись материала прорабом (материала нет в базе «Материалы»):
     # в справочник попадает только после проверки инженером (verified_at)
     manual_name: Mapped[str | None] = mapped_column(String(255))
+    review_rejection: Mapped[str | None] = mapped_column(Text)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime)
     verified_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 

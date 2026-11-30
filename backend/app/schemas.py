@@ -248,7 +248,9 @@ class ReportPatch(BaseModel):
 
 class WorkItemIn(BaseModel):
     inherits_place: bool | None = None
-    work_type_id: int
+    work_type_id: int | None = None
+    manual_name: str | None = Field(default=None, max_length=255)
+    manual_unit_id: int | None = None
     fact_id: int | None = None
     section_id: int | None = None
     album_id: int | None = None
