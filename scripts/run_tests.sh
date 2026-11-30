@@ -17,6 +17,9 @@ BACKEND="$ROOT/backend"
 PORT="${VELES_TEST_PORT:-8001}"
 BASE="http://127.0.0.1:$PORT"
 DB="$BACKEND/data/test_veles.db"
+if [[ "${VELES_SMOKE_FIXTURE:-0}" == "1" ]]; then
+  DB="$BACKEND/data/test_veles_smoke_$$.db"
+fi
 LOG="${VELES_TEST_LOG:-/tmp/veles_tests.log}"
 
 # --- python -----------------------------------------------------------------
@@ -61,6 +64,7 @@ cleanup() {
   if [ "${VELES_KEEP_SERVER:-0}" != "1" ]; then
     kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
+    if [[ "${VELES_SMOKE_FIXTURE:-0}" == "1" ]]; then rm -f "$DB" "$DB-wal" "$DB-shm"; fi
   fi
 }
 trap cleanup EXIT INT TERM
@@ -147,8 +151,15 @@ if [ -z "$FILTER" ] || [ "${FILTER//e2e/}" != "$FILTER" ]; then
   echo "############################################################"
   echo "# e2e: scripts/smoke.py (сквозной сценарий смены)"
   echo "############################################################"
-  out=$("$PY" "$ROOT/scripts/smoke.py" "$BASE" 2>&1)
-  rc=$?
+  # smoke.py validates the pristine reference totals. Import suites publish real new positions.
+  if [[ "$FILTER" == "e2e" ]]; then
+    out=$("$PY" "$ROOT/scripts/smoke.py" "$BASE" 2>&1)
+    rc=$?
+  else
+    out=$(VELES_SMOKE_FIXTURE=1 VELES_KEEP_SERVER=0 VELES_BUILD_FRONTEND=0 VELES_TEST_PORT=$((PORT + 1)) \
+          VELES_TEST_LOG="$LOG.smoke" bash "$ROOT/scripts/run_tests.sh" e2e 2>&1)
+    rc=$?
+  fi
   echo "$out"
   line=$(echo "$out" | grep "^ИТОГО:" | tail -1)
   if [ -n "$line" ]; then
@@ -158,6 +169,7 @@ if [ -z "$FILTER" ] || [ "${FILTER//e2e/}" != "$FILTER" ]; then
     TOTAL_FAIL=$((TOTAL_FAIL + f))
   fi
   if [ $rc -ne 0 ]; then
+    [[ -z "$line" ]] && TOTAL_FAIL=$((TOTAL_FAIL + 1))
     FAILED_SUITES="$FAILED_SUITES e2e"
   fi
   RAN=$((RAN + 1))

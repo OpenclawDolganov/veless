@@ -300,10 +300,11 @@ def rebar_registry(rows: list[dict], meta: dict | None = None) -> bytes:
     set_landscape_a4(ws)
     r = brand_header(ws, "Свод армирования (реестр позиций)",
                      f"Позиций: {meta.get('count', len(rows))}; план: {fmt_num(meta.get('planned', 0), 1)} кг; "
-                     f"альбомов РД: {meta.get('albums', '—')}", width=13)
+                     f"альбомов РД: {meta.get('albums', '—')}", width=16)
     r = table_header(ws, r, ["№", "Альбом РД", "Секция", "Конструктив", "Элемент", "Поз.", "Ø", "Класс",
-                             "Длина, м", "Кол-во, шт", "Вес 1 м, кг", "План, кг", "Готовность, %"],
-                     [6, 12, 14, 28, 24, 8, 6, 8, 10, 12, 12, 12, 13])
+                             "Длина, м", "Кол-во, шт", "Вес 1 м, кг", "План, кг", "Готовность, %",
+                             "Изготовлено, кг", "Смонтировано, кг", "Складской остаток, кг"],
+                     [6, 12, 14, 28, 24, 8, 6, 8, 10, 12, 12, 12, 13, 15, 15, 15])
     for i, p in enumerate(rows, start=1):
         planned = float(p.get("planned_weight") or 0)
         inst = float(p.get("installed_weight") or 0)
@@ -312,8 +313,10 @@ def rebar_registry(rows: list[dict], meta: dict | None = None) -> bytes:
             p.get("element") or "", p.get("position_no") or "",
             int(p["diameter"]) if p.get("diameter") else "", p.get("grade") or "",
             fmt_num(p.get("length"), 2), fmt_num(p.get("total_count"), 0),
-            fmt_num(p.get("weight_per_meter"), 3), fmt_num(planned, 1),
-            fmt_num(inst / planned * 100 if planned else 0, 1),
+            fmt_num(p.get("weight_per_meter"), 3), fmt_num(p.get("planned_weight"), 1),
+            fmt_num(inst / planned * 100 if planned else None, 1),
+            fmt_num(p.get("manufactured_weight"), 1), fmt_num(inst, 1),
+            fmt_num((p.get("manufactured_weight") or 0) - inst, 1),
         ], fill=ALT_FILL if i % 2 == 0 else None, small=True)
     freeze(ws, "A6")
     return to_bytes(wb)
@@ -327,16 +330,17 @@ def concrete_registry(rows: list[dict], meta: dict | None = None) -> bytes:
     set_landscape_a4(ws)
     r = brand_header(ws, "Конструкции и объёмы бетонирования (вкладка «Свод»)",
                      f"Конструкций: {meta.get('structures', len(rows))}; работ: {meta.get('works', '—')}; "
-                     f"объём: {fmt_num(meta.get('volume', 0), 1)} м³", width=8)
+                     f"объём: {fmt_num(meta.get('volume', 0), 1)} м³", width=10)
     r = table_header(ws, r, ["№", "Альбом РД", "Секция", "Конструкция", "Элемент", "Марка",
-                             "Объём, м³", "Уложено, м³"],
-                     [6, 13, 16, 34, 26, 12, 12, 13])
+                             "Объём, м³", "Уложено, м³", "Остаток, м³", "Источник"],
+                     [6, 13, 16, 34, 26, 12, 12, 13, 13, 15])
     tv = 0.0
     for i, c in enumerate(rows, start=1):
         tv += float(c.get("volume") or 0)
         r = write_row(ws, r, [i, c.get("album_code") or "", c.get("section") or "", c.get("name") or "",
                               c.get("element") or "", c.get("mark") or "", fmt_num(c.get("volume"), 2),
-                              fmt_num(c.get("poured_volume"), 2)],
+                              fmt_num(c.get("poured_volume"), 2), fmt_num(c.get("remaining"), 2),
+                              c.get("source") or ""],
                       fill=ALT_FILL if i % 2 == 0 else None, small=True)
     r = write_row(ws, r, ["", "ИТОГО", "", "", "", "", fmt_num(tv, 2), ""], bold=True, fill=TOTAL_FILL)
     freeze(ws, "A6")

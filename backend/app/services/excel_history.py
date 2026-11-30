@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from openpyxl import load_workbook
 from sqlalchemy import select
 
-from ..models import DrawingAlbum, ExcelHistoryBatch, ExcelHistoryRow, FactRebarItem, ShopRecord, WorkFact, WorkType
+from ..models import DrawingAlbum, ExcelHistoryBatch, ExcelHistoryRow, ShopRecord, WorkFact, WorkType
 from .rebar import normalize_album_code
 from .work_location import place_path
 
@@ -47,7 +47,9 @@ BOOKS = {
     "rebar": {
         "rebar_plan": Sheet("Свод", dict(code="РД", **REBAR, length="Длина поз., м",
                                         plan="ВЕС ИТОГО ПО РД, кг", calculated="ВЕС ВСЕГО, кг",
-                                        installed="Смонтировано, кг", made="Изготовлено, кг"), R_KEY, "plan", True),
+                                        installed="Смонтировано, кг", made="Изготовлено, кг"), R_KEY, "plan", True,
+                            optional=(("weight_per_meter", "Вес 1 м, кг"), ("bar_count", "Кол-во поз., шт"),
+                                      ("assembly_count", "Кол-во констр., шт"))),
         "rebar_install": Sheet("Ежедневный отчет", dict(code="Подпункт КЖ", **{
             **REBAR, "element": "Элемент конструктива", "position": "Позиция Арматуры"},
             day="Дата", shift="День/Ночь", length="Длина поз, м", quantity="Кол-во по позициям",
@@ -59,7 +61,7 @@ BOOKS = {
     },
 }
 
-NUMBERS = {"diameter", "length", "plan", "calculated", "declared", "installed", "made",
+NUMBERS = {"weight_per_meter", "bar_count", "assembly_count", "diameter", "length", "plan", "calculated", "declared", "installed", "made",
            "volume", "delivery", "mass", "quantity"}
 PLAN_BY_FACT = {"concrete_fact": "concrete_plan", "rebar_install": "rebar_plan",
                 "rebar_shop": "rebar_plan"}
@@ -337,19 +339,24 @@ def prepare(db, site_id, kind, data):
     return summary, accepted, edition, checksum
 
 
-def web_activity(db, site_id, albums):
+def web_activity(db, site_id, albums, streams=None):
     """Native facts win a location/day overlap; do not add both sources."""
     activity = defaultdict(set)
     for stream, query in (
         ("concrete_fact", select(WorkFact.fact_date, WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id)
          .join(WorkType, WorkType.id == WorkFact.work_type_id).where(WorkType.is_concrete.is_(True),
                                                                    WorkFact.volume != 0)),
-        ("rebar_install", select(WorkFact.fact_date, WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id)
-         .join(FactRebarItem, FactRebarItem.fact_id == WorkFact.id).where(FactRebarItem.weight != 0)),
     ):
+        if streams is not None and stream not in streams:
+            continue
         for day, aid, sid, zid in db.execute(query.where(WorkFact.site_id == site_id).distinct()):
             activity[(stream, day)].add((aid, sid, zid))
-    if not albums:
+    if streams is None or "rebar_install" in streams:
+        from .rebar import native_install_events
+        for site, day, sid, zid, _, aid, _, weight, _ in native_install_events(db):
+            if site == site_id and weight:
+                activity["rebar_install", day].add((aid, sid, zid))
+    if not albums or (streams is not None and "rebar_shop" not in streams):
         return activity
     all_albums = {a.id: a for a in db.scalars(select(DrawingAlbum))}
     aliases = album_index(all_albums.values())
@@ -399,26 +406,38 @@ def add_history(stats, row, overlap, position):
         stats[stream + "_without_plan"] += row.amount
 
 
-def history_totals(db, site_id, albums, constructions=None):
-    """Rollups use current album parents, even after a move in the tree."""
+def history_entries(db, site_id, albums, streams=None, start=None, end=None):
+    """Read the current edition and apply the same dated overlap rule to every view."""
     by_id = {a.id: a for a in albums if active_branch(a)}
     if not by_id:
-        return {}
-    rows = list(db.scalars(select(ExcelHistoryRow).where(ExcelHistoryRow.album_id.in_(by_id))))
+        return
+    query = select(ExcelHistoryRow).where(ExcelHistoryRow.album_id.in_(by_id))
+    if streams is not None:
+        query = query.where(ExcelHistoryRow.stream.in_(streams))
+    if start:
+        query = query.where(ExcelHistoryRow.record_date >= start)
+    if end:
+        query = query.where(ExcelHistoryRow.record_date <= end)
+    rows = list(db.scalars(query.order_by(ExcelHistoryRow.id)))
     if not rows:
-        return {}
-    activity = web_activity(db, site_id, by_id)
-    totals = defaultdict(lambda: defaultdict(float))
+        return
+    activity = web_activity(db, site_id, by_id, streams)
     positions = {(row.batch_id, row.row_no): row for row in rows if row.stream.endswith("_plan")}
-    scopes = {}
     for row in rows:
         position = positions.get((row.batch_id, row.details.get("plan_row")))
-        overlap = row.record_date and overlaps_web(activity, row.stream, row.record_date, by_id[row.album_id])
+        overlap = bool(row.record_date and overlaps_web(activity, row.stream, row.record_date, by_id[row.album_id]))
+        at_album = overlap and any(aid == row.album_id for aid, _, _ in activity[(row.stream, row.record_date)])
+        yield by_id[row.album_id], row, position, overlap, at_album
+
+
+def history_totals(db, site_id, albums, constructions=None):
+    """Rollups use current album parents, even after a move in the tree."""
+    totals = defaultdict(lambda: defaultdict(float))
+    scopes = {}
+    for _, row, position, overlap, at_album in history_entries(db, site_id, albums):
         stats = totals[row.album_id]
         add_history(stats, row, overlap, position)
-        if overlap and row.amount and not any(
-            aid == row.album_id for aid, _sid, _zid in activity[(row.stream, row.record_date)]
-        ):
+        if overlap and row.amount and not at_album:
             stats[row.stream + "_unallocated_overlap"] += row.amount
         if constructions is not None:
             kind = row.stream.split("_", 1)[0]
@@ -472,9 +491,6 @@ def tree_history(db, site_id, albums, constructions=None):
         .join(WorkType, WorkType.id == WorkFact.work_type_id)
         .where(WorkFact.site_id == site_id, WorkType.is_concrete.is_(True),
                WorkFact.album_id.in_(ids)).group_by(WorkFact.album_id),
-        "rebar_install": select(WorkFact.album_id, func.sum(FactRebarItem.weight))
-        .join(FactRebarItem, FactRebarItem.fact_id == WorkFact.id)
-        .where(WorkFact.site_id == site_id, WorkFact.album_id.in_(ids)).group_by(WorkFact.album_id),
         "rebar_shop": select(RebarPosition.album_id, func.sum(ShopRecord.weight))
         .join(ShopRecord, ShopRecord.position_id == RebarPosition.id)
         .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id),
@@ -486,6 +502,57 @@ def tree_history(db, site_id, albums, constructions=None):
             web = by_album.get(aid) or 0
             stats[stream + "_web"] = round(web, 3)
             stats[stream + "_total"] = round(web + stats.get(stream, 0) - stats.get(stream + "_overlap", 0), 3)
-    for stats in result.values():
+    from .rebar import native_install_events
+    installed = defaultdict(float)
+    for site, _, _, _, _, aid, _, weight, _ in native_install_events(db):
+        if site == site_id:
+            installed[aid] += weight
+    for aid, stats in result.items():
+        stats["rebar_install_web"] = round(installed[aid], 3)
+        stats["rebar_install_total"] = round(installed[aid] + stats.get("rebar_install", 0)
+                                              - stats.get("rebar_install_overlap", 0), 3)
         add_balances(stats)
     return result
+
+
+def workbook_entries(db, streams, *, start=None, end=None, album_id=None, section_id=None, zone_id=None):
+    """Current visible rows, scoped by the album's current branch."""
+    from .work_location import zone_branch
+    ids = select(ExcelHistoryRow.album_id).where(ExcelHistoryRow.stream.in_(streams))
+    if start:
+        ids = ids.where(ExcelHistoryRow.record_date >= start)
+    if end:
+        ids = ids.where(ExcelHistoryRow.record_date <= end)
+    query = select(DrawingAlbum).where(DrawingAlbum.id.in_(ids))
+    if album_id:
+        query = query.where(DrawingAlbum.id == int(album_id))
+    if section_id:
+        query = query.where(DrawingAlbum.section_id == int(section_id))
+    if zone_id:
+        from ..models import Section
+        query = query.where(DrawingAlbum.section.has(Section.zone_id.in_(zone_branch(db, int(zone_id)))))
+    by_site = defaultdict(list)
+    for a in db.scalars(query):
+        by_site[a.site_id].append(a)
+    for site_id, albums in by_site.items():
+        for album, row, _, overlap, _ in history_entries(db, site_id, albums, streams, start, end):
+            if not overlap:
+                yield album, row
+
+
+def dated_work(db, start, end, **filters):
+    """Read-only journal entries; never manufacture an operational fact or shift report."""
+    for album, row in workbook_entries(db, tuple(PLAN_BY_FACT), start=start, end=end, **filters):
+        v = row.details
+        steel = row.stream != "concrete_fact"
+        yield {"id": f"xlsx:{row.id}", "source": "Excel", "fact_date": row.record_date.isoformat(),
+               "shift": v.get("shift"), "work_type_id": row.catalog.work_type_id if row.catalog else None,
+               "work_type": ("Изготовление арматурных деталей" if row.stream == "rebar_shop" else
+                             "Монтаж арматуры") if steel else v["work"],
+               "volume": row.amount, "unit": "кг" if steel else "м3", "status": "история",
+               "foreman": v.get("foreman"), "album_id": album.id, "album": album.code,
+               "section_id": album.section_id, "section": album.section.name, "zone_id": album.section.zone_id,
+               "work_place_path": place_path(album.section, album), "construction_name": v["construct"],
+               "construction_designation": v["element" if steel else "position"], "stream": row.stream,
+               "material": f"Арматура {v['grade']} Ø{v['diameter']:g}" if steel and v["diameter"] else
+                           (v["grade"] if steel else f"Бетон {v['grade']}")}

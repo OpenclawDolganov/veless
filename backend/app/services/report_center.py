@@ -37,6 +37,8 @@ from ..models import (
     WorkType,
     Zone,
 )
+from .excel_history import dated_work
+from .material_accounting import material_usage
 from . import pdf as pdf_svc
 from .xlsx import fmt_date
 from .work_location import place_path, scoped, scoped_shop, section_for
@@ -167,6 +169,15 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
             "Источник": "авто (цех)" if x.is_auto else ("офлайн" if x.source == "offline" else "вручную"),
             "ID": x.id,
         })
+    if not f.get("foreman_id") and not f.get("status"):
+        for row in dated_work(db, d1, d2, **_branch(f)):
+            if f.get("work_type_id") and row["work_type_id"] != int(f["work_type_id"]):
+                continue
+            out.append({"Дата": fmt_date(date.fromisoformat(row["fact_date"])), "Смена": row["shift"],
+                        "Прораб": row["foreman"], "Вид работ": row["work_type"], "Секция": row["section"],
+                        "Альбом РД": row["album"], "Зона": "", "Место работ": row["work_place_path"],
+                        "Объём": _n(row["volume"], 3), "Ед.": row["unit"], "План": None, "%": None,
+                        "Статус": "история", "Скрытые работы": "", "Источник": "Excel", "ID": row["id"]})
     return out
 
 
@@ -205,6 +216,11 @@ def r_plan_fact(db: Session, f: dict) -> list[dict]:
             "Отклонение": _n(fact - plan, 2),
             "% выполнения": _n(fact / plan * 100 if plan else (100 if fact else 0), 1),
         })
+    for row in dated_work(db, d1, d2, **_branch(f)):
+        out.append({"Дата": fmt_date(date.fromisoformat(row["fact_date"])), "Вид работ": row["work_type"],
+                    "Прораб": row["foreman"], "Секция": row["section"], "Альбом РД": row["album"],
+                    "Место работ": row["work_place_path"], "План": None, "Факт": _n(row["volume"], 3),
+                    "Отклонение": None, "% выполнения": None})
     return out
 
 
@@ -290,36 +306,9 @@ def r_timesheet(db: Session, f: dict) -> list[dict]:
 def r_materials(db: Session, f: dict) -> list[dict]:
     """6. Материалы (в т.ч. арматурные позиции в кг)."""
     d1, d2 = period(f)
-    out = []
-    rows = db.execute(
-        select(WorkFact).where(WorkFact.fact_date.between(d1, d2))
-    ).scalars().all()
-    for fact in rows:
-        for m in (fact.materials or []):
-            out.append({
-                "Дата": fmt_date(fact.fact_date),
-                "Прораб": fact.foreman.full_name if fact.foreman else "",
-                "Вид работ": fact.work_type.name if fact.work_type else "",
-                "Тип материала": m.material_type.name if m.material_type else "",
-                "Материал": m.material.name if m.material else "",
-                "Количество": _n(m.quantity, 3),
-                "Ед.": m.unit.name if m.unit else "",
-                "Источник": "факт",
-            })
-        for ri in (fact.rebar_items or []):
-            pos = ri.position
-            out.append({
-                "Дата": fmt_date(fact.fact_date),
-                "Прораб": fact.foreman.full_name if fact.foreman else "",
-                "Вид работ": fact.work_type.name if fact.work_type else "",
-                "Тип материала": (f"Арматура {pos.grade or ''} Ø{int(pos.diameter or 0)}" if pos else ""),
-                "Материал": (f"{pos.album_code or ''} / {pos.construct or ''} / поз. {pos.position_no or ''}"
-                             if pos else "позиция не определена"),
-                "Количество": _n(ri.weight, 1),
-                "Ед.": "кг",
-                "Источник": "арматурная позиция",
-            })
-    return out
+    return [{"Дата": fmt_date(r["day"]), "Прораб": r["foreman"], "Вид работ": r["work"],
+             "Тип материала": r["kind"], "Материал": r["name"], "Количество": _n(r["quantity"], 3),
+             "Ед.": r["unit"], "Источник": r["source"]} for r in material_usage(db, d1, d2)]
 
 
 def r_photos(db: Session, f: dict) -> list[dict]:
@@ -407,6 +396,12 @@ def r_statuses(db: Session, f: dict) -> list[dict]:
         .group_by(WorkType.name, WorkFact.status)
         .order_by(WorkType.name)
     ).all()
+    history = {}
+    for r in dated_work(db, d1, d2):
+        bucket = history.setdefault(r["work_type"], [0, 0])
+        bucket[0] += 1
+        bucket[1] += r["volume"]
+    rows = [*rows, *((name, "история", c, v) for name, (c, v) in history.items())]
     return [{"Вид работ": wt, "Статус": FACT_STATUS.get(st, st), "Фактов": int(c), "Объём": _n(v, 2)}
             for wt, st, c, v in rows]
 
@@ -424,10 +419,15 @@ def r_zones(db: Session, f: dict) -> list[dict]:
          .where(WorkFact.fact_date.between(d1, d2))
          .group_by(effective_zone))
     rows = db.execute(scoped(q, db, WorkFact, **_branch(f))).all()
+    totals = {zid: [c, v] for zid, c, v in rows}
+    for r in dated_work(db, d1, d2, **_branch(f)):
+        bucket = totals.setdefault(r["zone_id"], [0, 0])
+        bucket[0] += 1
+        bucket[1] += r["volume"]
     out = [
         {"Зона": place_path(None, None, zones.get(zid)) or "без зоны",
          "Фактов": int(c), "Объём": _n(v, 2)}
-        for zid, c, v in rows
+        for zid, (c, v) in totals.items()
     ]
     return sorted(out, key=lambda r: r["Зона"])
 
@@ -515,11 +515,11 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
     facts = db.scalars(select(WorkFact).where(WorkFact.fact_date.between(d1, d2))).all()
     man = db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))
                     .where(ShopRecord.record_date.between(d1, d2))) or 0
-    inst = db.scalar(
-        select(func.coalesce(func.sum(FactRebarItem.weight), 0.0))
-        .join(WorkFact, WorkFact.id == FactRebarItem.fact_id)
-        .where(WorkFact.fact_date.between(d1, d2))
-    ) or 0
+    from .rebar import native_install_events
+    history = list(dated_work(db, d1, d2))
+    man += sum(r["volume"] for r in history if r["stream"] == "rebar_shop")
+    inst = sum(w for _, day, _, _, _, _, _, w, _ in native_install_events(db) if d1 <= day <= d2)
+    inst += sum(r["volume"] for r in history if r["stream"] == "rebar_install")
     hours = sum(float(x.hours or 0) for r in reports for x in (r.rollcall or []) if x.present)
     mh = sum(float(m.hours_work or 0) for r in reports for m in (r.machinery_items or []))
     return [
@@ -529,7 +529,7 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
         {"Показатель": "— проверено", "Значение": sum(1 for r in reports if r.status == "verified"), "Ед.": "шт"},
         {"Показатель": "— возвращено", "Значение": sum(1 for r in reports if r.status == "returned"), "Ед.": "шт"},
         {"Показатель": "— черновики", "Значение": sum(1 for r in reports if r.status == "draft"), "Ед.": "шт"},
-        {"Показатель": "Фактов работ", "Значение": len(facts), "Ед.": "шт"},
+        {"Показатель": "Фактов работ", "Значение": len(facts) + len(history), "Ед.": "шт"},
         {"Показатель": "Отработано часов (табель)", "Значение": _n(hours, 1), "Ед.": "ч"},
         {"Показатель": "Машино-часы", "Значение": _n(mh, 1), "Ед.": "маш-ч"},
         {"Показатель": "Арматура изготовлена цехом", "Значение": _n(man, 1), "Ед.": "кг"},
@@ -709,7 +709,10 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
         if filters.get("album_code"):
             q = q.where(ShopRecord.album_code == filters["album_code"])
         out = []
-        for s in db.scalars(q.order_by(ShopRecord.record_date)).all():
+        from .rebar import workbook_shop
+        history = (r for r in workbook_shop(db, d1, d2, **_branch(filters))
+                   if not filters.get("album_code") or r.album_code == filters["album_code"])
+        for s in [*db.scalars(q.order_by(ShopRecord.record_date)), *history]:
             position = s.position
             album = position.album if position else None
             out.append({
@@ -717,7 +720,7 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
                 "Место работ": place_path(section_for(position), album) if position else "",
                 "Конструктив": s.construct or "", "Элемент": s.element or "", "Поз.": s.position_no or "",
                 "Ø": int(s.diameter or 0), "Класс": s.grade or "", "Кол-во, шт": _n(s.count, 0),
-                "Вес, кг": _n(s.weight, 1), "Источник": "импорт" if s.source == "import" else "вручную",
+                "Вес, кг": _n(s.weight, 1), "Источник": "импорт" if s.source in ("import", "Excel") else "вручную",
                 "Привязка к своду": "да" if s.linked else "нет",
                 "Автор": (s.created_by.full_name if s.created_by else ""),
             })

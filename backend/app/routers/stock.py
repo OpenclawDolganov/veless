@@ -68,7 +68,7 @@ def stock_cut(cut: str, db: DbDep, user=Depends(current_user),
         data = fn(db, f)
     data["cut"] = cut
     data["kpi"] = stock.kpi(db, f)
-    data["unlinked"] = stock.unlinked(db, {})
+    data["unlinked"] = stock.unlinked(db, f)
     return data
 
 
@@ -109,7 +109,7 @@ def stock_export(db: DbDep, user=Depends(current_user), cut: str = "section",
     data = fn(db, f, with_children=True) if cut in ("section", "type") else fn(db, f)
     blob = exports.stock_export(cut, data, meta={
         "as_of": fmt_date(_date.today()),
-        "unlinked": stock.unlinked(db, {}),
+        "unlinked": stock.unlinked(db, f),
     })
     return Response(blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition":

@@ -393,11 +393,11 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         { key: 'work_type', title: 'Вид работы', render: (r) => (<span>{r.work_type}{r.note ? <div className="tiny muted">{r.note}</div> : null}</span>) },
         ...scopeColumns,
         { key: 'unit', title: 'Ед.', render: (r) => r.unit || '—' },
-        { key: 'planned_volume', title: 'План', num: true, render: (r) => nf(r.planned_volume, 2) },
+        { key: 'planned_volume', title: 'План', num: true, render: (r) => r.planned_volume == null ? '—' : nf(r.planned_volume, 2) },
         { key: 'fact_volume', title: 'Факт', num: true, render: (r) => nf(r.fact_volume, 2) },
         { key: 'percent', title: '%', num: true, render: (r) => (r.percent == null ? '—'
           : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
-        canEdit && { key: 'act', title: '', render: (r) => (
+        canEdit && { key: 'act', title: '', render: (r) => r.read_only ? null : (
           <span className="btn-row">
             <Btn sm onClick={() => setItemForm({ item: r })}>✎</Btn>
             <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
@@ -413,9 +413,10 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
       </> : <Table compact rows={d.materials || []} empty="Плановая потребность пока не внесена" columns={[
         { key: 'name', title: 'Материал' }, { key: 'code', title: 'Код' }, ...scopeColumns, { key: 'unit', title: 'Ед.' },
         { key: 'planned_quantity', title: 'Плановая потребность', num: true,
-          render: (r) => nf(r.planned_quantity, 3) },
+          render: (r) => r.planned_quantity == null ? '—' : nf(r.planned_quantity, 3) },
+        { key: 'used_quantity', title: 'Расход', num: true, render: (r) => nf(r.used_quantity || 0, 3) },
         { key: 'note', title: 'Примечание' },
-        canEdit && d.is_active && { key: 'actions', title: '', render: (r) => <span className="btn-row">
+        canEdit && d.is_active && { key: 'actions', title: '', render: (r) => r.read_only ? null : <span className="btn-row">
           <Btn sm onClick={() => setMaterialForm(r)}>Изменить</Btn>
           <Btn sm kind="ghost" onClick={() => window.confirm('Удалить плановую позицию материала?')
             && mutate(() => del(`${base}/materials/${r.material_id}${r.construction_id ? `?construction_id=${r.construction_id}` : ""}`), 'Позиция удалена')}>

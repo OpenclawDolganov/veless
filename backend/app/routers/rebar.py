@@ -70,8 +70,9 @@ def kpi(db: DbDep, user=Depends(current_user)):
     k["materials"] = db.scalar(select(func.count(MaterialType.id))
                                .where(MaterialType.is_rebar.is_(True))) or 0
     k["shop_records"] = db.scalar(select(func.count(ShopRecord.id))) or 0
-    k["shop_weight"] = round(float(db.scalar(
-        select(func.coalesce(func.sum(ShopRecord.weight), 0.0))) or 0), 1)
+    from ..services.excel_history import workbook_entries
+    k["shop_records"] += sum(1 for _ in workbook_entries(db, ("rebar_shop",)))
+    k["shop_weight"] = k["manufactured"]
     return k
 
 
@@ -174,11 +175,19 @@ def position_detail(pid: int, db: DbDep, user=Depends(current_user)):
         "section": f.section.name if f.section else None,
     } for count, weight, f in installed]
 
+    from ..services.excel_history import workbook_entries
+    for _, row in workbook_entries(db, ("rebar_shop", "rebar_install"), album_id=p.album_id):
+        if not row.catalog or row.catalog.position_id != pid:
+            continue
+        history = d["shop_history" if row.stream == "rebar_shop" else "install_history"]
+        history.append({"id": f"xlsx:{row.id}", "date": row.record_date.isoformat(), "source": "Excel",
+                        "count": row.details.get("quantity"), "weight": row.amount,
+                        "foreman": row.details.get("foreman")})
     d["totals"] = {
-        "shop_records": len(shop),
-        "shop_weight": round(sum(float(r.weight or 0) for r in shop), 1),
-        "install_records": len(installed),
-        "install_weight": round(sum(float(weight or 0) for _, weight, _ in installed), 1),
+        "shop_records": len(d["shop_history"]),
+        "shop_weight": round(display.manufactured_weight, 1),
+        "install_records": len(d["install_history"]),
+        "install_weight": round(display.installed_weight, 1),
     }
     return d
 
@@ -197,8 +206,8 @@ def rebar_materials(db: DbDep, user=Depends(current_user)):
     for m in items:
         rows = by_type[m.id]
         planned = sum(p.planned_weight or 0 for p in rows)
-        man = db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))
-                        .where(ShopRecord.material_type_id == m.id)) or 0
+        man = sum(p.manufactured_weight for p in rows) + (db.scalar(select(func.sum(ShopRecord.weight))
+                  .where(ShopRecord.material_type_id == m.id, ShopRecord.position_id.is_(None))) or 0)
         inst = sum(p.installed_weight or 0 for p in rows)
         out.append({
             "id": m.id, "name": m.name, "diameter": m.diameter, "grade": m.grade,
@@ -239,6 +248,7 @@ def export_positions(db: DbDep, user=Depends(current_user), album_id: int | None
         "diameter": p.diameter, "grade": p.grade, "length": p.length,
         "total_count": p.total_count, "weight_per_meter": p.weight_per_meter,
         "planned_weight": p.planned_weight, "installed_weight": p.installed_weight,
+        "manufactured_weight": p.manufactured_weight,
     } for p in items]
     data = exports.rebar_registry(rows, meta={
         "count": len(rows),

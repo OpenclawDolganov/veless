@@ -34,19 +34,19 @@ def rebar(code):
     plan.append([None, None, None, 100])
     plan.append(["РД", "Конструктив", "Элемент", "Позиция", "Ø, мм", "Марка стали", "Длина поз., м",
                  "ВЕС ИТОГО ПО РД, кг", "ВЕС ВСЕГО, кг", "Смонтировано, кг", "Изготовлено, кг"])
-    plan.append([code, "Стена", "Ст1", "Д1", 12, "А500", 2, 100, 98, 20, 30])
-    plan.append([code, "Стена", "Ст1", "Д1", 12, "А500", 3, 200, 197, 0, 0])
+    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500", 2, 100, 98, 20, 30])
+    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500", 3, 200, 197, 0, 0])
     install = wb.create_sheet("Ежедневный отчет")
     install.sheet_state = "hidden"
     install.append(["Дата", "День/Ночь", "Подпункт КЖ", "Конструктив", "Элемент конструктива",
                     "Позиция Арматуры", "Ø, мм", "Марка стали", "Длина поз, м", "Кол-во по позициям",
                     "Итоговая Масса, кг", "Прораб", "Примечание"])
-    install.append([date(2025, 1, 1), None, code, "Стена", "Ст1", "Д1", 12, "A500", 2, 10.1, 20])
-    install.append([date(2025, 1, 2), None, code, "Стена", "Ст1", "Д1", 12, "A500", None, 10, 50])
+    install.append([date(2025, 1, 1), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500", 2, 10.1, 20])
+    install.append([date(2025, 1, 2), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500", None, 10, 50])
     shop = wb.create_sheet("Цех")
     shop.append(["Дата", "Раздел КЖ", "Конструктив", "Элемент конструктива", "Позиция Арматуры",
                  "Ø, мм", "Марка стали", "Длина детали, м", "Кол-во, шт", "Итоговая Масса, кг"])
-    shop.append([date(2025, 1, 1), code, "Стена", "Ст1", "Д1", 12, "А500", 2, 15, 30])
+    shop.append([date(2025, 1, 1), code, "Стена", "Стена Ст1", "Д1", 12, "А500", 2, 15, 30])
     out = BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -89,6 +89,10 @@ def body(s):
         d = eng.get("/api/object-tree").json()
         return {f"{n['type']}:{n['id']}": n for n in walk(d["tree"] + d["unattached"])}
 
+    def concrete_summary():
+        return next(row for row in eng.get("/api/concrete/summary").raise_for_status().json()["items"]
+                    if row["id"] == aid)
+
     first = concrete("КЖ 9902", 24)
     s.status("прораб не может загрузить историю", send("preview", first, client=foreman), 403)
     s.status("явно указанный отсутствующий объект не подменяется стройплощадкой",
@@ -114,6 +118,26 @@ def body(s):
     s.eq("объём по накладным хранится отдельно", journal()["rows"][0]["details"]["delivery"], 25)
     s.eq("факт находится в правильной секции", tree()[f"section:{old['id']}"]["excel_history"]["concrete_fact"], 24)
     s.eq("остаток в секции следует за фактом", tree()[f"section:{old['id']}"]["excel_history"]["concrete_fact_balance"], 76)
+    wt = next(row for row in eng.get("/api/refs/work-types", params={"limit": 100}).json()["items"]
+              if row.get("is_concrete"))
+    s.status("параллельная ведомость РД может существовать в альбоме",
+             eng.post(f"/api/work-places/albums/{aid}/boq",
+                      json={"work_type_id": wt["id"], "planned_volume": 150}), 201)
+    concrete_row = eng.get("/api/concrete", params={"album_id": aid}).raise_for_status().json()["items"]
+    s.eq("свод читает книгу без сложения с дублирующим планом РД",
+         [(x["source"], x["volume"], x["poured_volume"], x["remaining"]) for x in concrete_row],
+         [("Excel", 100, 24, 76)])
+    summary = concrete_summary()
+    s.eq("свод по альбому видит те же суммы", [summary[k] for k in ("volume", "poured", "remaining")],
+         [100, 24, 76])
+    section = eng.get("/api/concrete", params={"section_id": old["id"], "search": "КЖ-9902"}).json()
+    s.eq("фильтр по секции и прежнему шифру находит импорт", section["totals"]["poured"], 24)
+    exported = eng.get("/api/concrete/export", params={"album_id": aid}).raise_for_status()
+    cells = list(load_workbook(BytesIO(exported.content), read_only=True).active.values)
+    s.check("тот же проект, факт и остаток в XLSX", any(row[6:10] == (100, 24, 76, "Excel") for row in cells))
+    progress = eng.get("/api/dashboard/progress").raise_for_status().json()["albums"]
+    item = next(row for row in progress if row["album"] == "КЖ-9901")
+    s.eq("прогресс дашборда читает свод", [item["concrete_volume"], item["concrete_poured"]], [100, 24])
     scopes = eng.get(f"/api/work-places/albums/{aid}").json()["excel_constructions"]
     s.eq("ключ бетона привязывает факт к конструктиву и осям из свода",
          [(row["name"], row["axis"], row["stats"]["concrete_fact_balance"]) for row in scopes],
@@ -136,8 +160,7 @@ def body(s):
     t = tree()
     s.eq("старая секция не хранит историю альбома", t[f"section:{old['id']}"].get("excel_history"), None)
     s.eq("новая секция наследует план и факт", t[f"section:{new['id']}"]["excel_history"]["concrete_fact"], 27)
-    work_types = eng.get("/api/refs/work-types", params={"limit": 100}).json()["items"]
-    wt = next(row for row in work_types if row.get("is_concrete"))
+    s.eq("новая редакция заменяет старое выполнение в своде", concrete_summary()["poured"], 27)
     native = foreman.post("/api/facts", json={
         "site_id": site, "album_id": aid, "work_type_id": wt["id"], "volume": 31,
         "fact_date": "2025-01-03", "shift": "day",
@@ -147,6 +170,9 @@ def body(s):
         s.eq("совпадающий факт не удваивается", album["concrete_fact_total"], 31)
         s.eq("пересечение сохранено как отдельная сумма", album["concrete_fact_overlap"], 27)
         s.eq("остаток альбома учитывает веб-факт один раз", album["concrete_fact_balance"], 69)
+        summary = concrete_summary()
+        s.eq("свод исключает то же пересечение Excel и веб-факта",
+             [summary["poured"], summary["remaining"]], [31, 69])
         scope = eng.get(f"/api/work-places/albums/{aid}").json()["excel_constructions"][0]
         s.eq("веб-факт без распределения не приписан конструкции", scope["stats"].get("concrete_fact_balance"), None)
         s.eq("источник Excel доступен в журнале", journal()["rows"][0]["web_overlap"], True)
@@ -164,6 +190,45 @@ def body(s):
         s.eq("массы по РД и журналам раздельно",
              [album[k] for k in ("rebar_plan", "rebar_install_total", "rebar_shop_total")], [300, 20, 30])
         s.eq("изготовление не сокращает остаток монтажа", album["rebar_install_balance"], 280)
+        params = {"album_id": aid, "date_from": "2025-01-01", "date_to": "2025-01-01"}
+        def get(path, **params):
+            return eng.get("/api/" + path, params=params).raise_for_status().json()
+        positions = get("rebar/positions", album_id=aid)
+        s.eq("свод арматуры: проект, выпуск, монтаж и склад", positions["totals"],
+             {"planned": 300, "manufactured": 30, "installed": 20, "remaining": 10, "pieces": 0})
+        stock = get("rebar/stock/kpi", album_id=aid)
+        s.eq("склад читает те же массы и дробные штуки", [stock[k] for k in
+             ("planned_weight", "manufactured_weight", "installed_weight", "remaining_weight", "installed_count")],
+             [300, 30, 20, 10, 10.1])
+        shop = get("rebar/shop/records", **params)
+        s.eq("журнал цеха фильтрует историю по дате и ветке", [r["weight"] for r in shop["items"]], [30])
+        s.eq("график цеха совпадает с журналом", get("rebar/shop/dynamics", **params)["totals"]["weight"], 30)
+        facts = get("facts", **params)
+        s.eq("общий журнал: два разных процесса без выдуманного отчёта", sorted(
+             (r["work_type"], r["volume"]) for r in facts["items"]), [
+             ("Изготовление арматурных деталей", 30), ("Монтаж арматуры", 20)])
+        s.eq("импорт не появляется в личном журнале прораба",
+             foreman.get("/api/facts", params=params).json()["total"], 0)
+        card = get(f"work-places/albums/{aid}")
+        mat = next(r for r in card["materials"] if r["name"].startswith("Арматура"))
+        s.eq("расход арматуры отделён от изготовления", [mat["planned_quantity"], mat["used_quantity"]], [300, 20])
+        s.eq("названия «Стена Ст1» и «Ст1» привязаны к одной конструкции",
+             [c["designation"] for c in card["constructions"]], ["Ст1"])
+        pid = next(p["id"] for p in positions["items"] if p["installed_weight"])
+        s.eq("позиция доступна для продолжения ручного ввода", isinstance(pid, int), True)
+        s.eq("история в карточке позиции", get(f"rebar/positions/{pid}")["totals"]["install_weight"], 20)
+        repeat = send("preview", rbook, kind="rebar").json()
+        s.eq("повторный импорт не создаёт позиции и движения", send("apply", rbook, kind="rebar",
+             token=repeat["token"]).json().get("unchanged"), True)
+        s.eq("ID позиции и обороты после повторного импорта стабильны", get("rebar/positions", album_id=aid), positions)
+        manual = foreman.post("/api/facts", json={"work_type_id": next(w["id"] for w in
+            get("refs/work-types", limit=100)["items"] if w["is_rebar"]), "album_id": aid,
+            "construction_id": mat["construction_id"], "fact_date": "2025-01-01", "shift": "day", "volume": 0,
+            "rebar_items": [{"position_id": pid, "count": 2, "length": 2, "weight_per_meter": 3}]})
+        if s.status("ручной монтаж использует идентификатор импортированной позиции", manual, 201):
+            s.eq("веб-монтаж заменил пересечение, выпуск сохранился", get("rebar/positions", album_id=aid)["totals"],
+                 {"planned": 300, "manufactured": 30, "installed": 12, "remaining": 18, "pieces": 0})
+            s.eq("древо читает тот же монтаж", tree()[f"album:{aid}"]["excel_history"]["rebar_install_total"], 12)
         rebar_rows = journal("rebar")["rows"]
         install = next(r for r in rebar_rows if r["stream"] == "rebar_install")
         s.eq("журнал сохраняет точную позицию свода и дробное количество",
@@ -189,6 +254,9 @@ def body(s):
     stats = album["excel_history"]
     s.eq("работы без проекта входят в выполнение, но не уменьшают другой проект",
          [stats[k] for k in ("concrete_fact_total", "concrete_fact_without_plan", "concrete_fact_balance")], [48, 17, 69])
+    summary = concrete_summary()
+    s.eq("свод учитывает выполнение без проекта отдельно от остатка",
+         [summary["poured"], summary["remaining"]], [48, 69])
     s.eq("по конструкции без проекта нет фиктивного остатка",
          [(c["stats"].get("concrete_fact_balance"), c["stats"]["concrete_fact_total"])
           for c in album["excel_constructions"] if c["mark"] in ("Ст2", "Ст3")], [(None, 10), (None, 7)])

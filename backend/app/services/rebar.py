@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -121,7 +121,7 @@ def ensure_rebar_material(db: Session, diameter: float | None, grade: str | None
         return mt
     if diameter is None and not grade:
         return None
-    name = f"Арматура {str(grade or '').upper() or '—'} Ø{int(diameter) if diameter else '?'}"
+    name = f"Арматура {str(grade or '').upper() or '—'} Ø{format(diameter, 'g') if diameter else '?'}"
     mt = MaterialType(
         name=name,
         is_rebar=True,
@@ -239,9 +239,12 @@ def rebar_kpi(db: Session, site_id: int | None = None, *, rows=None, installs=No
     """KPI страницы /rebar: проект / изготовлено / смонтировано / остаток / готовность."""
     installs = rebar_install_rows(db) if installs is None else installs
     rows = rebar_view(db, installs) if rows is None else rows
-    planned = sum(p.planned_weight for p in rows if not site_id or (p.album and p.album.site_id == site_id))
-    man = float(db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))) or 0)
-    inst = sum(weight for _, _, _, weight, _ in installs)
+    rows = [p for p in rows if not site_id or (p.album and p.album.site_id == site_id)]
+    planned = sum(p.planned_weight or 0 for p in rows)
+    man = sum(p.manufactured_weight for p in rows)
+    if not site_id:
+        man += db.scalar(select(func.sum(ShopRecord.weight)).where(ShopRecord.position_id.is_(None))) or 0
+    inst = sum(p.installed_weight for p in rows)
     return {
         "planned": round(planned, 1),
         "manufactured": round(man, 1),
@@ -270,13 +273,26 @@ def rebar_install_details():
 
 
 def rebar_install_rows(db):
+    items = native_install_events(db)
+    return [(pid, aid, cid, weight, count) for _, _, _, _, pid, aid, cid, weight, count in items]
+
+
+def native_install_events(db):
     from sqlalchemy import exists
     from ..models import ShiftWorkItem, ShiftWorkRebarItem, WorkType
     from .album_specialty_plan import unit_factor
 
     details = rebar_install_details().c
-    rows = list(db.execute(select(details.position_id, details.album_id, details.construction_id,
-                                  details.weight, details.count)))
+    from sqlalchemy import case
+    # A bar belongs to its specification, even when a historic report header names another album.
+    aid = func.coalesce(RebarPosition.album_id, details.album_id)
+    cid = case((aid.is_not_distinct_from(details.album_id), details.construction_id), else_=None)
+    rows = list(db.execute(select(func.coalesce(DrawingAlbum.site_id, WorkFact.site_id), WorkFact.fact_date,
+                                  WorkFact.section_id, WorkFact.zone_id, details.position_id, aid, cid,
+                                  details.weight, details.count).select_from(details.weight.table)
+                           .join(WorkFact, WorkFact.id == details.fact_id)
+                           .outerjoin(RebarPosition, RebarPosition.id == details.position_id)
+                           .outerjoin(DrawingAlbum, DrawingAlbum.id == aid)))
     # A scoped installation can be reported as a mass without a detailed bar position.
     # Details take precedence over the volume of their parent work.
     with_shift_details = exists(select(ShiftWorkRebarItem.id).join(
@@ -284,33 +300,68 @@ def rebar_install_rows(db):
         ShiftWorkItem.fact_id == WorkFact.id))
     with_fact_details = exists(select(FactRebarItem.id).where(FactRebarItem.fact_id == WorkFact.id))
     for fact in db.scalars(select(WorkFact).join(WorkType, WorkType.id == WorkFact.work_type_id).where(
-        WorkFact.report_id.is_not(None), WorkFact.construction_id.is_not(None),
+        WorkFact.construction_id.is_not(None), WorkFact.volume != 0,
         WorkType.is_rebar.is_(True), WorkType.is_shop.is_(False), ~with_shift_details, ~with_fact_details,
     )):
         factor = unit_factor(fact.work_type.unit, "rebar")
         if factor:
-            rows.append((None, fact.album_id, fact.construction_id, fact.volume * factor, 0))
+            rows.append((fact.site_id, fact.fact_date, fact.section_id, fact.zone_id, None, fact.album_id,
+                         fact.construction_id, fact.volume * factor, 0))
     return rows
 
 
 def rebar_view(db, installs=None):
     """Combine detailed specifications with mass plans from the album."""
     from collections import defaultdict
+    from .excel_history import workbook_entries
     from ..models import AlbumMaterialItem, AlbumConstructionMember
     from .album_specialty_plan import plan_rows
     from .site_catalog import normalize
 
     rows = list(db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))))
+    originals = {p.id: p for p in rows}
+    excel_plan, excel_count, historical = {}, {}, {}
+    excel_albums = set()
+    manufactured, made_count, install_count = defaultdict(float), defaultdict(float), defaultdict(float)
+    for pid, weight, count in db.execute(select(ShopRecord.position_id, func.sum(ShopRecord.weight),
+            func.sum(ShopRecord.count)).where(ShopRecord.position_id.is_not(None)).group_by(ShopRecord.position_id)):
+        manufactured[pid], made_count[pid] = weight, count
+    excel_install = defaultdict(float)
+    for album, entry in workbook_entries(db, ("rebar_plan", "rebar_install", "rebar_shop")):
+        v = entry.details
+        pid = entry.catalog.position_id if entry.catalog else None
+        if pid not in originals:
+            coord = v.get("plan_row") or (entry.row_no if entry.stream == "rebar_plan" else f"{entry.stream}:{entry.row_no}")
+            pid = f"excel:{entry.batch_id}:{coord}"
+            if pid not in historical:
+                historical[pid] = RebarPosition(id=pid, album_id=album.id, album=album, album_code=album.code,
+                        construct=v["construct"], element=v["element"], position_no=v["position"],
+                        diameter=v["diameter"], grade=v["grade"], length=v["length"], source="Excel")
+        if entry.stream == "rebar_plan":
+            excel_albums.add(album.id)
+            excel_plan[pid] = (excel_plan.get(pid) or 0) + entry.amount if v["plan"] is not None else excel_plan.get(pid)
+            if v.get("bar_count") is not None and v.get("assembly_count") is not None:
+                excel_count[pid] = excel_count.get(pid, 0) + v["bar_count"] * v["assembly_count"]
+        elif entry.stream == "rebar_shop":
+            manufactured[pid] += entry.amount
+            made_count[pid] += v.get("quantity") or 0
+        else:
+            excel_install[pid] += entry.amount
+            install_count[pid] += v.get("quantity") or 0
+    rows.extend(historical.values())
+    live = [p for p in rows if p.source != "workbook" or p.id in excel_plan]
     detailed = {(p.album_id, normalize(label), p.material_type_id)
-                for p in rows if p.material_type_id is not None
+                for p in live if p.material_type_id is not None
                 for label in (p.construct, p.element) if label}
-    imported_albums = {p.album_id for p in rows}
+    imported_albums = {p.album_id for p in live}
     scope_rows = defaultdict(list)
     for album, plan, ref, weight in plan_rows(db, "rebar"):
         if plan.construction_id is None and not isinstance(plan, AlbumMaterialItem) and album.id in imported_albums:
             continue
         node = plan.construction
         kind = ref.material_type if isinstance(plan, AlbumMaterialItem) else None
+        if album.id in excel_albums and not node:
+            continue
         if (node and kind and (album.id, normalize(node.designation), kind.id) in detailed):
             continue  # The identified specification already represents this material.
         row = RebarPosition(
@@ -329,23 +380,65 @@ def rebar_view(db, installs=None):
         for group_id, member_id in db.execute(select(AlbumConstructionMember.group_id, AlbumConstructionMember.member_id)):
             groups[member_id].append(group_id)
     totals = defaultdict(float)
-    for pid, aid, cid, weight, _ in (rebar_install_rows(db) if installs is None else installs):
+    for pid, aid, cid, weight, count in (rebar_install_rows(db) if installs is None else installs):
         if pid is not None:
             totals[pid] += weight
+            install_count[pid] += count
         else:
             candidates = scope_rows.get((aid, cid)) or [
                 key for gid in groups.get(cid, ()) for key in scope_rows.get((aid, gid), ())]
             if len(candidates) == 1:
-                totals[candidates[0]] += weight
+                key = candidates[0]
+            else:
+                key = f"web:{aid}:{cid}"
+                if key not in historical:
+                    album = db.get(DrawingAlbum, aid) if aid else None
+                    historical[key] = RebarPosition(id=key, album_id=aid, album=album,
+                        album_code=album.code if album else None, construct="Монтаж без позиции",
+                        planned_weight=None, source="web")
+                    rows.append(historical[key])
+            totals[key] += weight
+            install_count[key] += count
 
     result = []
     for row in rows:
-        installed = round(totals[row.id], 3)
-        if row.installed_weight == installed:
+        pid = row.id
+        plan = row.planned_weight
+        if pid in excel_plan:
+            plan = excel_plan[pid]
+        elif row.source == "workbook" or (row.album_id in excel_albums and row.source == "import"):
+            if not (manufactured[pid] or totals[pid] or excel_install[pid]):
+                continue
+            plan = None
+        if (plan == row.planned_weight and row.installed_weight == round(totals[pid] + excel_install[pid], 3)
+                and row.manufactured_weight == round(manufactured[pid], 3) and pid not in excel_count):
+            row.manufactured_count, row.installed_count = made_count[pid], install_count[pid]
             result.append(row)
             continue
-        kwargs = {col.key: getattr(row, col.key) for col in RebarPosition.__table__.columns}
-        kwargs.update(album=row.album, section=row.section, material_type=row.material_type,
-                      installed_weight=installed)
-        result.append(RebarPosition(**kwargs))
+        attrs = {col.key: getattr(row, col.key) for col in RebarPosition.__table__.columns}
+        attrs.update(album=row.album, section=row.section, material_type=row.material_type,
+                     planned_weight=plan, installed_weight=round(totals[pid] + excel_install[pid], 3),
+                     manufactured_weight=round(manufactured[pid], 3),
+                     total_count=excel_count.get(pid, row.total_count))
+        display = RebarPosition(**attrs)
+        display.manufactured_count = made_count[pid]
+        display.installed_count = install_count[pid]
+        result.append(display)
     return result
+
+
+def workbook_shop(db, start=None, end=None, **branch):
+    """Historical shop operations for the same journal, filtered before pagination."""
+    from .excel_history import workbook_entries
+    entries = list(workbook_entries(db, ("rebar_shop",), start=start, end=end, **branch))
+    ids = {row.catalog.position_id for _, row in entries if row.catalog and row.catalog.position_id}
+    positions = {p.id: p for p in db.scalars(select(RebarPosition).where(RebarPosition.id.in_(ids)))} if ids else {}
+    for album, row in entries:
+        v = row.details
+        pid = row.catalog.position_id if row.catalog else None
+        p = positions.get(pid)
+        yield ShopRecord(id=-row.id, record_date=row.record_date, position=p, position_id=pid,
+                         album_code=album.code, construct=v["construct"], element=v["element"],
+                         position_no=v["position"], diameter=v["diameter"], grade=v["grade"],
+                         material_type_id=p.material_type_id if p else None, count=v["quantity"] or 0,
+                         weight=row.amount, length=v["length"], linked=pid is not None, source="Excel")

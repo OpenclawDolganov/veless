@@ -69,18 +69,21 @@ def album_dict(a: DrawingAlbum, db: Session | None = None) -> dict:
         "sort_order": a.sort_order, "is_active": a.is_active,
     }
     if db is not None:
-        d["concrete_volume"] = round(float(db.scalar(
-            select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
-            .where(ConcreteStructure.album_id == a.id)) or 0), 2)
-        d["rebar_positions"] = db.scalar(select(func.count(RebarPosition.id))
-                                        .where(RebarPosition.album_id == a.id)) or 0
-        d["rebar_planned"] = round(float(db.scalar(
-            select(func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
-            .where(RebarPosition.album_id == a.id)) or 0), 1)
+        stats = _album_stats_map(db, [a.id])[a.id]
+        d.update({k: stats[k] for k in ("concrete_volume", "rebar_positions", "rebar_planned")})
     return d
 
 
-def section_dict(s: Section, db: Session | None = None) -> dict:
+def section_concrete_volumes(db):
+    volumes = {}
+    for row in concrete_view(db)[0]:
+        section = section_for(row)
+        if section:
+            volumes[section.id] = volumes.get(section.id, 0) + (row.volume or 0)
+    return volumes
+
+
+def section_dict(s: Section, db: Session | None = None, volumes=None) -> dict:
     d = {
         "id": s.id, "site_id": s.site_id, "name": s.name, "code": s.code,
         "is_subobject": s.is_subobject, "sort_order": s.sort_order, "is_active": s.is_active,
@@ -89,9 +92,9 @@ def section_dict(s: Section, db: Session | None = None) -> dict:
     if db is not None:
         d["albums"] = db.scalar(select(func.count(DrawingAlbum.id))
                                 .where(DrawingAlbum.section_id == s.id)) or 0
-        d["concrete_volume"] = round(float(db.scalar(
-            select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
-            .where(ConcreteStructure.section_id == s.id)) or 0), 2)
+        if volumes is None:
+            volumes = section_concrete_volumes(db)
+        d["concrete_volume"] = round(volumes.get(s.id, 0), 2)
     return d
 
 
@@ -106,10 +109,13 @@ def work_places(db: DbDep, user=Depends(current_user), site_id: int | None = Non
                               .order_by(Section.sort_order, Section.id)).all())
     albums = list(db.scalars(select(DrawingAlbum).where(DrawingAlbum.site_id == site.id)
                             .order_by(DrawingAlbum.code)).all())
+    stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
+    volumes = section_concrete_volumes(db) if with_stats else {}
     return {
         "site": {"id": site.id, "name": site.name},
-        "sections": [section_dict(s, db if with_stats else None) for s in sections],
-        "albums": [album_dict(a, db if with_stats else None) for a in albums],
+        "sections": [section_dict(s, db if with_stats else None, volumes) for s in sections],
+        "albums": [album_dict(a) | {k: v for k, v in stats.get(a.id, {}).items()
+                                  if k in ("concrete_volume", "rebar_positions", "rebar_planned")} for a in albums],
         "can_edit": user.role in EDIT_REF_ROLES,
     }
 
@@ -358,12 +364,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
 
     stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
     history = tree_history(db, site.id, albums) if with_stats else {}
-    section_concrete = {}
-    if with_stats:
-        for row in concrete_view(db)[0]:
-            section = section_for(row)
-            if section:
-                section_concrete[section.id] = section_concrete.get(section.id, 0) + (row.volume or 0)
+    section_concrete = section_concrete_volumes(db) if with_stats else {}
     # факты/объём по зонам (для веток)
     zone_stats: dict[int, dict] = {}
     if with_stats:
@@ -432,6 +433,9 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
                 agg_v = round(sum(c.get("volume", 0) for c in child_zones), 2)
                 st = {"facts": agg_f, "volume": agg_v}
             n.update(st)
+            combined = rollup_history([c["excel_history"] for c in n["children"] if c.get("excel_history")])
+            if combined:
+                n["excel_history"] = combined
         return n
 
     roots = [zone_node(z) for z in zones
@@ -481,6 +485,8 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
               if key in ("concrete_volume", "rebar_positions", "rebar_planned")})
     d["boq"] = _album_boq(db, aid)
     d["materials"] = _album_materials(db, aid)
+    from ..services.album_accounting import complete_album
+    complete_album(db, aid, d["boq"], d["materials"])
     d["constructions"] = album_constructions.choices(db, album_id=aid)
     workbook_constructions = []
     history = tree_history(db, a.site_id, [a], workbook_constructions).get(aid)
@@ -548,8 +554,9 @@ def delete_construction(aid: int, cid: int, request: Request, db: DbDep, user: A
     lock_catalog(db)
     _active_album(db, aid)
     row = album_constructions.resolve(db, cid, aid, groups=True)
+    from ..models import WorkbookCatalogLink
     usage = [model.construction_id for model in (AlbumWorkItem, AlbumMaterialItem, WorkFact,
-                                                  ShiftWorkItem, ShiftMaterialItem)]
+                                                  ShiftWorkItem, ShiftMaterialItem, WorkbookCatalogLink)]
     if any(db.scalar(select(column).where(column == cid).limit(1))
            for column in [*usage, AlbumConstructionMember.member_id]):
         raise HTTPException(409, "Конструкция уже входит в группу или используется в ведомости либо отчёте")

@@ -57,16 +57,16 @@ export default function Concrete() {
         <div className="grid cols-4" style={{ marginBottom: 12 }}>
           <Kpi label="Объём по проекту" value={`${nf(s.totals.volume, 1)} м³`} sub={`${s.totals.structures} конструкций`} />
           <Kpi label="Уложено" value={`${nf(s.totals.poured, 1)} м³`} kind={s.totals.poured ? 'ok' : 'warn'}
-            sub="считается из фактов по бетонным видам работ" />
-          <Kpi label="Остаток" value={`${nf(s.totals.remaining, 1)} м³`} />
-          <Kpi label="Готовность" value={`${nf(s.totals.percent, 1)} %`}
+            sub="подтверждённый Excel и веб-факты" />
+          <Kpi label="Остаток" value={s.totals.remaining == null ? '—' : `${nf(s.totals.remaining, 1)} м³`} />
+          <Kpi label="Готовность" value={s.totals.percent == null ? '—' : `${nf(s.totals.percent, 1)} %`}
             kind={s.totals.percent >= 100 ? 'ok' : (s.totals.percent > 0 ? 'warn' : undefined)} />
         </div>
       )}
 
       {s?.unallocated > 0 && (
         <Notice kind="warn" title="Бетон без распределения по конструкциям">
-          {nf(s.unallocated, 2)} м³ по проекту: место не указано либо по нему нет подходящих конструкций.
+          {nf(s.unallocated, 2)} м³ веб-факта нельзя однозначно отнести к конструкциям свода.
         </Notice>
       )}
       <Card title="Разбивка по всему проекту" flat
@@ -81,8 +81,8 @@ export default function Concrete() {
             { key: 'works', title: 'Работ', num: true },
             { key: 'volume', title: 'Проект, м³', num: true, render: (r) => nf(r.volume, 2) },
             { key: 'poured', title: 'Уложено, м³', num: true, render: (r) => nf(r.poured, 2) },
-            { key: 'remaining', title: 'Остаток, м³', num: true, render: (r) => nf(r.remaining, 2) },
-            { key: 'percent', title: '%', num: true, render: (r) => (
+            { key: 'remaining', title: 'Остаток, м³', num: true, render: (r) => r.remaining == null ? '—' : nf(r.remaining, 2) },
+            { key: 'percent', title: '%', num: true, render: (r) => r.percent == null ? '—' : (
               <div style={{ minWidth: 90 }}>
                 <div>{nf(r.percent, 1)} %</div>
                 <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : 'warn'} />
@@ -90,7 +90,8 @@ export default function Concrete() {
             ) },
           ]} total={{ title: 'Итого', structures: s && s.totals.structures, works: s && s.totals.works,
             volume: s && nf(s.totals.volume, 2), poured: s && nf(s.totals.poured, 2),
-            remaining: s && nf(s.totals.remaining, 2), percent: s && `${nf(s.totals.percent, 1)} %` }} />
+            remaining: s?.totals.remaining == null ? '—' : nf(s.totals.remaining, 2),
+            percent: s?.totals.percent == null ? '—' : `${nf(s.totals.percent, 1)} %` }} />
         )}
       </Card>
 
@@ -116,10 +117,12 @@ export default function Concrete() {
               { key: 'name', title: 'Конструкция' },
               { key: 'element', title: 'Элемент', render: (r) => r.element || '—' },
               { key: 'mark', title: 'Марка бетона', render: (r) => r.mark || '—' },
-              { key: 'volume', title: 'Объём, м³', num: true, render: (r) => nf(r.volume, 2) },
+              { key: 'volume', title: 'Объём, м³', num: true, render: (r) => r.volume == null ? '—' : nf(r.volume, 2) },
               { key: 'works_count', title: 'Работ', num: true },
               { key: 'poured_volume', title: 'Уложено, м³', num: true, render: (r) => nf(r.poured_volume, 2) },
-              { key: 'percent', title: '%', num: true, render: (r) => (
+              { key: 'remaining', title: 'Остаток, м³', num: true, render: (r) =>
+                r.overlap ? 'Пересечение с вебом' : r.remaining == null ? '—' : nf(r.remaining, 2) },
+              { key: 'percent', title: '%', num: true, render: (r) => r.percent == null ? '—' : (
                 <div style={{ minWidth: 84 }}>
                   <div>{nf(r.percent, 1)} %</div>
                   <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : 'warn'} />

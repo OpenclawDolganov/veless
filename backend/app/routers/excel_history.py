@@ -59,6 +59,8 @@ def apply(kind: Book, token: str, request: Request, db: Db, user: Editor, file: 
     if db.bind.dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
     elif db.bind.dialect.name == "postgresql":
+        from ..services.site_catalog import lock_catalog
+        lock_catalog(db)
         db.execute(text("LOCK TABLE excel_history_batches IN SHARE ROW EXCLUSIVE MODE"))
     site_id = history_site_id(db, site_id)
     summary, accepted, batch, checksum = prepare(db, site_id, kind, data)
@@ -91,6 +93,8 @@ def apply(kind: Book, token: str, request: Request, db: Db, user: Editor, file: 
             row_no=row["row_no"], record_date=date.fromisoformat(v["day"]) if v["day"] else None,
             amount=v[BOOKS[kind][row["stream"]].amount] or 0, details=v | {"plan_row": row.get("plan_row")},
         ))
+    from ..services.workbook_catalog import bind_rows
+    bind_rows(db)
     write_audit(db, action="excel_history_apply", user=user, request=request, entity="excel_history",
                 entity_id=batch.id, detail={"site_id": site_id, "kind": kind, "revision": batch.revision,
                 "filename": batch.filename, "sha256": checksum, "rows": len(accepted),

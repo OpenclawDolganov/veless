@@ -32,7 +32,14 @@ def album_entries(kind, site_id):
     _, _, _, plan, plan_ref = ENTRIES[kind]
     q = (select(plan_ref, plan.album_id, plan.construction_id).join(DrawingAlbum, DrawingAlbum.id == plan.album_id)
          .where(DrawingAlbum.site_id == site_id, DrawingAlbum.is_active.is_(True)))
-    return q.where(plan.is_active.is_(True)) if kind == "works" else q
+    from ..models import ExcelHistoryRow, WorkbookCatalogLink
+    saved = q.where(plan.is_active.is_(True)) if kind == "works" else q
+    field = WorkbookCatalogLink.work_type_id if kind == "works" else WorkbookCatalogLink.material_id
+    history = (select(field, ExcelHistoryRow.album_id, WorkbookCatalogLink.construction_id)
+               .join(ExcelHistoryRow, ExcelHistoryRow.id == WorkbookCatalogLink.row_id)
+               .join(DrawingAlbum, DrawingAlbum.id == ExcelHistoryRow.album_id)
+               .where(DrawingAlbum.site_id == site_id, DrawingAlbum.is_active.is_(True), field.is_not(None)))
+    return select(*saved.union(history).subquery().c)
 
 
 def catalog(db, site_id):
@@ -64,9 +71,11 @@ def is_available(db, kind, obj, site_id):
     if not obj.catalog_only:
         return True
     _, link, link_ref, _, _ = ENTRIES[kind]
+    entries = album_entries(kind, site_id)
+    album_entries_field = list(entries.selected_columns)[0]
     return bool(db.get(link, (site_id, obj.id)) or
-                db.execute(album_entries(kind, site_id).where(
-                    ENTRIES[kind][4] == obj.id).limit(1)).first())
+                db.execute(entries.where(
+                    album_entries_field == obj.id).limit(1)).first())
 
 
 def link_to_site(db, kind, site_id, ref_id):

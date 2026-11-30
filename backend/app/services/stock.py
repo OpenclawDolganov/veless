@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -23,9 +22,7 @@ from ..models import (
     Section,
     ShopRecord,
 )
-from .work_location import place_path, scoped, section_for
-
-EMPTY = {"count": 0.0, "weight": 0.0}
+from .work_location import place_path, section_for
 
 
 @dataclass
@@ -70,45 +67,17 @@ class Row:
         return d
 
 
-def _manufactured(db: Session, position_ids: Iterable[int] | None = None) -> dict[int, tuple[float, float]]:
-    """position_id → (шт, кг) из журнала цеха."""
-    q = (
-        select(ShopRecord.position_id, func.coalesce(func.sum(ShopRecord.count), 0.0),
-               func.coalesce(func.sum(ShopRecord.weight), 0.0))
-        .where(ShopRecord.position_id.is_not(None))
-        .group_by(ShopRecord.position_id)
-    )
-    return {int(pid): (float(c or 0), float(w or 0)) for pid, c, w in db.execute(q).all()}
-
-
-def _installed(db: Session, position_ids: Iterable[int] | None = None) -> dict[int, tuple[float, float]]:
-    """position_id → (шт, кг) смонтировано линией (факты армирования)."""
-    from .rebar import rebar_install_rows
-
-    selected = set(position_ids) if position_ids is not None else None
-    totals = {}
-    for pid, _, _, weight, count in rebar_install_rows(db):
-        if pid is not None and (selected is None or pid in selected):
-            pieces, mass = totals.get(pid, (0.0, 0.0))
-            totals[pid] = (pieces + count, mass + weight)
-    return totals
-
-
 def _positions(db: Session, filters: dict) -> list[RebarPosition]:
-    q = scoped(select(RebarPosition).where(RebarPosition.is_active.is_(True)), db, RebarPosition,
-               section_id=filters.get("section_id"), album_id=filters.get("album_id"),
-               zone_id=filters.get("zone_id"), use_album_parent=True)
-    if filters.get("diameter"):
-        q = q.where(RebarPosition.diameter == float(filters["diameter"]))
-    if filters.get("grade"):
-        # LOWER()/UPPER() в SQLite работают только с ASCII — сопоставление на стороне Python
-        wanted = str(filters["grade"]).strip().upper()
-        all_grades = {g for (g,) in db.execute(
-            select(RebarPosition.grade).where(RebarPosition.grade.is_not(None)).distinct())}
-        match = [g for g in all_grades if str(g).strip().upper() == wanted]
-        q = q.where(RebarPosition.grade.in_(match or [wanted]))
-    rows = list(db.scalars(q.order_by(RebarPosition.album_code, RebarPosition.construct,
-                                      RebarPosition.element, RebarPosition.position_no)).all())
+    from .rebar import rebar_view
+    from .work_location import zone_branch
+    zones = set(zone_branch(db, filters["zone_id"])) if filters.get("zone_id") else None
+    rows = [p for p in rebar_view(db)
+            if (not filters.get("album_id") or p.album_id == filters["album_id"])
+            and (not filters.get("section_id") or (section_for(p) and section_for(p).id == filters["section_id"]))
+            and (zones is None or (section_for(p) and section_for(p).zone_id in zones))
+            and (not filters.get("diameter") or p.diameter == filters["diameter"])
+            and (not filters.get("grade") or (p.grade or "").casefold() == filters["grade"].casefold())
+            and (not filters.get("only_moving") or p.manufactured_weight or p.installed_weight)]
     if filters.get("search"):
         s = str(filters["search"]).strip().lower()
         rows = [r for r in rows if s in " ".join(
@@ -117,9 +86,9 @@ def _positions(db: Session, filters: dict) -> list[RebarPosition]:
     return rows
 
 
-def _bucket(pos: RebarPosition, man, inst) -> Row:
-    mc, mw = man.get(pos.id, (0.0, 0.0))
-    ic, iw = inst.get(pos.id, (0.0, 0.0))
+def _bucket(pos: RebarPosition) -> Row:
+    mc, mw = pos.manufactured_count, pos.manufactured_weight
+    ic, iw = pos.installed_count, pos.installed_weight
     return Row(
         key=str(pos.id),
         title=" · ".join([x for x in [pos.construct, pos.element, pos.position_no] if x]) or f"#{pos.id}",
@@ -147,12 +116,9 @@ def _merge(rows: list[Row]) -> Row:
 
 
 def by_position(db: Session, filters: dict) -> dict:
-    man, inst = _manufactured(db), _installed(db)
     rows: list[Row] = []
     for pos in _positions(db, filters):
-        r = _bucket(pos, man, inst)
-        if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
-            continue
+        r = _bucket(pos)
         r.key = str(pos.id)
         r.work_place_path = place_path(section_for(pos), pos.album)
         r.title = (
@@ -166,15 +132,12 @@ def by_position(db: Session, filters: dict) -> dict:
 
 def by_section(db: Session, filters: dict, with_children: bool = True) -> dict:
     """Разрез «по секциям и подобъектам» (→ альбомы → позиции)."""
-    man, inst = _manufactured(db), _installed(db)
     sections = {s.id: s for s in db.scalars(select(Section).where(Section.is_active.is_(True)))}
     albums = {a.id: a for a in db.scalars(select(DrawingAlbum))}
     grouped: dict[str, list[Row]] = {}
     album_grouped: dict[tuple[str, int | None], list[Row]] = {}
     for pos in _positions(db, filters):
-        r = _bucket(pos, man, inst)
-        if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
-            continue
+        r = _bucket(pos)
         section = section_for(pos)
         skey = f"s{section.id if section else 0}"
         grouped.setdefault(skey, []).append(r)
@@ -206,13 +169,10 @@ def by_section(db: Session, filters: dict, with_children: bool = True) -> dict:
 
 
 def by_album(db: Session, filters: dict) -> dict:
-    man, inst = _manufactured(db), _installed(db)
     albums = {a.id: a for a in db.scalars(select(DrawingAlbum))}
     grouped: dict[int | None, list[Row]] = {}
     for pos in _positions(db, filters):
-        r = _bucket(pos, man, inst)
-        if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
-            continue
+        r = _bucket(pos)
         grouped.setdefault(pos.album_id, []).append(r)
     rows = []
     for aid, items in sorted(grouped.items(), key=lambda x: (x[0] is None, x[0])):
@@ -232,12 +192,9 @@ def by_album(db: Session, filters: dict) -> dict:
 
 def by_type(db: Session, filters: dict, with_children: bool = True) -> dict:
     """Разрез «по типу арматуры»: Ø + класс (→ позиции)."""
-    man, inst = _manufactured(db), _installed(db)
     grouped: dict[tuple[float | None, str | None], list[Row]] = {}
     for pos in _positions(db, filters):
-        r = _bucket(pos, man, inst)
-        if filters.get("only_moving") and not (r.manufactured_count or r.installed_count):
-            continue
+        r = _bucket(pos)
         grouped.setdefault((pos.diameter, (pos.grade or "").upper() or None), []).append(r)
     rows = []
     for (d, g), items in sorted(grouped.items(), key=lambda x: (x[0][1] or "", x[0][0] or 0)):
@@ -265,13 +222,18 @@ def unlinked(db: Session, filters: dict) -> dict:
         q = q.where(ShopRecord.record_date >= filters["date_from"])
     if filters.get("date_to"):
         q = q.where(ShopRecord.record_date <= filters["date_to"])
+    if any(filters.get(k) for k in ("album_id", "section_id", "zone_id", "search")):
+        return {"count_pieces": 0, "weight": 0, "records": 0}
+    if filters.get("diameter"):
+        q = q.where(ShopRecord.diameter == filters["diameter"])
+    if filters.get("grade"):
+        q = q.where(ShopRecord.grade == filters["grade"].upper())
     c, w, n = db.execute(q).one()
     return {"count_pieces": float(c or 0), "weight": round(float(w or 0), 1), "records": int(n or 0)}
 
 
 def kpi(db: Session, filters: dict | None = None) -> dict:
     filters = filters or {}
-    man, inst = _manufactured(db), _installed(db)
     planned_c = planned_w = 0.0
     mc = mw = ic = iw = 0.0
     n = 0
@@ -279,10 +241,10 @@ def kpi(db: Session, filters: dict | None = None) -> dict:
         n += 1
         planned_c += float(pos.total_count or 0)
         planned_w += float(pos.planned_weight or 0)
-        a, b = man.get(pos.id, (0.0, 0.0))
+        a, b = pos.manufactured_count, pos.manufactured_weight
         mc += a
         mw += b
-        c, d = inst.get(pos.id, (0.0, 0.0))
+        c, d = pos.installed_count, pos.installed_weight
         ic += c
         iw += d
     u = unlinked(db, filters)

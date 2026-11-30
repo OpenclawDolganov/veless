@@ -112,6 +112,13 @@ def body(s):
         r = pro.post(path + "/materials", json={"work_item_id": work["id"], "material_id": material["material_id"],
                      "construction_id": group["id"], "quantity": 2}).raise_for_status().json()
         s.eq("расход привязан к группе конструкций", r["material_items"][-1]["construction_id"], group["id"])
+        used = next(x for x in eng.get(base).raise_for_status().json()["materials"]
+                    if x["material_id"] == material["material_id"] and x["construction_id"] == group["id"])
+        s.eq("расход в отчёте и карточке группы совпадает в единицах справочника", used["used_quantity"], 2)
+        usage = eng.post("/api/reports-center/materials/run", json={"filters": {
+            "date_from": "2025-04-11", "date_to": "2025-04-11"}}).raise_for_status().json()["rows"]
+        s.eq("общая выгрузка материалов содержит расход один раз",
+             sum(x["Количество"] for x in usage if x["Материал"] == material["name"]), 2)
         s.status("нельзя исключить конструкцию из группы с расходом", eng.put(base + f"/constructions/{group['id']}",
                  json={"name": group["name"], "designation": group["designation"], "is_group": True,
                        "member_ids": [p2["id"], p3["id"]]}), 409)
