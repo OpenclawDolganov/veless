@@ -72,6 +72,11 @@ def body(s):
         return
     aid = created.json()["id"]
     base = "/api/imports/history"
+    destinations = eng.get(f"{base}/sites")
+    if s.status("инженер получает объекты для импорта", destinations, 200):
+        s.eq("для импорта доступны только идентификатор и название объекта",
+             [(item["id"], set(item)) for item in destinations.json()["items"]], [(site, {"id", "name"})])
+    s.status("прораб не получает настройки импорта", foreman.get(f"{base}/sites"), 403)
 
     def send(action, data, kind="concrete", client=eng, **extra):
         return client.post(f"{base}/{action}", params={"site_id": site, "kind": kind, **extra},
