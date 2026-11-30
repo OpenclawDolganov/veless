@@ -23,7 +23,7 @@ export function useWorkLocations(siteId, skip = false) {
 }
 
 export function WorkLocation({ value = '', onChange, placeholder = 'Все ветки', disabled, siteId,
-  currentIds, currentPath, sharedTree, filter = false, albumsOnly = false, ...props }) {
+  currentIds, currentPath, sharedTree, filter = false, albumsOnly = false, hierarchical = false, ...props }) {
   const ownTree = useWorkLocations(siteId, !!sharedTree);
   const tree = sharedTree || ownTree;
   const data = tree.data || {};
@@ -36,6 +36,43 @@ export function WorkLocation({ value = '', onChange, placeholder = 'Все ве�
     (id) => currentIds[id] != null && currentIds[id] !== current.ids[id],
   );
   const shownValue = mismatch ? 'previous' : value;
+
+  if (hierarchical) {
+    const roots = [...(data.tree || []), ...(data.unattached || [])];
+    const pathTo = (nodes, key, parents = []) => {
+      for (const node of nodes) {
+        const path = [...parents, node];
+        if (`${node.type}:${node.id}` === key) return path;
+        const found = pathTo(node.children || [], key, path);
+        if (found) return found;
+      }
+      return null;
+    };
+    const path = mismatch ? null : pathTo(roots, value);
+    const levels = [];
+    let siblings = roots;
+    for (let i = 0; i === 0 || siblings.length; i += 1) {
+      const selected = path?.[i];
+      levels.push(<Select key={i} aria-label={i === 0 ? (props['aria-label'] || 'Место выполнения работ') : `Следующий уровень места ${i + 1}`}
+        value={selected ? `${selected.type}:${selected.id}` : ''} disabled={disabled || tree.loading || !!tree.error || !roots.length}
+        onChange={(e) => {
+          const parent = i > 0 ? path?.[i - 1] : null;
+          const key = e.target.value || (parent ? `${parent.type}:${parent.id}` : '');
+          const node = options.find((n) => n.key === key);
+          onChange({ section_id: null, album_id: null, zone_id: null, ...(node?.ids || {}) }, node?.key || '');
+        }} placeholder={i === 0 ? (tree.error ? 'Древо не загрузилось' : tree.loading ? 'Загрузка древа…' : placeholder) : 'Выберите следующий уровень…'}>
+        {siblings.map((node) => <option key={`${node.type}:${node.id}`} value={`${node.type}:${node.id}`}>
+          {node.type === 'album' ? node.code : node.name}{(data.unattached || []).includes(node) ? ' (без привязки)' : ''}
+        </option>)}
+      </Select>);
+      if (!selected) break;
+      siblings = selected.children || [];
+    }
+    return <div style={{ display: 'grid', gap: 6, ...props.style }} title={currentPath}>
+      {value && !path && <span className="tiny muted">{currentPath || 'Текущее место вне доступных веток'}</span>}
+      {levels}
+    </div>;
+  }
 
   return (
     <Select aria-label="Место выполнения работ" title={currentPath} value={shownValue}

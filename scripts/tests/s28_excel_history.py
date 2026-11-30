@@ -214,6 +214,11 @@ def body(s):
         s.eq("расход арматуры отделён от изготовления", [mat["planned_quantity"], mat["used_quantity"]], [300, 20])
         s.eq("названия «Стена Ст1» и «Ст1» привязаны к одной конструкции",
              [c["designation"] for c in card["constructions"]], ["Ст1"])
+        report = foreman.get("/api/daily-report", params={"on_date": "2025-01-07"}).raise_for_status().json()
+        choices = foreman.get(f"/api/reports/{report['id']}/constructions/{mat['construction_id']}/rebar").raise_for_status().json()
+        s.eq("список конструкции содержит только две позиции проекта с разной длиной",
+             sorted(p["length"] for p in choices["positions"]), [2, 3])
+        s.status("чужая конструкция не найдена", foreman.get(f"/api/reports/{report['id']}/constructions/999999/rebar"), 404)
         pid = next(p["id"] for p in positions["items"] if p["installed_weight"])
         s.eq("позиция доступна для продолжения ручного ввода", isinstance(pid, int), True)
         s.eq("история в карточке позиции", get(f"rebar/positions/{pid}")["totals"]["install_weight"], 20)

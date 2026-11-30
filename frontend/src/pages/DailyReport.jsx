@@ -25,6 +25,11 @@ const STATUSES = [
   { id: 'accepted', title: 'Принята' }, { id: 'rejected', title: 'Отклонена' },
 ];
 
+const EMPTY_REBAR_SCOPE = { positions: [], materials: [] };
+const rebarWeight = (row) => row.position_id
+  ? Number(row.count || 0) * Number(row.length || 0) * Number(row.weight_per_meter || 0)
+  : Number(row.weight || 0);
+
 const STAGE_TITLES = {
   rollcall: 'Перекличка', works: 'Работы за смену', timesheet: 'Табель (часы)',
   machinery: 'Техника', materials: 'Материалы', signed: 'Подпись', submitted: 'Отправлен',
@@ -41,6 +46,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
   const [f, setF] = useState(empty);
   const [pq, setPq] = useState('');
   const [pfound, setPfound] = useState([]);
+  const [loadedRebar, setLoadedRebar] = useState(null);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const [devBusy, setDevBusy] = useState(false);
   useEffect(() => {
@@ -59,8 +65,8 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
         description: item.description || '',
         workers: (item.workers || []).map((w) => ({ worker_id: w.worker_id, hours: w.hours ?? 0 })),
         rebar_items: (item.rebar_items || []).map((r) => ({
-          position_id: r.position_id, count: r.count, length: r.length,
-          weight_per_meter: r.weight_per_meter, title: r.title || r.material_type || '',
+          position_id: r.position_id, count: r.count, length: r.length, weight: r.weight,
+          weight_per_meter: r.weight_per_meter, title: r.title || [r.album_code, r.element || r.construct, r.position_no && `поз. ${r.position_no}`, r.diameter && `Ø${r.diameter}`, r.grade].filter(Boolean).join(' · '),
         })),
       });
     } else setF(empty);
@@ -76,14 +82,30 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
   const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
 
+  const rebarUrl = open && showRebar && f.construction_id
+    ? `/api/reports/${reportId}/constructions/${f.construction_id}/rebar` : null;
+  const scopeRebar = rebarUrl && loadedRebar?.url === rebarUrl
+    ? loadedRebar : { ...EMPTY_REBAR_SCOPE, loading: Boolean(rebarUrl) };
+
   useEffect(() => {
-    if (!showRebar || pq.trim().length < 2) { setPfound([]); return; }
+    if (!rebarUrl) return;
+    let active = true;
+    setLoadedRebar(null);
+    get(rebarUrl)
+      .then((data) => { if (active) setLoadedRebar({ ...data, url: rebarUrl }); })
+      .catch(() => { if (active) setLoadedRebar({ ...EMPTY_REBAR_SCOPE, url: rebarUrl, error: true }); });
+    return () => { active = false; };
+  }, [rebarUrl]);
+
+  useEffect(() => {
+    if (!showRebar || f.construction_id || pq.trim().length < 2) { setPfound([]); return; }
+    let active = true;
     const id = setTimeout(() => {
       get('/api/rebar/shop/positions-search', { q: pq.trim(), limit: 12 })
-        .then((d) => setPfound(d.items || [])).catch(() => setPfound([]));
+        .then((d) => { if (active) setPfound(d.items || []); }).catch(() => { if (active) setPfound([]); });
     }, 300);
-    return () => clearTimeout(id);
-  }, [pq, showRebar]);
+    return () => { active = false; clearTimeout(id); };
+  }, [pq, showRebar, f.construction_id]);
 
   const setWorker = (workerId, hours) => {
     const wid = Number(workerId);
@@ -116,8 +138,10 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
       workers: f.workers.filter((w) => w.worker_id
         // баг-фикс: в работы попадают только сотрудники с явкой в перекличке
         && brigade.some((b) => Number(b.worker_id) === Number(w.worker_id))),
-      rebar_items: (manual ? [] : f.rebar_items).filter((r) => r.position_id).map((r) => ({
-        position_id: Number(r.position_id), count: Number(r.count || 0),
+      clear_rebar_items: !!item?.rebar_items?.length && !f.rebar_items.length,
+      rebar_items: (manual ? [] : f.rebar_items).map((r) => ({
+        position_id: num(r.position_id), count: Number(r.count || 0),
+        weight: r.position_id ? null : num(r.weight),
         length: r.length === '' || r.length === null ? null : Number(r.length),
         weight_per_meter: r.weight_per_meter === '' || r.weight_per_meter === null
           ? null : Number(r.weight_per_meter),
@@ -125,8 +149,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     };
   };
 
-  const rebarKg = f.rebar_items.reduce((s, r) => s + (Number(r.count || 0) * Number(r.length || 0)
-    * Number(r.weight_per_meter || 0)), 0);
+  const rebarKg = f.rebar_items.reduce((sum, row) => sum + rebarWeight(row), 0);
 
   return (
     <Modal open={open} onClose={onClose} wide
@@ -147,7 +170,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
           </div>
         </Field>
         <Field label="Место выполнения работ">
-          <WorkLocation sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
+          <WorkLocation hierarchical sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
             currentPath={item?.work_place_path} placeholder={`Из шапки${reportPlace ? `: ${reportPlace}` : ''}`}
             onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key, construction_id:
               Number(p.inherits_place ? reportAlbumId : p.album_id) === Number(key ? place.album_id : reportAlbumId) ? p.construction_id : "" }))} />
@@ -210,12 +233,23 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
       {showRebar && (
         <div className="card flat" style={{ marginBottom: 12 }}>
           <h4 style={{ marginBottom: 6 }}>Арматурные позиции (шт → кг)</h4>
-          <Field label="Поиск позиции свода: номер, диаметр, альбом">
-            <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Например: 188 или Ø14 КЖ-15.12" />
+          {f.construction_id && <>
+            {scopeRebar.loading && <div className="muted small">Загрузка позиций конструкции…</div>}
+            {scopeRebar.error && <Notice kind="err">Не удалось загрузить позиции конструкции. Проверьте связь и откройте работу снова.</Notice>}
+            {!scopeRebar.loading && !scopeRebar.error && !scopeRebar.positions.length && !scopeRebar.materials.length
+              && <div className="muted small">Для конструкции нет привязанных позиций арматуры и деталей.</div>}
+            {!!scopeRebar.materials.length && <div className="small" style={{ marginBottom: 8 }}>
+              <b>Материалы по проекту:</b> {scopeRebar.materials.map((m) => m.name).join(', ')}.
+              Расход укажите во вкладке «Материалы», связав его с работой.
+            </div>}
+          </>}
+          <Field label={f.construction_id ? 'Поиск среди позиций конструкции' : 'Поиск позиции свода: номер, диаметр, альбом'}>
+            <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Номер, диаметр или марка" />
           </Field>
-          {!!pfound.length && (
+          {!!(f.construction_id ? scopeRebar.positions : pfound).length && (
             <div className="pill-list" style={{ marginBottom: 8 }}>
-              {pfound.map((p) => (
+              {(f.construction_id ? scopeRebar.positions.filter((p) => [p.position_no, p.diameter, p.grade, p.element, p.construct].some(
+                (v) => String(v || '').toLocaleLowerCase().includes(pq.trim().toLocaleLowerCase()))) : pfound).map((p) => (
                 <button type="button" className="chip" key={p.id}
                   onClick={() => setF((s) => ({
                     ...s,
@@ -224,39 +258,43 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
                       : [...s.rebar_items, {
                         position_id: p.id, count: 1, length: p.length,
                         weight_per_meter: p.weight_per_meter,
-                        title: `${p.album_code} · поз. ${p.position_no} · Ø${p.diameter} ${p.grade}`,
+                        title: `${p.album_code || ''} · ${p.element || p.construct || ''} · поз. ${p.position_no || '—'} · Ø${p.diameter || '—'} ${p.grade || ''} · ${p.length ?? '—'} м`,
                       }],
                   }))}>
-                  + {p.album_code} поз.{p.position_no} Ø{p.diameter} {p.grade}
+                  + поз. {p.position_no || "—"} · {p.element || p.construct || ""} · Ø{p.diameter || "—"} {p.grade || ""} · {p.length ?? "—"} м
                 </button>
               ))}
             </div>
           )}
+          {f.construction_id && !scopeRebar.loading && !scopeRebar.error && f.rebar_items.some(
+            (r) => r.position_id && !scopeRebar.positions.some((p) => p.id === Number(r.position_id))) &&
+            <Notice kind="warn">В работе есть ранее выбранные позиции вне списка этой конструкции. Проверьте их перед сохранением.</Notice>}
           {f.rebar_items.map((r, i) => (
             <div className="row tight" key={`${r.position_id}-${i}`}>
               <div style={{ flex: 1, minWidth: 160 }} className="small">
-                {r.title || `Позиция #${r.position_id}`}
+                {r.title || (r.position_id ? `Позиция #${r.position_id}` : 'Позиция по весу')}
               </div>
-              <Num style={{ width: 80 }} value={r.count} title="Штуки"
+              <Num disabled={!r.position_id} style={{ width: 80 }} value={r.count} title="Штуки"
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, count: e.target.value } : x)),
                 }))} />
-              <Num style={{ width: 90 }} value={r.length ?? ''} title="Длина, м"
+              <Num disabled={!r.position_id} style={{ width: 90 }} value={r.length ?? ''} title="Длина, м"
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, length: e.target.value } : x)),
                 }))} />
-              <Num style={{ width: 100 }} value={r.weight_per_meter ?? ''} title="кг/м"
+              <Num disabled={!r.position_id} style={{ width: 100 }} value={r.weight_per_meter ?? ''} title="кг/м"
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, weight_per_meter: e.target.value } : x)),
                 }))} />
               <span className="small mono nowrap">
-                = {nf(Number(r.count || 0) * Number(r.length || 0) * Number(r.weight_per_meter || 0), 1)} кг
+                = {nf(rebarWeight(r), 1)} кг
               </span>
               <Btn sm kind="ghost" onClick={() => setF((s) => ({
                 ...s, rebar_items: s.rebar_items.filter((x, j) => j !== i),
+                volume: s.rebar_items.length === 1 && s.volume === item?.volume ? '' : s.volume,
               }))}>✕</Btn>
             </div>
           ))}
@@ -579,7 +617,7 @@ export default function DailyReport() {
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
-            <WorkLocation value={placeValue(data)} sharedTree={locationTree} currentIds={data}
+            <WorkLocation hierarchical value={placeValue(data)} sharedTree={locationTree} currentIds={data}
               currentPath={data.work_place_path} placeholder="Место работ не указано"
               disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 31ch)' }}
               onChange={(body) => send({
@@ -761,7 +799,7 @@ export default function DailyReport() {
             { key: 'speciality', title: 'Специальность' },
             { key: 'organization', title: 'Организация', cls: 'detailed' },
             { key: 'work_place_path', title: 'Место работ', render: (r) => canEdit ? (
-              <WorkLocation aria-label="Место работ сотрудника" sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
+              <WorkLocation hierarchical aria-label="Место работ сотрудника" sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
                 value={r.inherits_place ? '' : placeValue(r)} currentPath={r.work_place_path}
                 disabled={busy} style={{ maxWidth: 'min(100%, 30ch)' }}
                 placeholder={`Из шапки: ${data.work_place_path || 'не указано'}`}

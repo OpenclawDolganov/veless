@@ -96,6 +96,18 @@ def body(s):
         s.near("деталь отчёта сохранена в прогрессе цеха",
                next(x["installed"] for x in get("rebar/shop/progress")["items"] if x["album_id"] == aid),
                old_shop_inst + 120 + 6, 0.1)
+        existing = pro.patch(report_path + f"/work-items/{detail_work}", json={
+            "work_type_id": steel["id"], "rebar_items": [],
+        }).raise_for_status().json()
+        s.eq("пустой список старого клиента сохраняет позиции", len(next(x for x in existing["work_items"]
+             if x["id"] == detail_work)["rebar_items"]), 1)
+        response = pro.patch(report_path + f"/work-items/{detail_work}", json={
+            "work_type_id": steel["id"], "construction_id": node["id"], "album_id": aid,
+            "inherits_place": False, "volume": 0, "rebar_items": [], "clear_rebar_items": True,
+        }).raise_for_status().json()
+        s.eq("удаление последней позиции сохраняется", next(x for x in response["work_items"]
+             if x["id"] == detail_work)["rebar_items"], [])
+        s.near("удаление позиции пересчитывает монтаж", get(f"rebar/positions/{detailed['id']}")["installed_weight"], old_inst, 0.001)
         for wid in (concrete_work, steel_work, detail_work):
             pro.delete(report_path + f"/work-items/{wid}").raise_for_status()
         s.eq("удалённый факт бетона исчезает", concrete_row()["poured_volume"], initial_poured)
@@ -128,6 +140,9 @@ def body(s):
                                 "quantity": 25, "construction_id": new_id}).raise_for_status()
         s.eq("арматура и деталь видны в своде", sorted(row["planned_weight"] for row in
              get("rebar/positions", album_id=aid, search=mark)["items"]), [10, 25])
+        choices = pro.get(report_path + f"/constructions/{new_id}/rebar").raise_for_status().json()
+        s.eq("в работе доступны арматура и деталь конструкции", len(choices["materials"]), 2)
+        s.check("материалы другой конструкции не попадают в список", all(x["construction_id"] == new_id for x in choices["materials"]))
         card = get(f"work-places/albums/{aid}")
         plan = [row for row in card["materials"] if row["construction_id"] == new_id]
         s.eq("в карточке три редактируемые плановые позиции", sorted(row["planned_quantity"] for row in plan),
