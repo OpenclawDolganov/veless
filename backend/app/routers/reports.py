@@ -94,7 +94,7 @@ from ..services import album_constructions, exports, site_catalog
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
-from ..services.rebar import position_weight, recalc_position_totals
+from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
 from ..services.shop_autofact import day_frozen, sync_auto_fact
 from ..services.shift_xlsx import shift_report_bytes
 
@@ -813,8 +813,8 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         db.add(ShiftWorkRebarItem(work_item_id=item.id, position_id=pos.id if pos else None,
                                   count=ri.count,
                                   length=ri.length if ri.length is not None else (pos.length if pos else None),
-                                  weight_per_meter=ri.weight_per_meter if ri.weight_per_meter is not None
-                                  else (pos.weight_per_meter if pos else None),
+                                  weight_per_meter=position_weight_per_meter(pos, ri.weight_per_meter)
+                                  if pos else ri.weight_per_meter,
                                   weight=round(weight, 3)))
     if touched:
         # автосумма объёма из деталей (позиции-детали в кг)
@@ -901,8 +901,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
             db.add(ShiftWorkRebarItem(work_item_id=item.id, position_id=pos.id if pos else None,
                                       count=ri.count,
                                       length=ri.length if ri.length is not None else (pos.length if pos else None),
-                                      weight_per_meter=ri.weight_per_meter if ri.weight_per_meter is not None
-                                      else (pos.weight_per_meter if pos else None),
+                                      weight_per_meter=position_weight_per_meter(pos, ri.weight_per_meter)
+                                  if pos else ri.weight_per_meter,
                                       weight=round(weight, 3)))
         db.flush()
         total = db.scalar(select(func.coalesce(func.sum(ShiftWorkRebarItem.weight), 0.0))

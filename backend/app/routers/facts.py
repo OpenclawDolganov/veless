@@ -59,7 +59,7 @@ from ..security import (
 )
 from ..services import album_constructions
 from ..services.concrete import recalc_poured
-from ..services.rebar import position_weight, recalc_position_totals
+from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
 
 router = APIRouter(tags=["facts"])
 DbDep = Annotated[Session, Depends(get_db)]
@@ -174,8 +174,8 @@ def _apply_children(db: Session, fact: WorkFact, payload: FactIn, user: User) ->
         db.add(FactRebarItem(fact_id=fact.id, position_id=pos.id if pos else None,
                              count=ri.count, length=ri.length if ri.length is not None
                              else (pos.length if pos else None),
-                             weight_per_meter=ri.weight_per_meter if ri.weight_per_meter is not None
-                             else (pos.weight_per_meter if pos else None),
+                             weight_per_meter=position_weight_per_meter(pos, ri.weight_per_meter)
+                                  if pos else ri.weight_per_meter,
                              weight=round(weight, 3)))
     db.flush()
     if touched:

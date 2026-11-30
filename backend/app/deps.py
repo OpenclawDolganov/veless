@@ -29,6 +29,7 @@ from .models import (
     WorkType,
     Zone,
 )
+from .services.rebar import position_weight_per_meter
 from .services.work_location import place_path, section_for
 
 
@@ -224,7 +225,7 @@ def rebar_item_brief(r) -> dict:
         "position_id": r.position_id,
         "count": r.count,
         "length": r.length if r.length is not None else (p.length if p else None),
-        "weight_per_meter": r.weight_per_meter if r.weight_per_meter is not None else (p.weight_per_meter if p else None),
+        "weight_per_meter": position_weight_per_meter(p, r.weight_per_meter) if p else r.weight_per_meter,
         "weight": r.weight,
         "album_code": p.album_code if p else None,
         "construct": p.construct if p else None,
@@ -232,8 +233,8 @@ def rebar_item_brief(r) -> dict:
         "position_no": p.position_no if p else None,
         "diameter": p.diameter if p else None,
         "grade": p.grade if p else None,
-        "label": (f"Ф{int(p.diameter)} {p.grade} = {round(r.weight or 0, 1)} кг "
-                  f"(поз. {p.position_no}, {p.album_code}, {int(r.count or 0)} шт)") if p else
+        "label": (f"Ф{p.diameter:g} {p.grade} = {round(r.weight or 0, 1)} кг "
+                  f"(поз. {p.position_no}, {p.album_code}, {int(r.count or 0)} шт)") if p and p.diameter is not None else
                  f"{round(r.weight or 0, 1)} кг",
     }
 
@@ -247,7 +248,7 @@ def position_brief(p: RebarPosition) -> dict:
         "work_place_path": place_path(section, p.album),
         "construct": p.construct, "element": p.element, "position_no": p.position_no,
         "diameter": p.diameter, "grade": p.grade, "length": p.length,
-        "total_count": p.total_count, "weight_per_meter": p.weight_per_meter,
+        "total_count": p.total_count, "weight_per_meter": position_weight_per_meter(p),
         "planned_weight": p.planned_weight,
         "manufactured_weight": p.manufactured_weight,
         "installed_weight": p.installed_weight,

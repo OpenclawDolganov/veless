@@ -22,8 +22,8 @@ export function CatalogSelect({ entries = [], albumId, scopeId, value, onChange,
         && <option value={value}>{currentLabel || 'Текущая позиция'}</option>}
       {group('Для выбранной конструкции или группы', matches.filter(inScope))}
       {group('В выбранном альбоме', matches.filter((item) => inAlbum(item) && !inScope(item)))}
-      {group('В базе объекта', matches.filter((item) => !inAlbum(item) && item.on_site))}
-      {group('Общий справочник', matches.filter((item) => !item.on_site))}
+      {group('В базе объекта', matches.filter((item) => !inScope(item) && !inAlbum(item) && item.on_site))}
+      {group('Общий справочник', matches.filter((item) => !inScope(item) && !inAlbum(item) && !item.on_site))}
     </Select>
   </>;
 }

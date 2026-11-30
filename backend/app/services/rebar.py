@@ -81,6 +81,22 @@ def resolve_album(db: Session, raw_code: str | None) -> DrawingAlbum | None:
 # --------------------------------------------------------------------------- #
 # вес
 # --------------------------------------------------------------------------- #
+# ГОСТ 34028-2016, таблица 1: номинальная масса одного метра проката, кг.
+GOST_REBAR_KG_PER_M = {
+    6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888, 14: 1.208,
+    16: 1.578, 18: 1.998, 20: 2.466, 22: 2.984, 25: 3.853,
+    28: 4.834, 32: 6.313, 36: 7.990, 40: 9.865,
+}
+
+
+def position_weight_per_meter(pos: RebarPosition, override: float | None = None) -> float | None:
+    if override is not None:
+        return override
+    if pos.weight_per_meter and pos.weight_per_meter > 0:
+        return pos.weight_per_meter
+    return GOST_REBAR_KG_PER_M.get(pos.diameter)
+
+
 def calc_weight(count: float, length: float | None, weight_per_meter: float | None) -> float:
     """Серверный пересчёт веса: штуки × длина × вес 1 м (кг)."""
     if not count:
@@ -96,7 +112,7 @@ def position_weight(pos: RebarPosition, count: float,
     return calc_weight(
         count,
         pos.length if length is None else length,
-        pos.weight_per_meter if weight_per_meter is None else weight_per_meter,
+        position_weight_per_meter(pos, weight_per_meter),
     )
 
 

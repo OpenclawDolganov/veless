@@ -34,19 +34,19 @@ def rebar(code):
     plan.append([None, None, None, 100])
     plan.append(["РД", "Конструктив", "Элемент", "Позиция", "Ø, мм", "Марка стали", "Длина поз., м",
                  "ВЕС ИТОГО ПО РД, кг", "ВЕС ВСЕГО, кг", "Смонтировано, кг", "Изготовлено, кг"])
-    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500", 2, 100, 98, 20, 30])
-    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500", 3, 200, 197, 0, 0])
+    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500С", 2, 100, 98, 20, 30])
+    plan.append([code, "Стена", "Стена Ст1", "Д1", 12, "А500С", 3, 200, 197, 0, 0])
     install = wb.create_sheet("Ежедневный отчет")
     install.sheet_state = "hidden"
     install.append(["Дата", "День/Ночь", "Подпункт КЖ", "Конструктив", "Элемент конструктива",
                     "Позиция Арматуры", "Ø, мм", "Марка стали", "Длина поз, м", "Кол-во по позициям",
                     "Итоговая Масса, кг", "Прораб", "Примечание"])
-    install.append([date(2025, 1, 1), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500", 2, 10.1, 20])
-    install.append([date(2025, 1, 2), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500", None, 10, 50])
+    install.append([date(2025, 1, 1), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500С", 2, 10.1, 20])
+    install.append([date(2025, 1, 2), None, code, "Стена", "Стена Ст1", "Д1", 12, "A500С", None, 10, 50])
     shop = wb.create_sheet("Цех")
     shop.append(["Дата", "Раздел КЖ", "Конструктив", "Элемент конструктива", "Позиция Арматуры",
                  "Ø, мм", "Марка стали", "Длина детали, м", "Кол-во, шт", "Итоговая Масса, кг"])
-    shop.append([date(2025, 1, 1), code, "Стена", "Стена Ст1", "Д1", 12, "А500", 2, 15, 30])
+    shop.append([date(2025, 1, 1), code, "Стена", "Стена Ст1", "Д1", 12, "А500С", 2, 15, 30])
     out = BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -218,6 +218,22 @@ def body(s):
         choices = foreman.get(f"/api/reports/{report['id']}/constructions/{mat['construction_id']}/rebar").raise_for_status().json()
         s.eq("список конструкции содержит только две позиции проекта с разной длиной",
              sorted(p["length"] for p in choices["positions"]), [2, 3])
+        s.eq("позиции без веса метра получают номинальную массу Ø12 по ГОСТ",
+             [p["weight_per_meter"] for p in choices["positions"]], [0.888, 0.888])
+        report_path = f"/api/reports/{report['id']}/work-items"
+        work_type = next(w["id"] for w in get("refs/work-types", limit=100)["items"]
+                         if w["name"] == "Монтаж арматуры")
+        pos = next(p for p in choices["positions"] if p["length"] == 2)
+        payload = {"work_type_id": work_type, "album_id": aid,
+                   "construction_id": mat["construction_id"],
+                   "rebar_items": [{"position_id": pos["id"], "count": 3}]}
+        saved = foreman.post(report_path, json=payload).raise_for_status().json()["work_items"][-1]
+        s.eq("сменная работа считает массу без веса метра в запросе",
+             [saved["volume"], saved["rebar_items"][0]["weight_per_meter"]], [5.328, 0.888])
+        payload["rebar_items"][0].update(count=4, length=1.15)
+        updated = foreman.patch(f"{report_path}/{saved['id']}", json=payload).raise_for_status().json()["work_items"][-1]
+        s.eq("сменная работа пересчитывает массу при правке длины и количества", updated["volume"], 4.085)
+        foreman.delete(f"{report_path}/{saved['id']}").raise_for_status()
         s.status("чужая конструкция не найдена", foreman.get(f"/api/reports/{report['id']}/constructions/999999/rebar"), 404)
         pid = next(p["id"] for p in positions["items"] if p["installed_weight"])
         s.eq("позиция доступна для продолжения ручного ввода", isinstance(pid, int), True)
