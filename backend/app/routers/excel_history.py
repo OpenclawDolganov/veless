@@ -30,7 +30,14 @@ def workbook(file):
 def check_site(db, site_id):
     site = db.get(Site, site_id)
     if not site or not site.is_active:
-        raise HTTPException(404, "Объект не найден")
+        raise HTTPException(404, "Объект не найден или неактивен")
+
+
+@router.get("/sites")
+def import_sites(db: Db, user: Editor):
+    """Only import destinations; no project, contract or tree counters."""
+    rows = db.execute(select(Site.id, Site.name).where(Site.is_active.is_(True)).order_by(Site.id))
+    return {"items": [dict(id=site_id, name=name) for site_id, name in rows]}
 
 
 @router.post("/preview")

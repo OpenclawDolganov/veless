@@ -89,17 +89,25 @@ function Confirmed({ siteId, kind }) {
 
 export default function ExcelHistory() {
   const { toast } = useToast();
-  const sites = useLoad(() => get('/api/sites'), []);
+  const sites = useLoad(async () => {
+    const data = await get('/api/imports/history/sites');
+    if (!Array.isArray(data?.items)) throw new Error('Сервер вернул неожиданный ответ.');
+    return data.items;
+  }, []);
   const [site, setSite] = useState('');
   const [kind, setKind] = useState('concrete');
   const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState(null);
+  const [checkedBook, setCheckedBook] = useState(null);
+  const [failure, setFailure] = useState(null);
   const [accept, setAccept] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const siteId = site || sites.data?.items?.[0]?.id;
+  const choices = sites.data || [];
+  const selected = choices.find((item) => String(item.id) === site);
+  const siteId = !sites.error && (choices.length === 1 ? choices[0].id : selected?.id);
+  const preview = checkedBook && checkedBook.siteId === siteId ? checkedBook.data : null;
 
-  const reset = () => { setPreview(null); setAccept(false); };
+  const reset = () => { setCheckedBook(null); setAccept(false); setFailure(null); };
   async function run(apply) {
     setBusy(true);
     try {
@@ -112,11 +120,11 @@ export default function ExcelHistory() {
         toast(result.unchanged ? 'Эта версия уже загружена' : `Загружена версия ${result.revision}`, 'ok');
       } else {
         reset();
-        setPreview(await upload('/api/imports/history/preview', file, params));
+        setCheckedBook({ siteId, data: await upload('/api/imports/history/preview', file, params) });
       }
     } catch (e) {
       reset();
-      toast(errText(e), 'err', 9000);
+      setFailure(errText(e));
     } finally {
       setBusy(false);
     }
@@ -126,18 +134,26 @@ export default function ExcelHistory() {
       <p>Загрузите полную книгу с планом и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
         Если шифр не распознан, сначала добавьте альбом или укажите прежний шифр в его карточке.</p>
       <div className="filters">
-        <Field label="Объект">
-          <Select disabled={busy} value={siteId || ''} options={sites.data?.items || []} titleKey="name"
-            onChange={(e) => { setSite(e.target.value); reset(); }} />
-        </Field>
+        {choices.length > 1 && !sites.error && <Field label="Объект">
+          <Select disabled={busy || sites.loading} value={siteId || ''} options={choices} titleKey="name"
+            placeholder="Выберите объект" onChange={(e) => { setSite(e.target.value); reset(); }} />
+        </Field>}
         <Field label="Тип книги">
           <Select disabled={busy} value={kind} options={BOOKS} onChange={(e) => { setKind(e.target.value); reset(); }} />
         </Field>
         <Field label="Книга истории XLSX (до 12 МБ)" className="grow">
           <Input type="file" accept=".xlsx" disabled={busy} onChange={(e) => { setFile(e.target.files[0]); reset(); }} />
         </Field>
-        <Btn kind="primary" busy={busy} disabled={!siteId || !file} onClick={() => run(false)}>Проверить книгу</Btn>
+        <Btn kind="primary" busy={busy} disabled={sites.loading || !siteId || !file} onClick={() => run(false)}>Проверить книгу</Btn>
       </div>
+      {sites.loading && <p className="small muted" role="status">Проверяем доступность объекта…</p>}
+      {!sites.loading && (sites.error || !choices.length) && (
+        <Notice kind={sites.error ? 'err' : 'warn'} title={sites.error ? 'Не удалось загрузить объекты для импорта' : 'Нет активного объекта'}>
+          {sites.error ? errText(sites.error) : 'Попросите администратора проверить, что объект в приложении активен.'}{' '}
+          <Btn sm onClick={() => { reset(); sites.reload(); }}>Проверить снова</Btn>
+        </Notice>
+      )}
+      {failure && <Notice kind="err" title="Не удалось обработать книгу">{failure}</Notice>}
     </Card>
     {preview && <Card title="Предпросмотр истории" subtitle="На этом шаге данные не записываются">
       {preview.unchanged && <Notice kind="ok">Эта версия уже загружена.</Notice>}
@@ -145,7 +161,10 @@ export default function ExcelHistory() {
         Полная книга заменит только предыдущую загрузку этого типа: новых или изменённых строк {preview.added},
         удалённых или заменённых строк {preview.removed}. Данные веб‑учёта сохранятся.
       </Notice>}
-      {!preview.can_apply && <Notice kind="err">На «Своде» и в каждом непустом журнале нужна хотя бы одна строка для загрузки.</Notice>}
+      {!preview.can_apply && <Notice kind="err" title="В некоторых листах нет строк для загрузки">
+        {Object.entries(preview.streams).filter(([stream, st]) => !st.accepted && (st.read || stream.endsWith('_plan')))
+          .map(([stream]) => STREAMS[stream]).join('; ')}. Проверьте привязки и причины исключения строк ниже.
+      </Notice>}
       <Table compact rows={Object.entries(preview.streams).map(([stream, v]) => ({ stream, ...v }))} rowKey="stream" columns={[
         { key: 'stream', title: 'Данные', render: (r) => STREAMS[r.stream] },
         { key: 'dates', title: 'Период журнала', render: (r) => r.first_day ? `${r.first_day} — ${r.last_day}` : '—' },
@@ -184,7 +203,7 @@ export default function ExcelHistory() {
         ]} />
       <List key={`${preview.token}-issues`} title={`Спорные строки: ${preview.issues.length}`} rows={preview.issues}
         columns={ISSUE_COLUMNS} keyFor={rowKey} />
-      {!preview.unchanged && preview.can_apply && <>
+      {!preview.unchanged && preview.can_apply && siteId && !sites.loading && <>
         <Check checked={accept} disabled={busy} onChange={(e) => setAccept(e.target.checked)}
           label={preview.issues.length
             ? 'Сверил альбомы и секции. Подтверждаю загрузку без спорных строк'
