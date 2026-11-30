@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 import sys
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from _harness import Suite, run
 
 
@@ -18,7 +18,7 @@ def concrete(code, amount):
     fact = wb.create_sheet("Факт")
     fact.append(["Раздел", "Конструктив", "Позиция", "Работа", "Ось", "Отметка", "Класс", "Дата",
                  "День/ночь", "м3 по РД", "м3 по накладным", "Прораб", "Примечание"])
-    fact.append([code, "Стена", "Ст1", "Бетонирование", "1–2", "+0.00", "B30",
+    fact.append([code, "Стена (название в журнале)", "Ст1", "Бетонирование", "1–3", "+0.00", "B30",
                  date(2025, 1, 3), None, amount, amount + 1])
     fact.append(["НЕИЗВЕСТНЫЙ", "Стена", "Ст1", "Бетонирование", None, None, "B30",
                  date(2025, 1, 4), None, 17])
@@ -104,6 +104,11 @@ def body(s):
     s.eq("записаны только план и однозначный факт", journal()["count"], 2)
     s.eq("объём по накладным хранится отдельно", journal()["rows"][0]["details"]["delivery"], 25)
     s.eq("факт находится в правильной секции", tree()[f"section:{old['id']}"]["excel_history"]["concrete_fact"], 24)
+    s.eq("остаток в секции следует за фактом", tree()[f"section:{old['id']}"]["excel_history"]["concrete_fact_balance"], 76)
+    scopes = eng.get(f"/api/work-places/albums/{aid}").json()["excel_constructions"]
+    s.eq("ключ бетона привязывает факт к конструктиву и осям из свода",
+         [(row["name"], row["axis"], row["stats"]["concrete_fact_balance"]) for row in scopes],
+         [("Стена", "1–2", 76)])
     again = send("preview", first).json()
     s.eq("та же книга распознана", again["unchanged"], True)
     s.eq("повтор не создаёт новую версию",
@@ -132,6 +137,9 @@ def body(s):
         album = tree()[f"album:{aid}"]["excel_history"]
         s.eq("совпадающий факт не удваивается", album["concrete_fact_total"], 31)
         s.eq("пересечение сохранено как отдельная сумма", album["concrete_fact_overlap"], 27)
+        s.eq("остаток альбома учитывает веб-факт один раз", album["concrete_fact_balance"], 69)
+        scope = eng.get(f"/api/work-places/albums/{aid}").json()["excel_constructions"][0]
+        s.eq("веб-факт без распределения не приписан конструкции", scope["stats"].get("concrete_fact_balance"), None)
         s.eq("источник Excel доступен в журнале", journal()["rows"][0]["web_overlap"], True)
 
     rbook = rebar("КЖ 9902")
@@ -146,20 +154,59 @@ def body(s):
         album = tree()[f"album:{aid}"]["excel_history"]
         s.eq("массы по РД и журналам раздельно",
              [album[k] for k in ("rebar_plan", "rebar_install_total", "rebar_shop_total")], [300, 20, 30])
+        s.eq("изготовление не сокращает остаток монтажа", album["rebar_install_balance"], 280)
         rebar_rows = journal("rebar")["rows"]
         install = next(r for r in rebar_rows if r["stream"] == "rebar_install")
         s.eq("журнал сохраняет точную позицию свода и дробное количество",
              [install["details"]["plan_row"], install["details"]["quantity"]], [3, 10.1])
         s.eq("загрузка арматуры не меняет редакцию бетона", journal()["batch"]["revision"], 2)
 
-    for kind, pattern, counts in [
-        ("concrete", "Отчет по бетону*.xlsx", {"concrete_plan": 402, "concrete_fact": 531}),
-        ("rebar", "Арматура*.xlsx", {"rebar_plan": 2933, "rebar_install": 2467, "rebar_shop": 1268}),
+    third = concrete("КЖ-9901", 27)
+    book = load_workbook(BytesIO(third))
+    book["Свод"].append(["КЖ-9901", "Стена без проекта", "Ст2", "Бетонирование", None, None, "B30", None, 10])
+    book["Факт"].append(["КЖ-9901", "Стена без проекта", "Ст2", "Бетонирование", None, None, "B30",
+                         date(2025, 1, 5), None, 10])
+    book["Факт"].append(["КЖ-9901", "Стена за рамками свода", "Ст3", "Бетонирование", None, None, "B30",
+                         date(2025, 1, 6), None, 7])
+    out = BytesIO()
+    book.save(out)
+    third = out.getvalue()
+    prev = send("preview", third).json()
+    s.eq("пробелы проекта показаны в предпросмотре",
+         (prev["streams"]["concrete_plan"]["missing_plan"], prev["streams"]["concrete_fact"]["without_plan_row"]), (1, 1))
+    s.status("загружены исходные факты без проектного объёма",
+             send("apply", third, token=prev["token"], accept_issues=True, confirm_mapping=True), 200)
+    album = eng.get(f"/api/work-places/albums/{aid}").json()
+    stats = album["excel_history"]
+    s.eq("работы без проекта входят в выполнение, но не уменьшают другой проект",
+         [stats[k] for k in ("concrete_fact_total", "concrete_fact_without_plan", "concrete_fact_balance")], [48, 17, 69])
+    s.eq("по конструкции без проекта нет фиктивного остатка",
+         [(c["stats"].get("concrete_fact_balance"), c["stats"]["concrete_fact_total"])
+          for c in album["excel_constructions"] if c["mark"] in ("Ст2", "Ст3")], [(None, 10), (None, 7)])
+
+    unallocated = foreman.post("/api/facts", json={
+        "site_id": site, "section_id": new["id"], "work_type_id": wt["id"], "volume": 8,
+        "fact_date": "2025-01-06", "shift": "day",
+    })
+    if s.status("веб-факт секции без альбома", unallocated, 201):
+        stats = tree()[f"album:{aid}"]["excel_history"]
+        s.eq("объём секции нельзя назначить одному альбому автоматически",
+             [stats["concrete_fact_unallocated_overlap"], stats.get("concrete_fact_balance")], [7, None])
+
+    for kind, filename, counts, raw_amounts in [
+        ("concrete", "Бетон.xlsx", {"concrete_plan": 402, "concrete_fact": 532},
+         {"concrete_plan": 21708.795, "concrete_fact": 18178.935}),
+        ("rebar", "Арматура.xlsx", {"rebar_plan": 2933, "rebar_install": 2467, "rebar_shop": 1268},
+         {"rebar_plan": 4637124.067, "rebar_install": 1966786.908, "rebar_shop": 1033499.092}),
     ]:
-        r = send("preview", next(root.glob(pattern)).read_bytes(), kind=kind)
+        r = send("preview", (root / filename).read_bytes(), kind=kind)
         if s.status(f"исходная книга {kind} читается полностью", r, 200):
             s.eq(f"найдены листы и датированные строки {kind}",
                  {k: v["read"] for k, v in r.json()["streams"].items()}, counts)
+            s.eq(f"проект и журналы {kind} сверены с исходными суммами",
+                 {k: v["raw_amount"] for k, v in r.json()["streams"].items()}, raw_amounts)
+            s.check("несопоставленный шифр выделен отдельно",
+                    any(row["code"] == "КЖ-09" and row["reason"] == "missing" for row in r.json()["unmapped"]))
 
 
 if __name__ == "__main__":

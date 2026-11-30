@@ -56,7 +56,7 @@ def apply(site_id: int, kind: Book, token: str, request: Request, db: Db, user: 
     if summary["unchanged"]:
         return {"revision": batch.revision, "unchanged": True}
     if not summary["can_apply"]:
-        raise HTTPException(422, "Для каждой вкладки нужна хотя бы одна однозначно сопоставленная строка")
+        raise HTTPException(422, "На «Своде» и в каждом непустом журнале нужна хотя бы одна строка для загрузки")
     if not confirm_mapping:
         raise HTTPException(422, "Подтвердите соответствие шифров альбомам и секциям")
     if summary["issues"] and not accept_issues:
@@ -78,7 +78,7 @@ def apply(site_id: int, kind: Book, token: str, request: Request, db: Db, user: 
         db.add(ExcelHistoryRow(
             batch_id=batch.id, album_id=row["album_id"], stream=row["stream"], sheet=row["sheet"],
             row_no=row["row_no"], record_date=date.fromisoformat(v["day"]) if v["day"] else None,
-            amount=v[BOOKS[kind][row["stream"]].amount], details=v | {"plan_row": row.get("plan_row")},
+            amount=v[BOOKS[kind][row["stream"]].amount] or 0, details=v | {"plan_row": row.get("plan_row")},
         ))
     write_audit(db, action="excel_history_apply", user=user, request=request, entity="excel_history",
                 entity_id=batch.id, detail={"site_id": site_id, "kind": kind, "revision": batch.revision,

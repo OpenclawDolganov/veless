@@ -15,26 +15,83 @@ import AlbumImport from '../components/AlbumImport';
 import { ConstructionForm, ConstructionList, ConstructionSelect } from '../components/AlbumConstructions';
 
 const nodeKey = (n) => `${n.type}:${n.id}`;
+const HISTORY_MATERIALS = [
+  { id: 'concrete_fact', name: 'Бетон уложен', unit: 'м³', plan: 'concrete_plan' },
+  { id: 'rebar_install', name: 'Арматура смонтирована', unit: 'кг', plan: 'rebar_plan' },
+  { id: 'rebar_shop', name: 'Арматура изготовлена', unit: 'кг' },
+];
+const historyAmount = (amount, unit) => amount == null ? '—' : `${nf(amount, 3)} ${unit}`;
+const historyPlan = (stats, plan, unit) => plan && stats[plan + '_missing']
+  ? <>{historyAmount(stats[plan], unit)} <span className="tiny muted">· неполный</span></>
+  : historyAmount(stats[plan], unit);
+const historyBalance = (value, unit) => value < 0
+  ? `Сверх плана: ${historyAmount(-value, unit)}` : historyAmount(value, unit);
+const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overlap']
+  ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
 function MaterialHistory({ stats, compact = false }) {
   if (!stats) return null;
-  const materials = [
-    { id: 'concrete_fact', name: 'Бетон уложен', unit: 'м³', plan: 'concrete_plan' },
-    { id: 'rebar_install', name: 'Арматура смонтирована', unit: 'кг', plan: 'rebar_plan' },
-    { id: 'rebar_shop', name: 'Арматура изготовлена', unit: 'кг' },
-  ].filter(({ id, plan }) => stats[id] != null || stats[plan] != null || stats[id + '_web']);
-  if (compact) return <span className="tiny muted">С учётом Excel: {materials.map(({ id, name, unit }) =>
-    `${name.toLowerCase()} ${nf(stats[id + '_total'], 2)} ${unit}`).join(' · ')}</span>;
-  const sum = (id, unit) => stats[id] == null ? '—' : `${nf(stats[id], 2)} ${unit}`;
-  return <Card title="Прогресс с учётом истории Excel" subtitle="Веб‑факты, привязанные к этому альбому, имеют приоритет при пересечении.">
+  const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
+    stats[id] != null || stats[plan] != null || stats[plan + '_missing'] || stats[id + '_web']);
+  if (compact) return <span className="tiny muted">С учётом Excel: {materials.map(({ id, name, unit, plan }, i) =>
+    <React.Fragment key={id}>{i > 0 && ' · '}{name.toLowerCase()} {historyAmount(stats[id + '_total'], unit)}
+      {plan && <> · проект {historyPlan(stats, plan, unit)} · остаток: {albumHistoryBalance(stats, id, unit)}</>}
+    </React.Fragment>)}</span>;
+  const sum = (id, unit) => historyAmount(stats[id], unit);
+  return <Card title="Прогресс с учётом истории Excel"
+    subtitle="При совпадении даты и места учтён веб-факт. Остаток рассчитан по известному проектному объёму.">
     <Table compact rows={materials} columns={[
       { key: 'name', title: 'Показатель' },
-      { key: 'plan', title: 'План Excel', render: (r) => sum(r.plan, r.unit) },
+      { key: 'plan', title: 'Проект по РД', render: (r) => historyPlan(stats, r.plan, r.unit) },
       { key: 'excel', title: 'История Excel', render: (r) => sum(r.id, r.unit) },
-      { key: 'overlap', title: 'Пересечение', render: (r) => sum(r.id + '_overlap', r.unit) },
-      { key: 'web', title: 'Веб‑учёт', render: (r) => sum(r.id + '_web', r.unit) },
-      { key: 'total', title: 'Всего', render: (r) => sum(r.id + '_total', r.unit) },
+      { key: 'overlap', title: 'Пересечение с вебом', render: (r) => sum(r.id + '_overlap', r.unit) },
+      { key: 'web', title: 'Веб-учёт', render: (r) => sum(r.id + '_web', r.unit) },
+      { key: 'total', title: 'Выполнено всего', render: (r) => sum(r.id + '_total', r.unit) },
+      { key: 'unplanned', title: 'Из Excel без проекта', render: (r) => sum(r.id + '_without_plan', r.unit) },
+      { key: 'balance', title: 'Остаток', render: (r) => albumHistoryBalance(stats, r.id, r.unit) },
     ]} />
+  </Card>;
+}
+
+function WorkbookConstructions({ rows }) {
+  const [kind, setKind] = useState(rows[0].kind);
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const { id, unit, plan } = HISTORY_MATERIALS[kind === 'concrete' ? 0 : 1];
+  const filtered = rows.filter((r) => r.kind === kind && [r.name, r.mark, r.axis, r.level].join(' ')
+    .toLowerCase().includes(query.trim().toLowerCase()));
+  const totalPages = Math.ceil(filtered.length / 30);
+  return <Card title="Конструкции из Excel"
+    subtitle="Разбивка показывает историю из книги. Если её заменил веб-факт, остаток по конструкции не рассчитывается.">
+    <div className="filters">
+      <Field label="Книга">
+        <Select value={kind} options={[{ id: 'concrete', title: 'Бетон' }, { id: 'rebar', title: 'Арматура' }]
+          .filter((option) => rows.some((row) => row.kind === option.id))}
+          onChange={(e) => { setKind(e.target.value); setPage(0); }} />
+      </Field>
+      <Field label="Поиск по конструкции">
+        <Input value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
+      </Field>
+    </div>
+    <Table compact rows={filtered.slice(page * 30, page * 30 + 30)} rowKey={(r) => JSON.stringify(r.id)}
+      empty="Конструкции не найдены" columns={[
+        { key: 'name', title: 'Конструктив' },
+        { key: 'mark', title: kind === 'concrete' ? 'Позиция' : 'Элемент' },
+        ...(kind === 'concrete' ? [{ key: 'axis', title: 'Оси' }, { key: 'level', title: 'Отметка' }] : []),
+        { key: 'plan', title: 'Проект по РД', render: (r) => historyPlan(r.stats, plan, unit) },
+        { key: 'fact', title: kind === 'concrete' ? 'Уложено по Excel' : 'Смонтировано по Excel',
+          render: (r) => historyAmount(r.stats[id] ?? 0, unit) },
+        ...(kind === 'rebar' ? [{ key: 'shop', title: 'Изготовлено по Excel',
+          render: (r) => historyAmount(r.stats.rebar_shop ?? 0, unit) }] : []),
+        { key: 'without', title: 'Выполнено без проекта', render: (r) => historyAmount(r.stats[id + '_without_plan'], unit) },
+        { key: 'balance', title: 'Остаток', render: (r) => r.stats[id + '_overlap'] ? 'Пересечение с вебом'
+          : historyBalance(r.stats[id + '_balance'], unit) },
+      ]} />
+    {totalPages > 1 && <div className="btn-row">
+      <Btn sm disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</Btn>
+      <span>Страница {page + 1} из {totalPages}</span>
+      <Btn sm disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Далее</Btn>
+    </div>}
   </Card>;
 }
 
@@ -312,8 +369,10 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn kind={tab === 'materials' ? 'primary' : 'ghost'} onClick={() => setTab('materials')}>Материалы</Btn>
           <Btn kind={tab === 'constructions' ? 'primary' : 'ghost'}
             onClick={() => setTab('constructions')}>Конструкции</Btn>
+          {d.excel_constructions?.length > 0 && <Btn kind={tab === 'excel' ? 'primary' : 'ghost'}
+            onClick={() => setTab('excel')}>Конструкции из Excel</Btn>}
         </div>
-        {canEdit && d.is_active && <div className="btn-row">
+        {canEdit && d.is_active && tab !== 'excel' && <div className="btn-row">
           {tab === 'constructions' ? <>
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
@@ -324,7 +383,8 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
         </div>}
       </div>
-      {tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
+      {tab === 'excel' ? <WorkbookConstructions rows={d.excel_constructions} />
+        : tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
         onEdit={setConstructionForm} onDelete={(r) =>
           mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
         : tab === 'works' ? <>

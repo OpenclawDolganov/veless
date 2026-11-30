@@ -26,6 +26,7 @@ class Sheet:
     identity: tuple[str, ...]
     amount: str
     plan: bool = False
+    optional: tuple[tuple[str, str], ...] = ()
 
 
 CONCRETE = dict(construct="Конструктив", position="Позиция", work="Работа",
@@ -40,7 +41,8 @@ BOOKS = {
                                            declared="Выполнение_м3"), C_KEY, "plan", True),
         "concrete_fact": Sheet("Факт", dict(code="Раздел", **CONCRETE, day="Дата", shift="День/ночь",
                                            volume="м3 по РД", delivery="м3 по накладным",
-                                           foreman="Прораб", note="Примечание"), C_KEY, "volume"),
+                                           foreman="Прораб", note="Примечание"), C_KEY, "volume",
+                               optional=(("delivery_grade", "Класс_накл"), ("tickets", "Номера паспортов"))),
     },
     "rebar": {
         "rebar_plan": Sheet("Свод", dict(code="РД", **REBAR, length="Длина поз., м",
@@ -59,6 +61,8 @@ BOOKS = {
 
 NUMBERS = {"diameter", "length", "plan", "calculated", "declared", "installed", "made",
            "volume", "delivery", "mass", "quantity"}
+PLAN_BY_FACT = {"concrete_fact": "concrete_plan", "rebar_install": "rebar_plan",
+                "rebar_shop": "rebar_plan"}
 
 
 def clean(value):
@@ -119,12 +123,15 @@ def read_book(data, kind):
             if not all(norm(label) in headers for label in spec.fields.values()):
                 raise HTTPException(422, f"Не найдены колонки формата отчёта на листе «{spec.name}»")
             columns = {key: headers[norm(label)] for key, label in spec.fields.items()}
+            columns.update({key: headers[norm(label)] for key, label in spec.optional if norm(label) in headers})
             output = []
             for row_no, row in rows:
                 if row_no > 20000:
                     raise HTTPException(422, f"Слишком много строк на листе «{spec.name}»")
                 raw = {key: row[index] for key, index in columns.items()}
                 if not any(value not in (None, "") for value in raw.values()):
+                    continue
+                if not spec.plan and not any(v not in (None, "") for k, v in raw.items() if k != "day"):
                     continue
                 if spec.plan and not any(raw.get(k) for k in ("code", "position", "construct")):
                     continue
@@ -133,7 +140,8 @@ def read_book(data, kind):
                 values["day"] = (day.date() if isinstance(day, datetime) else day).isoformat() if isinstance(day, date) else None
                 if "grade" in values and kind == "rebar":
                     values["grade"] = values["grade"].upper().replace("A", "А")
-                output.append(dict(stream=stream, sheet=ws.title, row_no=row_no, values=values))
+                output.append(dict(stream=stream, sheet=ws.title, row_no=row_no, values=values,
+                                   blank_amount=raw[spec.amount] in (None, "")))
             result[stream] = output
     except HTTPException:
         raise
@@ -177,6 +185,7 @@ def prepare(db, site_id, kind, data):
     accepted = []
     plan = defaultdict(list)
     stats = {}
+    unmapped = Counter()
 
     def issue(row, message):
         issues.append({k: row[k] for k in ("stream", "sheet", "row_no")} | {
@@ -191,16 +200,26 @@ def prepare(db, site_id, kind, data):
             v = row["values"]
             targets = aliases.get(code_key(v["code"]), set())
             if len(targets) != 1:
-                issue(row, "Несколько альбомов с этим шифром" if targets else "Шифр не найден в дереве объекта")
+                if v["code"]:
+                    unmapped[(v["code"], "ambiguous" if targets else "missing")] += 1
+                issue(row, "Несколько альбомов с этим шифром" if targets else
+                      "Шифр не найден в дереве объекта" if v["code"] else "Шифр альбома не указан")
                 continue
             aid = next(iter(targets))
             if not active_branch(albums[aid]):
+                unmapped[(v["code"], "inactive")] += 1
                 issue(row, "У альбома нет действующей ветки с секцией")
                 continue
-            if v[spec.amount] is None or v[spec.amount] < 0 or (not spec.plan and not v["day"]):
+            amount = v[spec.amount]
+            if ((amount is None and not (spec.plan and row["blank_amount"])) or
+                (amount is not None and amount < 0) or (not spec.plan and not v["day"])):
                 issue(row, "Нет корректной даты или числового объёма / массы")
                 continue
-            if not all(x not in ("", None) for x in identity(v, spec.identity)):
+            required = tuple(k for k in spec.identity if k != "element")
+            if kind == "concrete" and not spec.plan and v["construct"]:
+                # A dated volume with its own construction can be retained even without a plan key.
+                required = ()
+            if not all(x not in ("", None) for x in identity(v, required)):
                 issue(row, "Недостаточно полей для однозначной позиции")
                 continue
             row["album_id"] = aid
@@ -231,17 +250,21 @@ def prepare(db, site_id, kind, data):
         for row in rows:
             v = row["values"]
             matches = plan[(row["album_id"], identity(v, spec.identity))]
-            if matches and (kind == "concrete" or len(matches) > 1):
+            if len(matches) > 1:
                 fields = ("construct", "axis", "level") if kind == "concrete" else ("length",)
                 fields = tuple(f for f in fields if v.get(f) not in (None, ""))
                 matches = [r for r in matches if all(
                     r["values"][f] in (None, "") or identity(v, (f,)) == identity(r["values"], (f,))
                     for f in fields)]
-            if len(matches) != 1 or matches[0].get("duplicate"):
-                issue(row, "Позиция отсутствует в подходящих строках «Свода»"
-                      if not matches else "Несколько подходящих позиций в «Своде»")
+            if (not matches and not v["construct"]) or len(matches) > 1 or (
+                matches and matches[0].get("duplicate")
+            ):
+                issue(row, "Несколько подходящих позиций в «Своде»" if matches else
+                      "Нет позиции «Свода» и собственного конструктива")
                 continue
-            row["plan_row"] = matches[0]["row_no"]
+            # Concrete's workbook key does not include axes, levels or the construction label.
+            # If there is no matching plan row, keep the dated operation under its own label.
+            row["plan_row"] = matches[0]["row_no"] if matches else None
             accepted.append(row)
     edition = db.scalar(select(ExcelHistoryBatch).where(ExcelHistoryBatch.site_id == site_id,
                                                          ExcelHistoryBatch.kind == kind))
@@ -255,8 +278,12 @@ def prepare(db, site_id, kind, data):
     excluded_by_web = []
     for row in accepted:
         stream, v, aid = row["stream"], row["values"], row["album_id"]
-        amount = v[specs[stream].amount]
+        amount = v[specs[stream].amount] or 0
         stats[stream]["accepted"] = stats[stream].get("accepted", 0) + 1
+        if specs[stream].plan and v["plan"] is None:
+            stats[stream]["missing_plan"] = stats[stream].get("missing_plan", 0) + 1
+        if not specs[stream].plan and row["plan_row"] is None:
+            stats[stream]["without_plan_row"] = stats[stream].get("without_plan_row", 0) + 1
         if v["day"] and overlaps_web(skips, stream, date.fromisoformat(v["day"]), albums[aid]):
             overlaps[stream] += 1
             overlap_amounts[stream] += amount
@@ -288,7 +315,7 @@ def prepare(db, site_id, kind, data):
                          [(aid, albums[aid].section_id, albums[aid].name, branches[aid])
                           for aid in sorted({r["album_id"] for r in accepted})],
                          accepted, issues, excluded_by_web])
-    unchanged = bool(edition and edition.digest == checksum and edition.issues == issues and
+    unchanged = bool(edition and edition.digest == checksum and edition.issues == issues and before == after and
                      {(r.album_id, r.stream, r.row_no, r.details.get("plan_row")) for r in previous} ==
                      {(r["album_id"], r["stream"], r["row_no"], r.get("plan_row")) for r in accepted})
     summary = {
@@ -300,7 +327,10 @@ def prepare(db, site_id, kind, data):
                      "name": albums[aid].name, "path": branches[aid], "rows": count,
                      "former": code_key(code) != code_key(albums[aid].code)}
                     for (code, aid), count in sorted(mapping.items())],
-        "can_apply": all(st["accepted"] > 0 for st in stats.values()),
+        "can_apply": all(st["accepted"] > 0 or (not specs[stream].plan and not st["read"])
+                         for stream, st in stats.items()),
+        "unmapped": [{"code": code, "reason": reason, "rows": count}
+                     for (code, reason), count in sorted(unmapped.items())],
         "groups": [{"album_id": a, "path": branches[a], "stream": s, "month": m,
                     "amount": round(v, 3)} for (a, s, m), v in sorted(group_totals.items())],
     }
@@ -357,7 +387,19 @@ def overlaps_web(activity, stream, day, album):
     return False
 
 
-def history_totals(db, site_id, albums):
+def add_history(stats, row, overlap, position):
+    stream = row.stream
+    if stream.endswith("_plan") and row.details.get("plan") is None:
+        stats[stream + "_missing"] += 1
+        return
+    stats[stream] += row.amount
+    if overlap:
+        stats[stream + "_overlap"] += row.amount
+    elif row.record_date and (position is None or position.details.get("plan") is None):
+        stats[stream + "_without_plan"] += row.amount
+
+
+def history_totals(db, site_id, albums, constructions=None):
     """Rollups use current album parents, even after a move in the tree."""
     by_id = {a.id: a for a in albums if active_branch(a)}
     if not by_id:
@@ -367,17 +409,58 @@ def history_totals(db, site_id, albums):
         return {}
     activity = web_activity(db, site_id, by_id)
     totals = defaultdict(lambda: defaultdict(float))
+    positions = {(row.batch_id, row.row_no): row for row in rows if row.stream.endswith("_plan")}
+    scopes = {}
     for row in rows:
+        position = positions.get((row.batch_id, row.details.get("plan_row")))
+        overlap = row.record_date and overlaps_web(activity, row.stream, row.record_date, by_id[row.album_id])
         stats = totals[row.album_id]
-        stats[row.stream] += row.amount
-        if row.record_date and overlaps_web(activity, row.stream, row.record_date, by_id[row.album_id]):
-            stats[row.stream + "_overlap"] += row.amount
+        add_history(stats, row, overlap, position)
+        if overlap and row.amount and not any(
+            aid == row.album_id for aid, _sid, _zid in activity[(row.stream, row.record_date)]
+        ):
+            stats[row.stream + "_unallocated_overlap"] += row.amount
+        if constructions is not None:
+            kind = row.stream.split("_", 1)[0]
+            details = position.details if position else row.details
+            construct, mark = details["construct"], details["position" if kind == "concrete" else "element"]
+            axis, level = (details["axis"], details["level"]) if kind == "concrete" else ("", "")
+            key = (row.album_id, kind, norm(construct), norm(mark), norm(axis), norm(level))
+            scope = scopes.setdefault(key, (construct, mark, axis, level, defaultdict(float)))
+            add_history(scope[-1], row, overlap, position)
+    if constructions is not None:
+        for key, (construct, mark, axis, level, amounts) in sorted(scopes.items()):
+            stats = {k: round(v, 3) for k, v in amounts.items()}
+            for stream in PLAN_BY_FACT:
+                if stream in stats:
+                    stats[stream + "_total"] = round(stats[stream] - stats.get(stream + "_overlap", 0), 3)
+            add_balances(stats, scoped=True)
+            constructions.append({"id": key, "kind": key[1], "name": construct, "mark": mark,
+                                  "axis": axis, "level": level, "stats": stats})
     return {aid: {stream: round(value, 3) for stream, value in stats.items()} for aid, stats in totals.items()}
 
 
-def tree_history(db, site_id, albums):
+def add_balances(stats, *, scoped=False):
+    for stream in ("concrete_fact", "rebar_install"):
+        plan = PLAN_BY_FACT[stream]
+        if plan in stats and not stats.get(stream + "_unallocated_overlap") and not (
+            scoped and stats.get(stream + "_overlap")
+        ):
+            # History without a known plan does not consume a different planned position.
+            done = stats.get(stream + "_total", 0) - stats.get(stream + "_without_plan", 0)
+            stats[stream + "_balance"] = round(stats[plan] - done, 3)
+
+
+def rollup_history(items):
+    if not any(x.get("has_history") for x in items):
+        return None
+    keys = set().union(*(x.keys() for x in items)) - {"has_history"}
+    return {k: round(sum(x.get(k, 0) for x in items), 3) for k in keys} | {"has_history": True}
+
+
+def tree_history(db, site_id, albums, constructions=None):
     """Include native volumes separately, and exclude historical overlap from the total."""
-    totals = history_totals(db, site_id, albums)
+    totals = history_totals(db, site_id, albums, constructions)
     if not totals:
         return {}
     from sqlalchemy import func
@@ -403,4 +486,6 @@ def tree_history(db, site_id, albums):
             web = by_album.get(aid) or 0
             stats[stream + "_web"] = round(web, 3)
             stats[stream + "_total"] = round(web + stats.get(stream, 0) - stats.get(stream + "_overlap", 0), 3)
+    for stats in result.values():
+        add_balances(stats)
     return result

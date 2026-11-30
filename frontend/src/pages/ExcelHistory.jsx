@@ -4,7 +4,11 @@ import { errText, get, nf, upload } from '../api';
 import { useLoad, useToast } from '../store';
 import { Btn, Card, Check, Field, Input, Notice, Select, Table } from '../components/ui';
 
-const BOOKS = [{ id: 'concrete', title: 'Отчёт по бетону' }, { id: 'rebar', title: 'Арматура' }];
+const BOOKS = [{ id: 'concrete', title: 'Бетон' }, { id: 'rebar', title: 'Арматура' }];
+const UNMAPPED = {
+  missing: 'Нет в дереве объекта', ambiguous: 'Шифр указан у нескольких альбомов',
+  inactive: 'Нет действующей секции или ветки',
+};
 const STREAMS = {
   concrete_plan: 'Бетон: проект по РД',
   concrete_fact: 'Бетон: уложено по РД',
@@ -70,10 +74,12 @@ function Confirmed({ siteId, kind }) {
       { key: 'date', title: 'Дата' },
       { key: 'path', title: 'Место в дереве' },
       { key: 'position', title: 'Позиция', render: (r) => r.details.position },
-      { key: 'amount', title: 'Объём / масса', render: (r) => volume(r.amount, r.stream) },
+      { key: 'amount', title: 'Объём / масса', render: (r) => r.stream.endsWith('_plan') && r.details.plan == null
+        ? 'Проект не указан' : volume(r.amount, r.stream) },
       { key: 'delivery', title: 'По накладным', render: (r) => volume(r.details.delivery, r.stream) },
       { key: 'status', title: 'В своде дерева', render: (r) =>
-        !r.active ? 'Ветка неактивна' : r.web_overlap ? 'Пересечение с веб‑учётом' : 'Учтено' },
+        !r.active ? 'Ветка неактивна' : r.web_overlap ? 'Пересечение с веб‑учётом'
+          : r.date && r.details.plan_row == null ? 'Учтено без строки «Свода»' : 'Учтено' },
     ]} />
     {count > 50 && <Pages page={page} pages={Math.ceil(count / 50)} setPage={setPage} />}
     <List title={`Исключено при загрузке: ${batch.issues.length}`} rows={batch.issues}
@@ -139,7 +145,7 @@ export default function ExcelHistory() {
         Полная книга заменит только предыдущую загрузку этого типа: новых или изменённых строк {preview.added},
         удалённых или заменённых строк {preview.removed}. Данные веб‑учёта сохранятся.
       </Notice>}
-      {!preview.can_apply && <Notice kind="err">На каждом листе должна быть хотя бы одна однозначно сопоставленная строка.</Notice>}
+      {!preview.can_apply && <Notice kind="err">На «Своде» и в каждом непустом журнале нужна хотя бы одна строка для загрузки.</Notice>}
       <Table compact rows={Object.entries(preview.streams).map(([stream, v]) => ({ stream, ...v }))} rowKey="stream" columns={[
         { key: 'stream', title: 'Данные', render: (r) => STREAMS[r.stream] },
         { key: 'dates', title: 'Период журнала', render: (r) => r.first_day ? `${r.first_day} — ${r.last_day}` : '—' },
@@ -147,9 +153,21 @@ export default function ExcelHistory() {
         { key: 'raw_amount', title: 'В файле', render: (r) => volume(r.raw_amount, r.stream) },
         { key: 'declared', title: 'Итог «Свода»', render: (r) => volume(preview.declared[r.stream], r.stream) },
         { key: 'amount', title: 'Готово к загрузке', render: (r) => volume(r.amount, r.stream) },
+        { key: 'missing_plan', title: 'Пробелы в проекте', render: (r) => r.missing_plan
+          ? `Без объёма: ${r.missing_plan}` : r.without_plan_row ? `Факт без строки «Свода»: ${r.without_plan_row}` : '—' },
         { key: 'overlap', title: 'Пересечения с вебом', render: (r) =>
           r.web_overlap ? `${r.web_overlap} строк · ${volume(r.overlap_amount, r.stream)}` : '—' },
       ]} />
+      {preview.unmapped?.length > 0 && <>
+        <Notice kind="warn">Добавьте недостающие альбомы в нужные секции <Link to="/structure">дерева объекта</Link>
+          или укажите прежний шифр. Затем проверьте книгу снова.</Notice>
+        <List key={`${preview.token}-unmapped`} title="Шифры без привязки" rows={preview.unmapped}
+          keyFor={(r) => r.code} columns={[
+            { key: 'code', title: 'Шифр' },
+            { key: 'reason', title: 'Причина', render: (r) => UNMAPPED[r.reason] },
+            { key: 'rows', title: 'Строк' },
+          ]} />
+      </>}
       <List key={`${preview.token}-mapping`} title="Проверьте соответствие шифров альбомам и секциям" rows={preview.mapping}
         keyFor={(r) => `${r.code}:${r.album_id}`} columns={[
           { key: 'code', title: 'Шифр из книги', render: (r) => r.former ? `${r.code} (прежний)` : r.code },
@@ -176,7 +194,8 @@ export default function ExcelHistory() {
         </div>
       </>}
       <p className="small muted">При совпадении даты и места в итог дерева попадает веб‑факт.
-        Строка Excel остаётся доступна в журнале с отметкой о пересечении.</p>
+        Строка Excel остаётся в журнале. После загрузки проект, выполнение и остаток можно посмотреть
+        в <Link to="/structure">дереве объекта</Link>, а детализацию — в карточке альбома.</p>
     </Card>}
     {siteId && <Confirmed key={`${siteId}-${kind}-${refresh}`} siteId={siteId} kind={kind} />}
   </>;
