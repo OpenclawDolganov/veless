@@ -132,6 +132,8 @@ def body(s: Suite) -> None:
             list(range(1, N_WORKS + 1)) == [int(x) for x in nums[:N_WORKS]], str(nums[:16]))
     # подпозиции: штуки → кг
     if rebar_item:
+        s.eq("единица объёма арматуры в XLSX", next(row[3].value for row in ws.iter_rows()
+             if row[0].value == rebar_item["no"]), "кг")
         label = rebar_item["rebar_items"][0]["label"]
         s.check("подпозиция-деталь попала в форму", any(label in t for t in text), label)
         s.check("в детали есть килограммы и штуки", "кг" in label and "шт" in label, label)

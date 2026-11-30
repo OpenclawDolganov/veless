@@ -188,12 +188,12 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
             onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key, construction_id:
               Number(p.inherits_place ? reportAlbumId : p.album_id) === Number(key ? place.album_id : reportAlbumId) ? p.construction_id : "" }))} />
         </Field>
-        <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
+        <Field label={`Объём${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
         {/* Поля «Зона», «Плановый объём», «Статус», «Часы на работу (нормо-часы)»
             из формы убраны: статус — по умолчанию «В работе», зона/план/часы
-            определяются сервером и матрицей «люди × работы». */}
+            задаются сервером; фактические часы берутся из матрицы «люди × работы». */}
         <Field label=" ">
           <Check label="Скрытые работы" checked={!!f.is_hidden}
             onChange={(e) => set('is_hidden', e.target.checked)} />
@@ -914,8 +914,7 @@ export default function DailyReport() {
           ].filter(Boolean)} rows={data.work_items} empty="Работ за смену пока нет" />
           {!!data.work_items.length && (
             <div className="muted small" style={{ marginTop: 8 }}>
-              Итого: {data.totals.works} работ · часы по работам {nf(data.totals.work_hours, 1)} ·
-              матрица «люди × работы» {nf(data.totals.matrix_hours, 1)} ч ·
+              Итого: {data.totals.works} работ · часы исполнителей по работам {nf(data.totals.matrix_hours, 1)} ч ·
               отклонений {data.totals.deviations}
             </div>
           )}

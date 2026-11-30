@@ -215,7 +215,7 @@ export default function ReportDetail() {
             </div>
           ) },
           { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
-          { key: 'hours', title: 'Часы', num: true, render: (r) => nf(r.hours, 1) },
+          { key: 'hours_total', title: 'Часы исполнителей', num: true, render: (r) => nf(r.hours_total, 1) },
           { key: 'workers', title: 'Исполнители', render: (r) => (r.workers.length
             ? <span className="tiny">{r.workers.map((w) => `${w.full_name} (${nf(w.hours, 1)}ч)`).join(', ')}</span> : '—') },
           { key: 'rebar_total_kg', title: 'Арматура, кг', num: true, render: (r) => (r.rebar_total_kg ? nf(r.rebar_total_kg, 1) : '—') },
