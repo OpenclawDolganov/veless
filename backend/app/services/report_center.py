@@ -678,9 +678,20 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
 
     d1, d2 = period(filters)
     if code == "rebar_registry":
+        from .rebar import rebar_view
+        from .work_location import zone_branch
+
         out = []
-        q = select(RebarPosition).where(RebarPosition.is_active.is_(True))
-        for p in db.scalars(scoped(q, db, RebarPosition, **_branch(filters), use_album_parent=True)).all():
+        branch = _branch(filters)
+        album_id = int(branch["album_id"]) if branch.get("album_id") else None
+        section_id = int(branch["section_id"]) if branch.get("section_id") else None
+        zones = set(zone_branch(db, int(branch["zone_id"]))) if branch.get("zone_id") else None
+        for p in rebar_view(db):
+            section = section_for(p)
+            if ((album_id and p.album_id != album_id)
+                    or (section_id and (not section or section.id != section_id))
+                    or (zones is not None and (not section or section.zone_id not in zones))):
+                continue
             out.append({
                 "Альбом РД": p.album.code if p.album else p.album_code or "",
                 "Секция": section_for(p).name if section_for(p) else "",

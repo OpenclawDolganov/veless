@@ -22,9 +22,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import parse_date, report_brief
 from ..models import (
-    ConcreteStructure,
     DrawingAlbum,
-    RebarPosition,
     Section,
     ShiftReport,
     ShopRecord,
@@ -35,7 +33,8 @@ from ..models import (
     WorkType,
 )
 from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_roles
-from ..services.rebar import rebar_kpi
+from ..services.concrete import concrete_view
+from ..services.rebar import rebar_kpi, rebar_view
 from ..services.report_center import DAY_SHIFT_DEADLINE, NIGHT_SHIFT_DEADLINE
 
 router = APIRouter(tags=["dashboard"])
@@ -122,10 +121,11 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
     missing = [f.full_name for f in foremen if f.id not in {r.foreman_id for r in today_reports}]
 
     rb = rebar_kpi(db)
+    concrete_rows, _ = concrete_view(db)
     concrete = {
-        "structures": db.scalar(select(func.count(ConcreteStructure.id))) or 0,
-        "volume": round(float(db.scalar(select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))) or 0), 1),
-        "poured": round(float(db.scalar(select(func.coalesce(func.sum(ConcreteStructure.poured_volume), 0.0))) or 0), 1),
+        "structures": len(concrete_rows),
+        "volume": round(sum(c.volume or 0 for c in concrete_rows), 1),
+        "poured": round(sum(c.poured_volume or 0 for c in concrete_rows), 1),
     }
     concrete["percent"] = round(concrete["poured"] / concrete["volume"] * 100, 1) if concrete["volume"] else 0.0
 
@@ -223,18 +223,23 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
         })
     by_type.sort(key=lambda x: -(x["fact"] or 0))
 
+    from collections import defaultdict
+
+    rebar_by_album = defaultdict(list)
+    concrete_by_album = defaultdict(list)
+    for p in rebar_view(db):
+        rebar_by_album[p.album_id].append(p)
+    for c in concrete_view(db)[0]:
+        concrete_by_album[c.album_id].append(c)
     albums = []
     for a in db.scalars(select(DrawingAlbum).order_by(DrawingAlbum.code)).all():
-        planned = float(db.scalar(select(func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
-                                   .where(RebarPosition.album_id == a.id)) or 0)
-        man = float(db.scalar(select(func.coalesce(func.sum(RebarPosition.manufactured_weight), 0.0))
-                                    .where(RebarPosition.album_id == a.id)) or 0)
-        inst = float(db.scalar(select(func.coalesce(func.sum(RebarPosition.installed_weight), 0.0))
-                                     .where(RebarPosition.album_id == a.id)) or 0)
-        concrete = float(db.scalar(select(func.coalesce(func.sum(ConcreteStructure.volume), 0.0))
-                                       .where(ConcreteStructure.album_id == a.id)) or 0)
-        poured = float(db.scalar(select(func.coalesce(func.sum(ConcreteStructure.poured_volume), 0.0))
-                                       .where(ConcreteStructure.album_id == a.id)) or 0)
+        rb = rebar_by_album[a.id]
+        cs = concrete_by_album[a.id]
+        planned = sum(p.planned_weight or 0 for p in rb)
+        man = sum(p.manufactured_weight or 0 for p in rb)
+        inst = sum(p.installed_weight or 0 for p in rb)
+        concrete = sum(c.volume or 0 for c in cs)
+        poured = sum(c.poured_volume or 0 for c in cs)
         albums.append({
             "album": a.code, "name": a.name, "section": a.section.name if a.section else None,
             "rebar_planned": round(planned, 1), "rebar_manufactured": round(man, 1),

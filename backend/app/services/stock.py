@@ -19,11 +19,9 @@ from sqlalchemy.orm import Session
 
 from ..models import (
     DrawingAlbum,
-    FactRebarItem,
     RebarPosition,
     Section,
     ShopRecord,
-    WorkFact,
 )
 from .work_location import place_path, scoped, section_for
 
@@ -85,14 +83,15 @@ def _manufactured(db: Session, position_ids: Iterable[int] | None = None) -> dic
 
 def _installed(db: Session, position_ids: Iterable[int] | None = None) -> dict[int, tuple[float, float]]:
     """position_id → (шт, кг) смонтировано линией (факты армирования)."""
-    q = (
-        select(FactRebarItem.position_id, func.coalesce(func.sum(FactRebarItem.count), 0.0),
-               func.coalesce(func.sum(FactRebarItem.weight), 0.0))
-        .join(WorkFact, WorkFact.id == FactRebarItem.fact_id)
-        .where(FactRebarItem.position_id.is_not(None))
-        .group_by(FactRebarItem.position_id)
-    )
-    return {int(pid): (float(c or 0), float(w or 0)) for pid, c, w in db.execute(q).all()}
+    from .rebar import rebar_install_rows
+
+    selected = set(position_ids) if position_ids is not None else None
+    totals = {}
+    for pid, _, _, weight, count in rebar_install_rows(db):
+        if pid is not None and (selected is None or pid in selected):
+            pieces, mass = totals.get(pid, (0.0, 0.0))
+            totals[pid] = (pieces + count, mass + weight)
+    return totals
 
 
 def _positions(db: Session, filters: dict) -> list[RebarPosition]:

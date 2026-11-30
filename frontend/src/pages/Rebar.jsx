@@ -73,7 +73,7 @@ function SvodTab() {
         <Kpi label="Смонтировано, кг" value={nf(k.installed, 1)} kind="ok" />
         <Kpi label="Остаток на складе, кг" value={nf(k.remaining, 1)} kind="warn"
           sub="изготовлено − смонтировано" />
-        <Kpi label="Готовность монтажа" value={`${nf(k.readiness, 2)} %`} sub="смонтировано / изготовлено" />
+        <Kpi label="Готовность монтажа" value={`${nf(k.readiness, 2)} %`} sub="смонтировано / проект" />
         <Kpi label="Готовность изготовления" value={`${nf(k.manufacture_readiness, 2)} %`} sub="изготовлено / проект" />
       </div>
 
@@ -148,7 +148,7 @@ function SvodTab() {
         {pos.loading ? <Loading /> : (
           <>
             <Table compact rows={p.items || []} empty="Позиций по фильтрам нет"
-              onRow={(r) => setDetail(r.id)} columns={[
+              onRow={(r) => { if (typeof r.id === 'number') setDetail(r.id); }} columns={[
                 { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || r.album_code || '—' },
                 { key: 'construct', title: 'Конструкция' },
                 { key: 'element', title: 'Элемент' },

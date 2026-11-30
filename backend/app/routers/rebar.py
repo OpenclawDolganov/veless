@@ -18,7 +18,6 @@ from ..deps import get_or_404, position_brief
 from ..load_rebar import load_rebar
 from ..models import (
     DrawingAlbum,
-    FactRebarItem,
     MaterialType,
     RebarPosition,
     Section,
@@ -27,10 +26,11 @@ from ..models import (
 )
 from ..security import ADMIN, current_user, require_roles
 from ..services import exports
-from ..services.rebar import normalize_album_code, rebar_kpi, recalc_position_totals
+from ..services.rebar import (normalize_album_code, rebar_install_details, rebar_install_rows,
+                             rebar_kpi, rebar_view, recalc_position_totals)
 from ..services.xlsx import filename
 
-from ..services.work_location import place_path, scoped, section_for
+from ..services.work_location import place_path, section_for, zone_branch
 
 router = APIRouter(prefix="/rebar", tags=["rebar"])
 DbDep = Annotated[Session, Depends(get_db)]
@@ -39,23 +39,20 @@ DbDep = Annotated[Session, Depends(get_db)]
 def _filtered(db: Session, album_id: int | None, album_code: str | None, section_id: int | None,
               diameter: float | None, grade: str | None, search: str | None,
               only_moving: bool, zone_id: int | None = None) -> list[RebarPosition]:
-    q = scoped(select(RebarPosition).where(RebarPosition.is_active.is_(True)), db, RebarPosition,
-               section_id=section_id, album_id=album_id, zone_id=zone_id, use_album_parent=True)
-    if album_code:
-        q = q.where(RebarPosition.album_code == normalize_album_code(album_code))
-    if diameter:
-        q = q.where(RebarPosition.diameter == diameter)
-    if grade:
-        grades = {g for (g,) in db.execute(select(RebarPosition.grade)
-                                          .where(RebarPosition.grade.is_not(None)).distinct())}
-        match = [g for g in grades if str(g).strip().upper() == grade.strip().upper()]
-        q = q.where(RebarPosition.grade.in_(match or [grade]))
-    items = list(db.scalars(q.order_by(RebarPosition.album_code, RebarPosition.construct,
-                                       RebarPosition.element, RebarPosition.position_no)).all())
+    zones = set(zone_branch(db, zone_id)) if zone_id else None
+    items = [p for p in rebar_view(db)
+             if (not album_id or p.album_id == album_id)
+             and (not album_code or p.album_code == normalize_album_code(album_code))
+             and (not section_id or (section_for(p) and section_for(p).id == section_id))
+             and (zones is None or (section_for(p) and section_for(p).zone_id in zones))
+             and (not diameter or p.diameter == diameter)
+             and (not grade or (p.grade or "").strip().upper() == grade.strip().upper())]
+    items.sort(key=lambda p: (p.album_code or "", p.construct or "", p.element or "", p.position_no or ""))
     if search:
         s = search.strip().lower()
         items = [p for p in items if s in " ".join(str(v or "") for v in (
             p.album_code, p.construct, p.element, p.position_no, p.grade,
+            p.material_type.name if p.material_type else None,
             place_path(section_for(p), p.album),
             " ".join(p.album.former_codes or []) if p.album else "")).lower()]
     if only_moving:
@@ -65,9 +62,11 @@ def _filtered(db: Session, album_id: int | None, album_code: str | None, section
 
 @router.get("/kpi")
 def kpi(db: DbDep, user=Depends(current_user)):
-    k = rebar_kpi(db)
-    k["albums"] = db.scalar(select(func.count(func.distinct(RebarPosition.album_code)))) or 0
-    k["positions"] = db.scalar(select(func.count(RebarPosition.id))) or 0
+    installs = rebar_install_rows(db)
+    rows = rebar_view(db, installs)
+    k = rebar_kpi(db, rows=rows, installs=installs)
+    k["albums"] = len({p.album_code for p in rows if p.album_code})
+    k["positions"] = len(rows)
     k["materials"] = db.scalar(select(func.count(MaterialType.id))
                                .where(MaterialType.is_rebar.is_(True))) or 0
     k["shop_records"] = db.scalar(select(func.count(ShopRecord.id))) or 0
@@ -79,19 +78,21 @@ def kpi(db: DbDep, user=Depends(current_user)):
 @router.get("/albums")
 def albums_summary(db: DbDep, user=Depends(current_user)):
     """Свод по альбомам РД."""
-    from sqlalchemy import case
+    from collections import defaultdict
 
-    raw_code = case((RebarPosition.album_id.is_(None), RebarPosition.album_code), else_=None)
-    rows = db.execute(
-        select(RebarPosition.album_id, raw_code, func.count(RebarPosition.id),
-               func.coalesce(func.sum(RebarPosition.planned_weight), 0.0),
-               func.coalesce(func.sum(RebarPosition.manufactured_weight), 0.0),
-               func.coalesce(func.sum(RebarPosition.installed_weight), 0.0),
-               func.coalesce(func.sum(RebarPosition.total_count), 0.0))
-        .where(RebarPosition.is_active.is_(True))
-        .group_by(RebarPosition.album_id, raw_code)
-    ).all()
-    albums = {a.id: a for a in db.scalars(select(DrawingAlbum)).all()}
+    summary = defaultdict(lambda: [0, 0.0, 0.0, 0.0, 0.0])
+    albums = {}
+    for p in rebar_view(db):
+        key = (p.album_id, None if p.album_id else p.album_code)
+        values = summary[key]
+        values[0] += 1
+        values[1] += p.planned_weight or 0
+        values[2] += p.manufactured_weight or 0
+        values[3] += p.installed_weight or 0
+        values[4] += p.total_count or 0
+        if p.album:
+            albums[p.album_id] = p.album
+    rows = [(*key, *values) for key, values in summary.items()]
     items = []
     for aid, code, cnt, planned, man, inst, pieces in rows:
         a = albums.get(aid)
@@ -143,7 +144,8 @@ def positions(db: DbDep, user=Depends(current_user), album_id: int | None = None
 @router.get("/positions/{pid}")
 def position_detail(pid: int, db: DbDep, user=Depends(current_user)):
     p = get_or_404(db, RebarPosition, pid, "Позиция свода армирования")
-    d = position_brief(p)
+    display = next((row for row in rebar_view(db) if row.id == pid), p)
+    d = position_brief(display)
     d["count_per_unit"] = p.count_per_unit
     d["source"] = p.source
     d["created_at"] = p.created_at.isoformat() if p.created_at else None
@@ -159,22 +161,24 @@ def position_detail(pid: int, db: DbDep, user=Depends(current_user)):
         "author": r.created_by.full_name if r.created_by else None,
     } for r in shop]
 
+    details = rebar_install_details()
     installed = db.execute(
-        select(FactRebarItem, WorkFact).join(WorkFact, WorkFact.id == FactRebarItem.fact_id)
-        .where(FactRebarItem.position_id == pid).order_by(WorkFact.fact_date.desc()).limit(200)
+        select(details.c.count, details.c.weight, WorkFact)
+        .join(WorkFact, WorkFact.id == details.c.fact_id)
+        .where(details.c.position_id == pid).order_by(WorkFact.fact_date.desc()).limit(200)
     ).all()
     d["install_history"] = [{
-        "fact_id": f.id, "date": f.fact_date.isoformat(), "count": ri.count, "weight": ri.weight,
+        "fact_id": f.id, "date": f.fact_date.isoformat(), "count": count, "weight": weight,
         "work_type": f.work_type.name if f.work_type else None,
         "foreman": f.foreman.full_name if f.foreman else None,
         "section": f.section.name if f.section else None,
-    } for ri, f in installed]
+    } for count, weight, f in installed]
 
     d["totals"] = {
         "shop_records": len(shop),
         "shop_weight": round(sum(float(r.weight or 0) for r in shop), 1),
         "install_records": len(installed),
-        "install_weight": round(sum(float(ri.weight or 0) for ri, _ in installed), 1),
+        "install_weight": round(sum(float(weight or 0) for _, weight, _ in installed), 1),
     }
     return d
 
@@ -184,16 +188,18 @@ def rebar_materials(db: DbDep, user=Depends(current_user)):
     """Материалы «Арматура А500/А240 Ø8–28» (кг)."""
     items = list(db.scalars(select(MaterialType).where(MaterialType.is_rebar.is_(True))
                             .order_by(MaterialType.grade, MaterialType.diameter)).all())
+    from collections import defaultdict
+
+    by_type = defaultdict(list)
+    for p in rebar_view(db):
+        by_type[p.material_type_id].append(p)
     out = []
     for m in items:
-        planned = db.scalar(select(func.coalesce(func.sum(RebarPosition.planned_weight), 0.0))
-                            .where(RebarPosition.material_type_id == m.id)) or 0
+        rows = by_type[m.id]
+        planned = sum(p.planned_weight or 0 for p in rows)
         man = db.scalar(select(func.coalesce(func.sum(ShopRecord.weight), 0.0))
                         .where(ShopRecord.material_type_id == m.id)) or 0
-        inst = db.scalar(select(func.coalesce(func.sum(FactRebarItem.weight), 0.0))
-                         .join(WorkFact, WorkFact.id == FactRebarItem.fact_id)
-                         .join(RebarPosition, RebarPosition.id == FactRebarItem.position_id)
-                         .where(RebarPosition.material_type_id == m.id)) or 0
+        inst = sum(p.installed_weight or 0 for p in rows)
         out.append({
             "id": m.id, "name": m.name, "diameter": m.diameter, "grade": m.grade,
             "weight_per_meter": m.weight_per_meter,
