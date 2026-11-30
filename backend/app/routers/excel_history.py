@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from ..audit import write_audit
 from ..database import get_db
-from ..models import DrawingAlbum, ExcelHistoryBatch, ExcelHistoryRow, Site, utcnow
+from ..deps import find_work_site
+from ..models import DrawingAlbum, ExcelHistoryBatch, ExcelHistoryRow, utcnow
 from ..security import EDIT_REF_ROLES, require_roles
 from ..services.excel_history import BOOKS, active_branch, overlaps_web, prepare, web_activity
 from ..services.work_location import place_path
@@ -27,36 +28,39 @@ def workbook(file):
     return data
 
 
-def check_site(db, site_id):
-    site = db.get(Site, site_id)
-    if not site or not site.is_active:
-        raise HTTPException(404, "Объект не найден или неактивен")
+def history_site_id(db, site_id):
+    site = find_work_site(db, site_id)
+    if site is None:
+        if site_id is not None:
+            raise HTTPException(404, "Стройплощадка не найдена")
+        raise HTTPException(409, "Дерево стройплощадки не настроено: нет записи стройплощадки")
+    return site.id
 
 
 @router.get("/sites")
 def import_sites(db: Db, user: Editor):
-    """Only import destinations; no project, contract or tree counters."""
-    rows = db.execute(select(Site.id, Site.name).where(Site.is_active.is_(True)).order_by(Site.id))
-    return {"items": [dict(id=site_id, name=name) for site_id, name in rows]}
+    """Keep older cached clients working with the site used by the tree."""
+    site = find_work_site(db)
+    return {"items": [{"id": site.id, "name": site.name}] if site else []}
 
 
 @router.post("/preview")
-def preview(site_id: int, kind: Book, db: Db, user: Editor, file: UploadFile = File(...)):
-    check_site(db, site_id)
+def preview(kind: Book, db: Db, user: Editor, file: UploadFile = File(...), site_id: int | None = None):
+    site_id = history_site_id(db, site_id)
     summary, _, _, _ = prepare(db, site_id, kind, workbook(file))
     return summary
 
 
 @router.post("/apply")
-def apply(site_id: int, kind: Book, token: str, request: Request, db: Db, user: Editor,
-                file: UploadFile = File(...), accept_issues: bool = False, confirm_mapping: bool = False):
+def apply(kind: Book, token: str, request: Request, db: Db, user: Editor, file: UploadFile = File(...),
+          accept_issues: bool = False, confirm_mapping: bool = False, site_id: int | None = None):
     data = workbook(file)
     # Serialize concurrent editions. Row links follow their album even if the tree moves.
     if db.bind.dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
     elif db.bind.dialect.name == "postgresql":
         db.execute(text("LOCK TABLE excel_history_batches IN SHARE ROW EXCLUSIVE MODE"))
-    check_site(db, site_id)
+    site_id = history_site_id(db, site_id)
     summary, accepted, batch, checksum = prepare(db, site_id, kind, data)
     if token != summary["token"]:
         raise HTTPException(409, "Данные изменились. Повторите предпросмотр.")
@@ -95,9 +99,9 @@ def apply(site_id: int, kind: Book, token: str, request: Request, db: Db, user: 
 
 
 @router.get("")
-def journal(site_id: int, kind: Book, db: Db, user: Editor, album_id: int | None = None,
-            stream: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
-    check_site(db, site_id)
+def journal(kind: Book, db: Db, user: Editor, album_id: int | None = None, stream: str | None = None,
+            offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), site_id: int | None = None):
+    site_id = history_site_id(db, site_id)
     batch = db.scalar(select(ExcelHistoryBatch).where(ExcelHistoryBatch.site_id == site_id,
                                                      ExcelHistoryBatch.kind == kind))
     if not batch:

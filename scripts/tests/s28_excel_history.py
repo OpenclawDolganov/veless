@@ -79,11 +79,11 @@ def body(s):
     s.status("прораб не получает настройки импорта", foreman.get(f"{base}/sites"), 403)
 
     def send(action, data, kind="concrete", client=eng, **extra):
-        return client.post(f"{base}/{action}", params={"site_id": site, "kind": kind, **extra},
+        return client.post(f"{base}/{action}", params={"kind": kind, **extra},
                            files={"file": ("edition.xlsx", data)})
 
     def journal(kind="concrete"):
-        return eng.get(base, params={"site_id": site, "kind": kind}).json()
+        return eng.get(base, params={"kind": kind}).json()
 
     def tree():
         d = eng.get("/api/object-tree").json()
@@ -91,10 +91,14 @@ def body(s):
 
     first = concrete("КЖ 9902", 24)
     s.status("прораб не может загрузить историю", send("preview", first, client=foreman), 403)
+    s.status("явно указанный отсутствующий объект не подменяется стройплощадкой",
+             send("preview", first, site_id=0), 404)
     before = send("preview", first)
     if not s.status("предпросмотр бетона", before, 200):
         return
     d = before.json()
+    s.eq("старый запрос с идентификатором видит ту же площадку",
+         send("preview", first, site_id=site).json().get("token"), d["token"])
     s.eq("лист «Свод» найден после «Прогресс»", d["streams"]["concrete_plan"]["accepted"], 1)
     s.eq("прежний шифр разрешён в ID альбома", {g["album_id"] for g in d["groups"]}, {aid})
     s.eq("неизвестный шифр показан с номером строки", d["issues"][0]["row_no"], 3)
@@ -212,6 +216,28 @@ def body(s):
                  {k: v["raw_amount"] for k, v in r.json()["streams"].items()}, raw_amounts)
             s.check("несопоставленный шифр выделен отдельно",
                     any(row["code"] == "КЖ-09" and row["reason"] == "missing" for row in r.json()["unmapped"]))
+
+    admin = s.client("admin")
+    if s.status("тестовый флаг активности площадки выключен",
+                admin.patch(f"/api/sites/{site}", json={"is_active": False}), 200):
+        try:
+            s.eq("общий список не показывает неактивную площадку", eng.get("/api/sites").json()["items"], [])
+            s.eq("старый клиент импорта по-прежнему видит площадку дерева",
+                 [item["id"] for item in eng.get(f"{base}/sites").json()["items"]], [site])
+            edition = concrete("КЖ-9901", 28)
+            result = send("preview", edition)
+            if s.status("предпросмотр без выбора площадки при выключенном флаге", result, 200):
+                s.eq("альбом находится в дереве стройплощадки",
+                     {g["album_id"] for g in result.json()["groups"]}, {aid})
+                saved = send("apply", edition, token=result.json()["token"], accept_issues=True, confirm_mapping=True)
+                if s.status("новая версия сохраняется при выключенном флаге", saved, 200):
+                    rows = journal()
+                    s.eq("журнал и дерево используют ту же площадку",
+                         [rows["batch"]["revision"], tree()[f"album:{aid}"]["excel_history"]["concrete_fact"]],
+                         [4, 28])
+        finally:
+            s.status("флаг активности тестовой площадки восстановлен",
+                     admin.patch(f"/api/sites/{site}", json={"is_active": True}), 200)
 
 
 if __name__ == "__main__":
