@@ -5,8 +5,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { download, dt, get, nf, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
-  Area, Badge, Bar, Btn, Card, Field, Kpi, Loading, Modal, Notice, PageHeader, Table,
+  Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
 } from '../components/ui';
+
+import { CatalogReviewBadge } from "../components/Catalog";
 
 const KIND = { draft: 'warn', submitted: 'info', verified: 'ok', returned: 'err' };
 
@@ -23,6 +25,7 @@ export default function ReportDetail() {
   const { toast } = useToast();
   const { data, loading, error, reload } = useLoad(() => get(`/api/reports/${rid}`), [rid]);
   const tl = useLoad(() => get(`/api/reports/${rid}/timeline`), [rid]);
+  const [review, setReview] = useState(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -40,6 +43,16 @@ export default function ReportDetail() {
   };
   const file = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
     .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
+
+  const pending = [
+    ...d.work_items.filter((row) => row.review_status === 'pending').map((row) => ({
+      kind: 'works', row, label: row.work_type, unitId: row.manual_unit_id, place: row.work_place_path,
+    })),
+    ...d.material_items.filter((row) => row.review_status === 'pending').map((row) => ({
+      kind: 'materials', row, label: row.material, unitId: row.unit_id,
+      place: d.work_items.find((item) => item.id === row.work_item_id)?.work_place_path || d.work_place_path,
+    })),
+  ];
 
   return (
     <div>
@@ -75,6 +88,21 @@ export default function ReportDetail() {
         </Notice>
       )}
       {d.late && <Notice kind="err">Отчёт отправлен после дедлайна ({d.deadline}).</Notice>}
+
+      {d.can_review_catalog && !!pending.length && <Card title="Ручные позиции на проверке">
+        {pending.map((entry) => <div className="spread" key={`${entry.kind}:${entry.row.id}`}>
+          <span>{entry.kind === 'works' ? 'Работа' : 'Материал'}: {entry.label} ·
+            {' '}{entry.row.unit || 'без единицы'}{entry.place ? ` · ${entry.place}` : ''}</span>
+          <Btn sm onClick={() => setReview(entry)}>Проверить позицию</Btn>
+        </div>)}
+      </Card>}
+      {review && <CatalogDecisionModal entry={review} onClose={() => setReview(null)}
+        onSave={async (body) => {
+          await post(`/api/reports/${rid}/catalog/${review.kind}/${review.row.id}/review`, body);
+          toast('Решение сохранено', 'ok');
+          setReview(null);
+          reload();
+        }} />}
 
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
         <Kpi label="Бригада" value={`${d.totals.brigade_present} / ${d.totals.brigade_total}`} sub="явка / в перекличке" />
@@ -171,7 +199,7 @@ export default function ReportDetail() {
         <Table compact rows={d.work_items} empty="Работ нет" columns={[
           { key: 'no', title: '№', num: true },
           { key: 'work_type', title: 'Вид работ', render: (r) => (
-            <>{r.work_type}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
+            <>{r.work_type} <CatalogReviewBadge item={r} />{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
@@ -224,8 +252,7 @@ export default function ReportDetail() {
           { key: 'material', title: 'Материал', render: (r) => (
             <>
               {r.material}
-              {r.is_manual && !r.verified_at && <Badge kind="warn">вручную · не в базе</Badge>}
-              {r.is_manual && !!r.verified_at && <Badge kind="ok">добавлен в базу</Badge>}
+              <CatalogReviewBadge item={r} />
             </>
           ) },
           { key: 'material_type', title: 'Тип' },
@@ -275,4 +302,58 @@ export default function ReportDetail() {
       </Modal>
     </div>
   );
+}
+
+
+function CatalogDecisionModal({ entry, onClose, onSave }) {
+  const [action, setAction] = useState('link');
+  const [unitId, setUnitId] = useState(entry.unitId || '');
+  const [name, setName] = useState(entry.label);
+  const [refId, setRefId] = useState('');
+  const [search, setSearch] = useState(entry.label);
+  const [query, setQuery] = useState(entry.label);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const units = useLoad(() => get('/api/refs/units', { limit: 300 }), [], { skip: !!entry.unitId });
+  const path = entry.kind === 'works' ? 'work-types' : 'materials';
+  const refs = useLoad(() => get(`/api/refs/${path}`, { search, active: true, limit: 100 }),
+    [search, action], { skip: action !== 'link' });
+  const matches = (refs.data?.items || []).filter((r) => !r.is_shop && r.unit_id === Number(unitId));
+  return <Modal open narrow onClose={busy ? () => {} : onClose} title={`Проверка: ${entry.label}`}
+    footer={<>
+      <Btn disabled={busy} onClick={onClose}>Отмена</Btn>
+      <Btn kind="primary" busy={busy} disabled={action === 'reject' ? !reason.trim() :
+        !unitId || (action === 'link' ? !matches.some((r) => r.id === Number(refId)) : !name.trim())}
+        onClick={async () => {
+          setBusy(true); setError('');
+          try { await onSave({ action, name, reference_id: Number(refId) || null,
+            unit_id: Number(unitId) || null, reason: reason.trim() }); }
+          catch (e) { setError(errText(e)); }
+          finally { setBusy(false); }
+        }}>Сохранить решение</Btn>
+    </>}>
+    {entry.place && <p>{entry.place}</p>}
+    {error && <Notice kind="err">{error}</Notice>}
+    <Field label="Решение"><Select value={action} onChange={(e) => setAction(e.target.value)}>
+      <option value="link">Связать с существующей</option>
+      <option value="create">Добавить новую позицию</option>
+      <option value="reject">Не добавлять в базу</option>
+    </Select></Field>
+    {action !== 'reject' && (entry.unitId ? <p>Единица из отчёта: {entry.row.unit}</p>
+      : <Field label="Единица"><Select options={units.data?.items || []} titleKey="name" placeholder="Выберите…"
+        value={unitId} onChange={(e) => { setUnitId(e.target.value); setRefId(''); }} /></Field>)}
+    {action === 'link' && <>
+      <Field label="Поиск по справочнику"><Input value={query} onChange={(e) => setQuery(e.target.value)} />
+        <Btn sm onClick={() => { setRefId(''); setSearch(query.trim()); }}>Найти</Btn>
+      </Field>
+      {refs.error && <Notice kind="err">{errText(refs.error)}</Notice>}
+      <Field label="Позиция справочника"><Select value={refId} placeholder="Выберите…"
+        disabled={refs.loading} options={matches} titleKey="name" onChange={(e) => setRefId(e.target.value)} /></Field>
+    </>}
+    {action === 'create' && <Field label="Название"><Input value={name} maxLength={255}
+      onChange={(e) => setName(e.target.value)} /></Field>}
+    {action === 'reject' && <Field label="Причина"><Area value={reason} maxLength={2000}
+      onChange={(e) => setReason(e.target.value)} /></Field>}
+  </Modal>;
 }

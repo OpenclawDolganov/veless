@@ -104,6 +104,8 @@ def write_row(ws: Worksheet, row: int, values: list, *, bold: bool = False,
               aligns: list[Alignment] | None = None) -> int:
     for i, v in enumerate(values, start=1):
         c = ws.cell(row=row, column=i, value=v)
+        if isinstance(v, str):
+            c.data_type = "s"
         c.font = SMALL_BOLD if small and bold else SMALL_FONT if small else BODY_BOLD if bold else BODY_FONT
         c.border = BOX
         c.alignment = (aligns[i - 1] if aligns and i - 1 < len(aligns) else

@@ -8,9 +8,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link , useSearchParams } from 'react-router-dom';
 import { del, download, get, isOffline, nf, patch, post, todayIso, errText, dt } from '../api';
-import { useApp, useToast } from '../store';
+import { useApp, useLoad, useToast } from '../store';
 import { useI18n } from '../i18n';
 import { useRefs, useWorkerSearch } from '../data';
+import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue } from '../offline/queue';
 import {
@@ -30,9 +31,9 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState }) {
   const empty = {
-    work_type_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
+    work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
@@ -46,6 +47,8 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     if (item) {
       setF({
         ...empty, inherits_place: item.inherits_place,
+        mode: item.manual_name && !item.work_type_id ? 'manual' : 'db',
+        manual_name: item.manual_name || '', manual_unit_id: item.manual_unit_id || '',
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
         album_id: item.album_id || '', zone_id: item.zone_id || '',
         volume: item.volume ?? '', planned_volume: item.planned_volume ?? '',
@@ -63,7 +66,8 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     // eslint-disable-next-line
   }, [open, item]);
 
-  const wt = refs.workTypes.find((w) => w.id === Number(f.work_type_id));
+  const manual = f.mode === 'manual';
+  const wt = !manual && entries.find((w) => w.id === Number(f.work_type_id));
   const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
 
@@ -89,7 +93,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
   const payload = () => {
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     return {
-      work_type_id: Number(f.work_type_id),
+      work_type_id: manual ? null : Number(f.work_type_id),
+      manual_name: manual ? f.manual_name.trim() : null,
+      manual_unit_id: manual ? Number(f.manual_unit_id) : null,
       inherits_place: f.inherits_place,
       section_id: f.section_id ? Number(f.section_id) : null,
       album_id: f.album_id ? Number(f.album_id) : null,
@@ -104,7 +110,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
       workers: f.workers.filter((w) => w.worker_id
         // баг-фикс: в работы попадают только сотрудники с явкой в перекличке
         && brigade.some((b) => Number(b.worker_id) === Number(w.worker_id))),
-      rebar_items: f.rebar_items.filter((r) => r.position_id).map((r) => ({
+      rebar_items: (manual ? [] : f.rebar_items).filter((r) => r.position_id).map((r) => ({
         position_id: Number(r.position_id), count: Number(r.count || 0),
         length: r.length === '' || r.length === null ? null : Number(r.length),
         weight_per_meter: r.weight_per_meter === '' || r.weight_per_meter === null
@@ -122,19 +128,17 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!f.work_type_id || (needDeviation && !f.deviation_reason.trim())}
+          <Btn kind="primary" disabled={!(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
             onClick={() => onSave(payload())}>Сохранить</Btn>
         </>
       )}>
       <div className="grid cols-3">
         <Field label="Вид работ *">
-          <Select value={f.work_type_id} onChange={(e) => set('work_type_id', e.target.value)} placeholder="Выберите…">
-            {refs.workTypes.filter((w) => w.is_active !== false && !w.is_shop).map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}{w.unit ? ` · ${w.unit}` : ''}{w.is_hidden ? ' · скрытые' : ''}
-              </option>
-            ))}
-          </Select>
+          <div className="btn-row">
+            <Btn sm kind={!manual ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>Из базы</Btn>
+            {!item?.work_type_id && <Btn sm kind={manual ? 'primary' : 'ghost'}
+              onClick={() => set('mode', 'manual')}>Вручную</Btn>}
+          </div>
         </Field>
         <Field label="Место выполнения работ">
           <WorkLocation sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
@@ -152,6 +156,15 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
             onChange={(e) => set('is_hidden', e.target.checked)} />
         </Field>
       </div>
+      {!manual && <CatalogAvailability state={catalogState} />}
+      {manual ? <div className="grid cols-2">
+        <Field label="Название работы"><Input maxLength={255} value={f.manual_name}
+          onChange={(e) => set('manual_name', e.target.value)} /></Field>
+        <Field label="Единица"><Select value={f.manual_unit_id} placeholder="Выберите…" options={refs.units}
+          titleKey="name" onChange={(e) => set('manual_unit_id', e.target.value)} /></Field>
+        <Notice>Работа попадёт в базу после отдельного подтверждения инженером.</Notice>
+      </div> : <CatalogSelect entries={entries} albumId={f.inherits_place ? reportAlbumId : f.album_id}
+        value={f.work_type_id} currentLabel={item?.work_type} onChange={(e) => set('work_type_id', e.target.value)} />}
       {needDeviation && (
         <Notice kind="warn">
           Объём меньше планового — укажите причину отклонения (п. 5.7 ТЗ). Без причины отчёт
@@ -317,15 +330,23 @@ function MachineryModal({ open, onClose, onSave, item, refs }) {
   );
 }
 
+function CatalogAvailability({ state }) {
+  if (state === 'loading') return <div className="small muted">Загружаем базу объекта…</div>;
+  if (state === 'error') return <Notice kind="warn">База объекта пока недоступна. Можно выбрать из общего
+    справочника или ввести позицию вручную.</Notice>;
+  return null;
+}
+
 /* -------------------------------------------------------------- материалы */
-function MaterialModal({ open, onClose, onSave, refs, items }) {
+function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbumId, catalogState }) {
   const empty = { material_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   useEffect(() => { if (open) setF(empty); /* eslint-disable-next-line */ }, [open]);
-  const mat = refs.materials.find((m) => m.id === Number(f.material_id));
+  const mat = entries.find((m) => m.id === Number(f.material_id));
+  const linkedWork = items.find((item) => item.id === Number(f.work_item_id));
   const manualName = f.manual_name.trim();
-  const canSave = f.mode === 'db' ? !!f.material_id : !!manualName;
+  const canSave = f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id;
   return (
     <Modal open={open} onClose={onClose} title="Материал за смену" narrow
       footer={(
@@ -349,22 +370,19 @@ function MaterialModal({ open, onClose, onSave, refs, items }) {
         </div>
       </Field>
       {f.mode === 'db' ? (
-        <Field label="Материал *">
-          <Select value={f.material_id} onChange={(e) => set('material_id', e.target.value)} placeholder="Выберите…">
-            {refs.materials.map((m) => <option key={m.id} value={m.id}>{m.name}{m.code ? ` (${m.code})` : ''}</option>)}
-          </Select>
-        </Field>
+        <><CatalogAvailability state={catalogState} /><CatalogSelect entries={entries} albumId={linkedWork ? linkedWork.album_id : reportAlbumId}
+          value={f.material_id} onChange={(e) => setF((prev) => ({ ...prev, material_id: e.target.value, unit_id: '' }))} /></>
       ) : (
         <Field label="Название материала *">
           <Input value={f.manual_name} onChange={(e) => set('manual_name', e.target.value)}
             placeholder="Например: Подвес потолочкий 60 мм" />
         </Field>
       )}
-      {!refs.materials.length && f.mode === 'db' && (
+      {!entries.length && f.mode === 'db' && (
         <Notice kind="warn">Справочник материалов пуст — добавьте записи в «Справочниках» или импортом из Excel, либо впишите материал вручную.</Notice>
       )}
       {f.mode === 'manual' && (
-        <Notice kind="info">Материал вписан вручную — в базу «Материалы» он попадёт автоматически только после проверки отчёта инженером.</Notice>
+        <Notice kind="info">Материал вписан вручную — в базу «Материалы» он попадёт только после отдельного подтверждения инженером.</Notice>
       )}
       <div className="grid cols-2">
         <Field label="Количество"><Num value={f.quantity} min="0" onChange={(e) => set('quantity', e.target.value)} /></Field>
@@ -461,6 +479,11 @@ export default function DailyReport() {
 
   const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
   const rid = data && data.id;
+  const reportCatalog = useLoad(() => get(`/api/reports/${rid}/catalog`), [rid], { skip: !rid });
+  const forReport = reportCatalog.data?.report_id === rid ? reportCatalog.data : null;
+  const common = (rows) => (rows || []).filter((row) => !row.catalog_only && !row.is_shop && row.is_active !== false)
+    .map((row) => ({ ...row, album_ids: [], on_site: false }));
+  const catalogState = !forReport ? (reportCatalog.loading ? 'loading' : reportCatalog.error ? 'error' : null) : null;
   /* норматив смены в часах: сервер отдаёт shift_hours (SHIFT_HOURS, по умолчанию
    * 10 ч) — система помнит его и применяет в расчётах без колонок переклички */
   const shiftHours = Number((data && data.shift_hours) || 10);
@@ -763,7 +786,7 @@ export default function DailyReport() {
             { key: 'no', title: '№', num: true },
             { key: 'work_type', title: t('fact.worktype'), render: (r) => (
               <>
-                {r.work_type}
+                {r.work_type} <CatalogReviewBadge item={r} />
                 {r.is_hidden && <Badge kind="info">скрытые</Badge>}
                 {r.is_auto && <Badge kind="brand">цех</Badge>}
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
@@ -836,8 +859,7 @@ export default function DailyReport() {
             { key: 'material', title: 'Материал', render: (r) => (
               <>
                 {r.material}
-                {r.is_manual && !r.verified_at && <Badge kind="warn">вручную · не в базе</Badge>}
-                {r.is_manual && !!r.verified_at && <Badge kind="ok">добавлен в базу</Badge>}
+                <CatalogReviewBadge item={r} />
               </>
             ) },
             { key: 'material_type', title: 'Тип' },
@@ -971,13 +993,14 @@ export default function DailyReport() {
       {refs && workModal && (
         <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} reportId={data && data.id}
-          reportPlace={data.work_place_path || ''}
+          reportPlace={data.work_place_path || ''} reportAlbumId={data.album_id}
+          entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
             await send({
               method: isEdit ? 'PATCH' : 'POST',
               path: isEdit ? `/api/reports/${rid}/work-items/${workModal.item.id}` : `/api/reports/${rid}/work-items`,
-              body, title: `Работа: ${body.work_type_id}`, okText: isEdit ? 'Работа обновлена' : 'Работа добавлена',
+              body, title: `Работа: ${body.manual_name || body.work_type_id}`, okText: isEdit ? 'Работа обновлена' : 'Работа добавлена',
             });
             setWorkModal(null);
           }} />
@@ -995,9 +1018,10 @@ export default function DailyReport() {
           }} />
       )}
       {refs && matModal && (
-        <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items}
+        <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items} reportAlbumId={data.album_id}
+          entries={forReport?.materials || common(refs.materials)} catalogState={catalogState}
           onSave={async (body) => {
-            await send({ method: 'POST', path: `/api/reports/${rid}/materials`, body, title: `Материал: ${body.material_id}`, okText: 'Материал добавлен' });
+            await send({ method: 'POST', path: `/api/reports/${rid}/materials`, body, title: `Материал: ${body.manual_name || body.material_id}`, okText: 'Материал добавлен' });
             setMatModal(false);
           }} />
       )}

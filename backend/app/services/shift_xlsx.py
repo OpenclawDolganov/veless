@@ -184,7 +184,10 @@ def _put(ws, row, col, value, *, font=BODY_FONT, align=LEFT, fill=None,
         font = _font_at(font, _fit(value, avail_width, font.size or 10,
                                    bold=bool(font.bold),
                                    italic=bool(font.italic)))
-    return _style(ws.cell(row=row, column=col, value=value),
+    cell = ws.cell(row=row, column=col, value=value)
+    if isinstance(value, str):
+        cell.data_type = "s"
+    return _style(cell,
                   font=font, align=align, fill=fill, border=border)
 
 
@@ -235,7 +238,7 @@ def _detail_text(ri) -> str:
 
 def _material_text(mi) -> str:
     """Материал, привязанный к работе: «Материал — 25.0 шт · примечание»."""
-    name = ((mi.material.name if mi.material else None) or mi.manual_name
+    name = (mi.manual_name or (mi.material.name if mi.material else None)
             or (mi.material_type.name if mi.material_type else None) or "Материал")
     unit = mi.unit.name if mi.unit else ""
     txt = f"{name} — {fmt_num(mi.quantity, 3)} {unit}".rstrip()
@@ -277,7 +280,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         wt = item.work_type
         details = list(item.rebar_items or [])
         place = _work_place(item)
-        title = ((wt.name if wt else "Работа") + (f" ({place})" if place else "")
+        title = ((item.manual_name or (wt.name if wt else "Работа")) + (f" ({place})" if place else "")
                  + (" · скрытые работы" if item.is_hidden else ""))
         work_titles.append(title)
         detail_texts += [_detail_text(d) for d in details]
@@ -432,7 +435,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     for item in items:
         no += 1
         wt = item.work_type
-        unit = (wt.unit.name if wt and wt.unit else "") or ""
+        unit = item.manual_unit.name if item.manual_unit else (wt.unit.name if wt and wt.unit else "")
         details = list(item.rebar_items or [])
         materials = _materials_of(item)
         volume = float(item.volume or 0)
@@ -440,7 +443,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             volume = round(sum(float(d.weight or 0) for d in details), 3)
         hours = float(item.hours or 0)
         place = _work_place(item)
-        title = (wt.name if wt else "Работа") + (f" ({place})" if place else "")
+        title = (item.manual_name or (wt.name if wt else "Работа")) + (f" ({place})" if place else "")
         if item.is_hidden:
             title += " · скрытые работы"
 

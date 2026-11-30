@@ -71,6 +71,7 @@ def init_db() -> None:
         return
     Base.metadata.create_all(bind=engine)
     _upgrade_legacy_work_categories()
+    _upgrade_manual_work_nullability()
     _auto_add_missing_columns()
 
 
@@ -96,6 +97,37 @@ def _upgrade_legacy_work_categories() -> None:
                 SELECT id FROM work_type_categories WHERE name = work_types.category
             )
         """))
+
+
+def _upgrade_manual_work_nullability() -> None:
+    """Allow report-only work rows on existing installs without Alembic."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import Integer, inspect
+    from sqlalchemy.engine import Connection
+
+    def alter(conn: Connection) -> None:
+        ops = Operations(MigrationContext.configure(conn))
+        with ops.batch_alter_table("shift_work_items") as batch:
+            batch.alter_column("work_type_id", existing_type=Integer(), nullable=True)
+
+    col = next(c for c in inspect(engine).get_columns("shift_work_items") if c["name"] == "work_type_id")
+    if col["nullable"]:
+        return
+    if engine.dialect.name != "sqlite":
+        with engine.begin() as conn:
+            alter(conn)
+        return
+    # SQLite table replacement must preserve rows in referencing tables.
+    with engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            alter(conn)
+            conn.commit()
+        finally:
+            conn.rollback()
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 def _auto_add_missing_columns() -> None:

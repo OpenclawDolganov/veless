@@ -19,7 +19,9 @@ from __future__ import annotations
 
 from datetime import date as _date
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, Response
@@ -53,13 +55,14 @@ from ..models import (
     ShiftWorkRebarItem,
     ShiftWorkWorker,
     Site,
+    Unit,
     User,
     Worker,
     WorkFact,
     WorkType,
     utcnow,
 )
-from ..notifications import notify, notify_roles
+from ..notifications import notify
 from ..schemas import (
     MachineryItemIn,
     MaterialItemIn,
@@ -80,7 +83,7 @@ from ..security import (
     ensure_roles,
     make_signature,
 )
-from ..services import exports
+from ..services import exports, site_catalog
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
@@ -130,6 +133,12 @@ def _material_summary(report: ShiftReport) -> list[dict]:
         a["quantity"] = round(a["quantity"] + float(m.quantity or 0), 3)
         a["items"] += 1
     return sorted(agg.values(), key=lambda x: x["material_type"])
+
+
+def _review_status(item):
+    if not item.manual_name:
+        return None
+    return "rejected" if item.review_rejection else "approved" if item.verified_at else "pending"
 
 
 def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
@@ -192,8 +201,11 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         items.append({
             "no": no, "id": it.id, "sort_order": it.sort_order,
             "work_type_id": it.work_type_id,
-            "work_type": it.work_type.name if it.work_type else None,
-            "unit": it.work_type.unit.name if it.work_type and it.work_type.unit else None,
+            "work_type": it.manual_name or (it.work_type.name if it.work_type else None),
+            "manual_name": it.manual_name, "manual_unit_id": it.manual_unit_id,
+            "review_status": _review_status(it), "review_rejection": it.review_rejection,
+            "unit": it.manual_unit.name if it.manual_unit else (
+                it.work_type.unit.name if it.work_type and it.work_type.unit else None),
             "is_shop": bool(it.work_type and it.work_type.is_shop),
             "is_rebar": bool(it.work_type and it.work_type.is_rebar),
             "is_hidden": it.is_hidden, "is_auto": it.is_auto,
@@ -232,7 +244,8 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
 
     d["material_items"] = [{
         "id": m.id, "work_item_id": m.work_item_id, "material_id": m.material_id,
-        "material": (m.material.name if m.material else None) or m.manual_name,
+        "material": m.manual_name or (m.material.name if m.material else None),
+        "review_status": _review_status(m), "review_rejection": m.review_rejection,
         "manual_name": m.manual_name,
         "is_manual": bool(m.manual_name),
         "verified_at": m.verified_at.isoformat() if m.verified_at else None,
@@ -443,6 +456,7 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
     d = report_dict(db, r)
     d["can_edit"] = user.role == ADMIN or (user.role == FOREMAN and r.foreman_id == user.id
                                            and r.status in ("draft", "returned"))
+    d["can_review_catalog"] = user.role == ENGINEER and r.status in ("submitted", "verified")
     d["can_verify"] = user.role in OFFICE_ROLES and r.status == "submitted"
     d["can_return"] = user.role in OFFICE_ROLES and r.status in ("submitted", "verified")
     return d
@@ -682,15 +696,21 @@ def _update_child_place(db, report, row, data):
         row.inherits_place = False
 
 
-def _validate_item_payload(db: Session, payload: WorkItemIn) -> WorkType:
-    wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работ")
-    if not wt.is_active:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Вид работ «{wt.name}» неактивен")
-    if wt.is_shop:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"«{wt.name}» — цеховая работа: позиция формируется автоматически из журнала цеха",
-        )
+def _validate_item_payload(db: Session, payload: WorkItemIn, site_id: int) -> WorkType | None:
+    manual = (payload.manual_name or "").strip()
+    if bool(payload.work_type_id) == bool(manual):
+        raise HTTPException(422, "Выберите вид работ или впишите название вручную")
+    wt = None
+    if manual:
+        if not payload.manual_unit_id or payload.fact_id is not None or payload.rebar_items:
+            raise HTTPException(422, "Для ручной работы укажите единицу; детали свода требуют вида работ")
+        get_or_404(db, Unit, payload.manual_unit_id, "Единица")
+    else:
+        wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работ")
+        if not wt.is_active or not site_catalog.is_available(db, "works", wt, site_id):
+            raise HTTPException(400, "Вид работ недоступен на объекте")
+        if wt.is_shop:
+            raise HTTPException(400, f"«{wt.name}» — цеховая работа: позиция формируется автоматически из журнала цеха")
     if payload.planned_volume and payload.volume < payload.planned_volume and not (
         payload.deviation_reason and payload.deviation_reason.strip()
     ):
@@ -699,7 +719,7 @@ def _validate_item_payload(db: Session, payload: WorkItemIn) -> WorkType:
     return wt
 
 
-def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem, payload: WorkItemIn) -> WorkFact:
+def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFact:
     """Факт работы создаётся/обновляется вместе с позицией отчёта."""
     fact = db.get(WorkFact, item.fact_id) if item.fact_id else None
     if fact is None:
@@ -740,7 +760,7 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
                   user=Depends(current_user)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
-    wt = _validate_item_payload(db, payload)
+    wt = _validate_item_payload(db, payload, r.site_id)
     # исполнители работы — только сотрудники с явкой в перекличке
     _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
 
@@ -750,12 +770,14 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     location = place_ids(r) if inherits else resolve_place(db, r.site_id, *selected)
 
     item = ShiftWorkItem(
-        report_id=r.id, work_type_id=wt.id, fact_id=payload.fact_id,
+        report_id=r.id, work_type_id=wt.id if wt else None, fact_id=payload.fact_id,
+        manual_name=None if wt else payload.manual_name.strip(),
+        manual_unit_id=None if wt else payload.manual_unit_id,
         inherits_place=inherits,
         volume=payload.volume, planned_volume=payload.planned_volume,
         percent=payload.percent if payload.percent is not None
         else auto_percent(payload.volume, payload.planned_volume),
-        status=payload.status, is_hidden=wt.is_hidden if payload.is_hidden is None else payload.is_hidden,
+        status=payload.status, is_hidden=bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden,
         deviation_reason=payload.deviation_reason, description=payload.description,
         hours=payload.hours,
         sort_order=payload.sort_order if payload.sort_order is not None else (
@@ -794,11 +816,12 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     for w in payload.workers:
         db.add(ShiftWorkWorker(work_item_id=item.id, worker_id=w.worker_id, hours=w.hours))
     db.flush()
-    _sync_item_fact(db, r, item, payload)
+    if wt:
+        _sync_item_fact(db, r, item)
     db.commit()
     db.refresh(r)
     write_audit(db, action="report_work_add", user=user, request=request, entity="shift_report",
-                entity_id=rid, detail={"work_type": wt.name, "volume": item.volume})
+                entity_id=rid, detail={"work_type": wt.name if wt else item.manual_name, "volume": item.volume})
     return report_dict(db, r)
 
 
@@ -813,18 +836,29 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     if item.is_auto:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Авто-позиция цеха: объём живёт только из журнала изготовления")
-    wt = _validate_item_payload(db, payload)
+    wt = _validate_item_payload(db, payload, r.site_id)
     # исполнители работы — только сотрудники с явкой в перекличке
     if payload.workers is not None:
         _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
-    item.work_type_id = wt.id
+    if not wt and item.work_type_id is not None:
+        raise HTTPException(409, "Добавьте новую ручную строку отдельно от учтённой работы")
+    manual = None if wt else payload.manual_name.strip()
+    unit_id = None if wt else payload.manual_unit_id
+    if not wt and (item.manual_name, item.manual_unit_id) != (manual, unit_id):
+        item.verified_at = item.verified_by_id = item.review_rejection = None
+    if not (wt and item.verified_at and item.work_type_id == wt.id):
+        item.manual_name, item.manual_unit_id = manual, unit_id
+        if wt:
+            item.verified_at = item.verified_by_id = item.review_rejection = None
+    item.work_type = wt
+    item.work_type_id = wt.id if wt else None
     _update_child_place(db, r, item, payload.model_dump(exclude_unset=True))
     for k in ("volume", "planned_volume", "percent",
               "status", "deviation_reason", "description", "hours", "sort_order"):
         v = getattr(payload, k)
         if v is not None:
             setattr(item, k, v)
-    item.is_hidden = wt.is_hidden if payload.is_hidden is None else payload.is_hidden
+    item.is_hidden = bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden
     if payload.percent is None and (payload.volume is not None or payload.planned_volume is not None):
         item.percent = auto_percent(item.volume, item.planned_volume)
 
@@ -874,7 +908,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
             if rc.worker_id in seen:
                 rc.work_item_id = item.id
         db.flush()
-    _sync_item_fact(db, r, item, payload)
+    if wt:
+        _sync_item_fact(db, r, item)
     db.commit()
     db.refresh(r)
     write_audit(db, action="report_work_update", user=user, request=request,
@@ -988,13 +1023,23 @@ def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
     if not payload.material_id and not payload.material_type_id and not manual_name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "Выберите материал из базы «Материалы» или впишите его вручную")
+    if payload.work_item_id is not None:
+        work = db.get(ShiftWorkItem, payload.work_item_id)
+        if not work or work.report_id != rid:
+            raise HTTPException(422, "Работа не принадлежит этому отчёту")
+    if payload.material_id is not None:
+        obj = get_or_404(db, Material, payload.material_id, "Материал")
+        if not obj.is_active or not site_catalog.is_available(db, "materials", obj, r.site_id):
+            raise HTTPException(422, "Материал недоступен на объекте")
+    if payload.unit_id is not None:
+        get_or_404(db, Unit, payload.unit_id, "Единица")
     item = ShiftMaterialItem(report_id=rid, work_item_id=payload.work_item_id,
                              material_id=payload.material_id,
                              material_type_id=payload.material_type_id,
                              quantity=payload.quantity, unit_id=payload.unit_id,
                              note=payload.note,
                              # ручная запись прораба: в базу «Материалы» материал
-                             # попадает только после проверки инженером/офисом
+                             # попадает только после отдельного решения инженера
                              manual_name=None if payload.material_id else manual_name)
     db.add(item)
     db.commit()
@@ -1174,51 +1219,83 @@ def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
            body=f"Проверил: {user.full_name}", link=f"/reports/{r.id}")
     write_audit(db, action="report_verify", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"signature": r.office_signature})
-    # ручные записи материалов прораба проходят проверку: после неё материал
-    # попадает в базу «Материалы» (справочник) и помечается проверенным
-    added_materials = _promote_manual_materials(db, r, user=user, request=request)
-    result = report_dict(db, get_report_or_404(db, rid))
-    if added_materials:
-        result["materials_added_to_base"] = added_materials
-    return result
+    return report_dict(db, get_report_or_404(db, rid))
 
 
-def _promote_manual_materials(db: Session, r: ShiftReport, *, user, request: Request) -> list[str]:
-    """Ручные материалы из отчёта → в базу «Материалы» (только после проверки).
+@router.get("/reports/{rid}/catalog")
+def report_catalog(rid: int, db: DbDep, user=Depends(current_user)):
+    report = get_report_or_404(db, rid)
+    ensure_report_access(db, user, report)
+    return {"report_id": rid, **site_catalog.catalog(db, report.site_id)}
 
-    Прораб может вписать материал вручную, если его нет в справочнике; такая
-    запись сама в базу не попадает — только когда отчёт проверяет пользователь
-    с ролью «инженер» (или офис/админ при подтверждении)."""
-    pending = [m for m in (r.material_items or [])
-               if m.manual_name and not m.verified_at]
-    if not pending:
-        return []
-    added: list[str] = []
-    for m in pending:
-        name = m.manual_name.strip()[:255]
-        existing = db.scalar(select(Material).where(Material.name == name))
-        if existing is None:
-            obj = Material(name=name, unit_id=m.unit_id, is_active=True)
-            db.add(obj)
-            db.flush()
-            added.append(name)
-            write_audit(db, action="ref_create", user=user, request=request,
-                        entity="materials", entity_id=obj.id,
-                        detail={"name": name, "source": "manual_from_report",
-                                "report_id": r.id})
+
+class CatalogDecision(BaseModel):
+    action: Literal["create", "link", "reject"]
+    reference_id: int | None = None
+    name: str | None = Field(default=None, max_length=255)
+    unit_id: int | None = None
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/reports/{rid}/catalog/{kind}/{iid}/review")
+def review_catalog_item(rid: int, kind: Literal["works", "materials"], iid: int, payload: CatalogDecision,
+                        request: Request, db: DbDep, user=Depends(current_user)):
+    ensure_roles(user, (ENGINEER,))
+    site_catalog.lock_catalog(db)
+    # Serialize against returning the report while an engineer classifies a row.
+    if db.bind.dialect.name != "sqlite":
+        db.execute(select(ShiftReport.id).where(ShiftReport.id == rid).with_for_update())
+    report = get_report_or_404(db, rid)
+    if report.status not in ("submitted", "verified"):
+        raise HTTPException(409, "Сначала прораб должен отправить отчёт")
+    work = kind == "works"
+    item = db.get(ShiftWorkItem if work else ShiftMaterialItem, iid)
+    if not item or item.report_id != rid or not item.manual_name:
+        raise HTTPException(404, "Ручная позиция не найдена в отчёте")
+    if _review_status(item) != "pending":
+        raise HTTPException(409, "Позиция уже проверена")
+    obj = None
+    if payload.action == "reject":
+        reason = (payload.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "Укажите причину отказа")
+        item.review_rejection = reason
+    else:
+        ref = site_catalog.ENTRIES[kind][0]
+        original_unit = item.manual_unit_id if work else item.unit_id
+        unit_id = payload.unit_id or original_unit
+        if not unit_id or (original_unit and original_unit != unit_id):
+            raise HTTPException(422, "Единица должна совпадать с указанной в отчёте")
+        get_or_404(db, Unit, unit_id, "Единица")
+        if payload.action == "link":
+            if not payload.reference_id:
+                raise HTTPException(422, "Выберите позицию справочника")
+            obj = get_or_404(db, ref, payload.reference_id, "Позиция справочника")
+            if obj.unit_id != unit_id or not obj.is_active or getattr(obj, "is_shop", False):
+                raise HTTPException(422, "Выберите активную позицию с той же единицей измерения")
         else:
-            obj = existing
-            if not obj.is_active:
-                obj.is_active = True
-        m.material_id = obj.id
-        m.verified_at = utcnow()
-        m.verified_by_id = user.id
+            name = (payload.name or item.manual_name).strip()
+            if not name:
+                raise HTTPException(422, "Укажите название")
+            if any(site_catalog.normalize(value) == site_catalog.normalize(name)
+                   for value in db.scalars(select(ref.name))):
+                raise HTTPException(409, "Позиция уже есть в справочнике. Используйте «Связать».")
+            obj = site_catalog.new_reference(db, kind, name, unit_id)
+        site_catalog.link_to_site(db, kind, report.site_id, obj.id)
+        if work:
+            item.work_type = obj
+            item.work_type_id = obj.id
+            _sync_item_fact(db, report, item)
+        else:
+            item.material_id = obj.id
+    item.verified_at = utcnow()
+    item.verified_by_id = user.id
+    write_audit(db, action="report_catalog_review", user=user, request=request, entity="shift_report",
+                entity_id=rid, detail={"kind": kind, "item_id": iid, "decision": payload.action,
+                                       "ref_id": obj.id if obj else None, "reason": item.review_rejection},
+                commit=False)
     db.commit()
-    if added:
-        notify_roles(db, (ENGINEER, ADMIN), kind="materials_to_base",
-                     title="Новые материалы добавлены в базу",
-                     body=", ".join(added), link="/refs")
-    return added
+    return {"status": _review_status(item), "reference_id": obj.id if obj else None}
 
 
 @router.get("/reports/{rid}/signature-history")
