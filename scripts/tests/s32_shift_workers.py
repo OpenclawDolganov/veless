@@ -78,11 +78,15 @@ def body(s):
                     rows = list(ws.values)
                     header = next(row for row in rows if "Список рабочих" in row)
                     col = header.index("Список рабочих")
-                    s.eq("одна работа: столбцы матрицы", list(header[col:col + 3]),
-                         ["Список рабочих", "1", "К-во отработанных часов"])
+                    s.eq("одна работа: столбцы матрицы", list(header[col:col + 4]),
+                         ["Список рабочих", None, "1", "К-во отработанных часов"])
                     row = next(row for row in rows if row[col] == workers[0]["full_name"])
-                    s.eq("одна работа: часы и итог", [row[col + 1], row[col + 2]], [3, 3])
+                    s.eq("одна работа: часы и итог", [row[col + 2], row[col + 3]], [3, 3])
                     work_row = rows[rows.index(header) + 1]
+                    s.check("работа и первый рабочий на одной строке", bool(work_row[col]))
+                    s.eq("номер и работа расположены слева", header[:5],
+                         ("№ п/п", "Наименование вида строительных работ, оси, отметки",
+                          None, "Ед. изм.", "Итого выполнено"))
                     work = result.json()["work_items"][0]
                     s.eq("объём под заголовком", work_row[header.index("Итого выполнено")], 1)
                     s.eq("единица под заголовком", work_row[header.index("Ед. изм.")], work["unit"])
@@ -96,7 +100,8 @@ def body(s):
                         font = ImageFont.truetype(str(regular), round(name_cell.font.sz * 4))
                         zero = ImageFont.truetype(str(regular), 40).getlength('0')
                         need = font.getlength(name_cell.value) / zero
-                        width = ws.column_dimensions[get_column_letter(name_cell.column)].width
+                        width = sum(ws.column_dimensions[get_column_letter(i)].width
+                                    for i in (name_cell.column, name_cell.column + 1))
                         s.check("ФИО помещается в столбец", need + 0.8 <= width,
                                 f"текст {need:.1f}, ширина {width:.1f}")
             item_id = result.json()["work_items"][0]["id"]
@@ -109,17 +114,20 @@ def body(s):
                 rows = list(ws.values)
                 header = next(row for row in rows if "Список рабочих" in row)
                 col = header.index("Список рабочих")
-                s.eq(f"{endpoint}: заголовки матрицы", list(header[col:col + 14]),
-                     ["Список рабочих"] + [str(i) for i in range(1, 13)] + ["К-во отработанных часов"])
+                s.eq(f"{endpoint}: заголовки матрицы", list(header[col:col + 15]),
+                     ["Список рабочих", None] + [str(i) for i in range(1, 13)] + ["К-во отработанных часов"])
                 work_row = rows[rows.index(header) + 1]
                 s.eq(f"{endpoint}: объём и единица под своими заголовками",
                      [work_row[header.index("Итого выполнено")], work_row[header.index("Ед. изм.")]],
                      [1, work["unit"]])
                 s.check(f"{endpoint}: столбцы удалены", "Специальность рабочих" not in header and "Примечания" not in header)
                 row = next(row for row in rows if row[col] == workers[0]["full_name"])
-                s.eq(f"{endpoint}: часы привязаны к работе и итог", [row[col + 1], row[col + 13]], [3, 3])
+                s.eq(f"{endpoint}: часы привязаны к работе и итог", [row[col + 2], row[col + 14]], [3, 3])
                 row = next(row for row in rows if row[col] == workers[1]["full_name"])
-                s.check(f"{endpoint}: вышедший без привязки присутствует", all(v is None for v in row[col + 1:col + 13]))
+                s.check(f"{endpoint}: вышедший без привязки присутствует", all(v is None for v in row[col + 2:col + 14]))
+                material_row = next(row for row in rows if any("тест материала" in str(v) for v in row))
+                s.check(f"{endpoint}: материал не перекрывает список рабочих",
+                        any("тест материала" in str(v) for v in material_row[:col]) and bool(material_row[col]))
                 values = [str(v) for row in rows for v in row if v is not None]
                 s.check(f"{endpoint}: материал сохранён", any("тест материала" in v for v in values))
 
