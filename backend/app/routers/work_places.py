@@ -41,7 +41,7 @@ from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemI
 from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services import album_import, album_constructions
 from ..services.site_catalog import lock_catalog, new_reference, normalize
-from ..services.excel_history import tree_history
+from ..services.excel_history import rollup_history, tree_history
 from ..services.concrete import concrete_view
 from ..services.rebar import normalize_album_code, rebar_view
 from ..services.work_location import section_for
@@ -412,9 +412,8 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
              "sort_order": s.sort_order, "is_active": s.is_active, "children": kids}
         if with_stats:
             material_stats = [history[a["id"]] for a in kids if a["id"] in history]
-            if any(x["has_history"] for x in material_stats):
-                keys = set().union(*(x.keys() for x in material_stats)) - {"has_history"}
-                n["excel_history"] = {k: round(sum(x.get(k, 0) for x in material_stats), 3) for k in keys}
+            if combined := rollup_history(material_stats):
+                n["excel_history"] = combined
             n["albums_count"] = len(kids)
             n["concrete_volume"] = round(section_concrete.get(s.id, 0), 2)
         return n
@@ -483,9 +482,11 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     d["boq"] = _album_boq(db, aid)
     d["materials"] = _album_materials(db, aid)
     d["constructions"] = album_constructions.choices(db, album_id=aid)
-    history = tree_history(db, a.site_id, [a]).get(aid)
+    workbook_constructions = []
+    history = tree_history(db, a.site_id, [a], workbook_constructions).get(aid)
     if history:
         d["excel_history"] = history
+        d["excel_constructions"] = workbook_constructions
     d["can_edit"] = user.role in EDIT_REF_ROLES
     return d
 
