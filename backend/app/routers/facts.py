@@ -57,6 +57,7 @@ from ..security import (
     ensure_roles,
     require_roles,
 )
+from ..services import album_constructions
 from ..services.concrete import recalc_poured
 from ..services.rebar import position_weight, recalc_position_totals
 
@@ -201,16 +202,20 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
     from ..models import Site
 
     site = db.scalar(select(Site).order_by(Site.id))
+    scope = album_constructions.resolve(db, payload.construction_id, payload.album_id)
+    section_id, album_id, zone_id = payload.section_id, payload.album_id, payload.zone_id
+    if scope:
+        from ..services.work_location import resolve_place
+        section_id, album_id, zone_id = resolve_place(db, site.id if site else 1, section_id, album_id, zone_id)
     fact = WorkFact(
+        construction_id=scope.id if scope else None,
         site_id=site.id if site else 1,
         project_id=payload.project_id,
         work_type_id=wt.id,
         foreman_id=user.id,
         fact_date=fact_date,
         shift=payload.shift,
-        section_id=payload.section_id,
-        album_id=payload.album_id,
-        zone_id=payload.zone_id,
+        section_id=section_id, album_id=album_id, zone_id=zone_id,
         volume=payload.volume,
         planned_volume=payload.planned_volume,
         percent=payload.percent,
@@ -406,6 +411,19 @@ def update_fact(fid: int, payload: FactPatch, request: Request, db: DbDep,
     ensure_fact_editable(db, user, fact)
     data = payload.model_dump(exclude_unset=True)
 
+    scope_id = data.get("construction_id", fact.construction_id)
+    scope = album_constructions.resolve(db, scope_id, data.get("album_id", fact.album_id))
+    if fact.report_id and (scope or fact.construction_id) and any(
+        data[key] != getattr(fact, key) for key in ("section_id", "album_id", "zone_id", "construction_id")
+        if key in data
+    ):
+        raise HTTPException(409, "Меняйте конструкцию и место в исходном сменном отчёте")
+    if scope:
+        from ..services.work_location import resolve_place
+        section_id, album_id, zone_id = resolve_place(db, fact.site_id, data.get("section_id", fact.section_id),
+                                                      scope.album_id, data.get("zone_id", fact.zone_id))
+        data.update(section_id=section_id, album_id=album_id, zone_id=zone_id)
+    fact.construction_id = scope_id
     if data.get("work_type_id"):
         wt = _validate_work_type(db, data["work_type_id"])
         fact.work_type_id = wt.id

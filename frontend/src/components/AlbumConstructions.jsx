@@ -1,0 +1,62 @@
+import React, { useState } from 'react';
+import { errText } from '../api';
+import { Btn, Check, Field, Input, Modal, Notice, Select, Table } from './ui';
+
+export const constructionLabel = (row) => row ? `${row.designation} · ${row.name}${row.is_group ? ' (группа)' : ''}` : '';
+
+export function ConstructionSelect({ rows, value, onChange, allowEmpty = false, label = "Конструкция или группа" }) {
+  return <Field label={label}>
+    <Select value={value} onChange={(e) => onChange(e.target.value)}
+      placeholder={allowEmpty ? 'Без привязки' : 'Выберите…'}>
+      {rows.map((row) => <option key={row.id} value={row.id}>{constructionLabel(row)}</option>)}
+    </Select>
+  </Field>;
+}
+
+export function ConstructionList({ rows, canEdit, onEdit, onDelete }) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return <Table compact rows={rows} empty="В альбоме ещё нет конструкций" columns={[
+    { key: 'designation', title: 'Обозначение' },
+    { key: 'name', title: 'Наименование конструкции' },
+    { key: 'is_group', title: 'Тип', render: (r) => r.is_group ? 'Группа' : 'Конструкция' },
+    { key: 'members', title: 'Состав группы', render: (r) =>
+      r.member_ids.map((id) => byId.get(id)?.designation).filter(Boolean).join(', ') || '—' },
+    canEdit && { key: 'actions', title: '', render: (r) => <span className="btn-row">
+      <Btn sm onClick={() => onEdit(r)}>Изменить</Btn>
+      <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить «${r.designation}»?`) && onDelete(r)}>
+        Удалить
+      </Btn>
+    </span> },
+  ].filter(Boolean)} />;
+}
+
+export function ConstructionForm({ item, rows, onClose, onSave }) {
+  const [name, setName] = useState(item.name || '');
+  const [designation, setDesignation] = useState(item.designation || '');
+  const [members, setMembers] = useState(item.member_ids || []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <Modal open onClose={busy ? undefined : onClose} narrow
+    title={item.is_group ? 'Группа конструкций' : 'Конструкция'}
+    footer={<Btn kind="primary" busy={busy}
+      disabled={!name.trim() || !designation.trim() || (item.is_group && members.length < 2)}
+      onClick={async () => {
+        setError(''); setBusy(true);
+        try { await onSave({ name: name.trim(), designation: designation.trim(),
+          is_group: !!item.is_group, member_ids: members }); }
+        catch (e) { setError(errText(e)); }
+        finally { setBusy(false); }
+      }}>Сохранить</Btn>}>
+    {error && <Notice kind="err">{error}</Notice>}
+    <Field label="Наименование конструкции"><Input value={name} maxLength={255}
+      onChange={(e) => setName(e.target.value)} /></Field>
+    <Field label="Обозначение"><Input value={designation} maxLength={64}
+      onChange={(e) => setDesignation(e.target.value)} /></Field>
+    {item.is_group && <fieldset><legend>Состав группы (не менее двух конструкций)</legend>
+      {rows.filter((r) => !r.is_group).map((r) => <div key={r.id}>
+        <Check label={constructionLabel(r)} checked={members.includes(r.id)}
+          onChange={(e) => setMembers((prev) => e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id))} />
+      </div>)}
+    </fieldset>}
+  </Modal>;
+}

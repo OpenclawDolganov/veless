@@ -20,7 +20,7 @@ def lock_catalog(db):
         db.execute(text("BEGIN IMMEDIATE"))
     elif db.bind.dialect.name == "postgresql":
         db.execute(text("LOCK TABLE work_types, materials, drawing_albums, album_work_items, "
-                        "album_material_items, site_catalog_works, site_catalog_materials "
+                        "album_material_items, album_constructions, album_construction_members, site_catalog_works, site_catalog_materials "
                         "IN SHARE ROW EXCLUSIVE MODE"))
 
 
@@ -30,7 +30,7 @@ def normalize(value):
 
 def album_entries(kind, site_id):
     _, _, _, plan, plan_ref = ENTRIES[kind]
-    q = (select(plan_ref, plan.album_id).join(DrawingAlbum, DrawingAlbum.id == plan.album_id)
+    q = (select(plan_ref, plan.album_id, plan.construction_id).join(DrawingAlbum, DrawingAlbum.id == plan.album_id)
          .where(DrawingAlbum.site_id == site_id, DrawingAlbum.is_active.is_(True)))
     return q.where(plan.is_active.is_(True)) if kind == "works" else q
 
@@ -38,9 +38,10 @@ def album_entries(kind, site_id):
 def catalog(db, site_id):
     out = {}
     for kind, (ref, link, link_ref, _, _) in ENTRIES.items():
-        albums = {}
-        for ref_id, album_id in db.execute(album_entries(kind, site_id)):
-            albums.setdefault(ref_id, []).append(album_id)
+        albums, scopes = {}, {}
+        for ref_id, album_id, scope_id in db.execute(album_entries(kind, site_id)):
+            albums.setdefault(ref_id, set()).add(album_id)
+            scopes.setdefault(ref_id, []).append({"album_id": album_id, "construction_id": scope_id})
         extras = set(db.scalars(select(link_ref).where(link.site_id == site_id)))
         linked = set(albums) | extras
         q = select(ref).where(ref.is_active.is_(True),
@@ -49,7 +50,8 @@ def catalog(db, site_id):
             q = q.where(ref.is_shop.is_(False))
         out[kind] = [
             {"id": row.id, "name": row.name, "code": row.code, "unit_id": row.unit_id,
-             "unit": row.unit.name if row.unit else None, "album_ids": albums.get(row.id, []),
+             "unit": row.unit.name if row.unit else None, "album_ids": sorted(albums.get(row.id, ())),
+             "scopes": scopes.get(row.id, []),
              "on_site": row.id in linked,
              **({"is_rebar": row.is_rebar, "is_hidden": row.is_hidden,
                  "category": row.category} if kind == "works" else {})}

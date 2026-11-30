@@ -175,6 +175,10 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
             if not matrix[rc["worker_id"]]:
                 matrix[rc["worker_id"]][0] = 0.0   # заглушка, строка без часов
 
+    def scope_label(row):
+        scope = row.get("construction")
+        return f' · {scope["designation"]} · {scope["name"]}' if scope else ""
+
     materials_by_work: dict[int, list[dict]] = {}
     loose_materials: list[dict] = []
     for m in d.get("material_items") or []:
@@ -289,7 +293,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
         if ridx < len(items):
             it = items[ridx]
             cls = ' class="hidden"' if it["is_hidden"] else ""
-            place = f' <span class="small">({it["work_place"]})</span>' if it["work_place"] else ""
+            place = f' <span class="small">({escape(it["work_place"] + scope_label(it))})</span>' if it["work_place"] else ""
             hidden_mark = " · скрытые работы" if it["is_hidden"] else ""
             cells.append(f'<td class="c"{cls}>{it["no"]}.</td>'
                          f'<td class="name"{cls}><span class="workname">{escape(it["work_type"] or "")}</span>'
@@ -301,7 +305,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
             m = loose_materials[ridx - len(items)]
             label = f'{m["material"] or m.get("material_type") or "Материал"} — {_f(m["quantity"], 3)} {m["unit"] or ""}'
             cells.append('<td class="c"></td>'
-                         f'<td class="name material-line">Материал (без привязки): {escape(label)}</td>'
+                         f'<td class="name material-line">Материал (без привязки): {escape(label + scope_label(m))}</td>'
                          '<td></td><td></td><td></td>')
         else:
             cells.append('<td></td><td></td><td></td><td></td><td></td>')
@@ -335,7 +339,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
                         f'{_f(m["quantity"], 3)} {m["unit"] or ""}'
                 note = f' <span class="small">{escape(m["note"])}</span>' if m.get("note") else ""
                 parts.append(f'<tr class="material"><td class="c">м.{it["no"]}</td>'
-                             f'<td class="name" colspan="{detail_cols - 1}">{escape(label)}{note}</td></tr>')
+                             f'<td class="name" colspan="{detail_cols - 1}">{escape(label + scope_label(m))}{note}</td></tr>')
             if it["deviation_reason"]:
                 parts.append(f'<tr class="detail"><td></td><td colspan="{detail_cols - 1}">'
                              f'<b>Причина отклонения:</b> {it["deviation_reason"]}</td></tr>')

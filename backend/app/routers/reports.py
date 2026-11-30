@@ -83,7 +83,7 @@ from ..security import (
     ensure_roles,
     make_signature,
 )
-from ..services import exports, site_catalog
+from ..services import album_constructions, exports, site_catalog
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
@@ -213,6 +213,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "section_id": it.section_id,
             "section": it.section.name if it.section else None,
             "album_id": it.album_id,
+            "construction_id": it.construction_id, "construction": album_constructions.brief(it.construction),
             "album": it.album.code if it.album else None,
             "inherits_place": bool(it.inherits_place),
             "zone_id": it.zone_id, "work_place": work_place(it.section, it.album),
@@ -244,6 +245,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
 
     d["material_items"] = [{
         "id": m.id, "work_item_id": m.work_item_id, "material_id": m.material_id,
+        "construction_id": m.construction_id, "construction": album_constructions.brief(m.construction),
         "material": m.manual_name or (m.material.name if m.material else None),
         "review_status": _review_status(m), "review_rejection": m.review_rejection,
         "manual_name": m.manual_name,
@@ -728,6 +730,7 @@ def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFac
             site_id=r.site_id, project_id=r.project_id, work_type_id=item.work_type_id,
             foreman_id=r.foreman_id, fact_date=r.report_date, shift=r.shift,
             section_id=item.section_id, album_id=item.album_id, zone_id=item.zone_id,
+            construction_id=item.construction_id,
             volume=item.volume, planned_volume=item.planned_volume, percent=item.percent,
             status=item.status, is_hidden=bool(item.is_hidden), weather=r.weather,
             temperature=r.temperature_max, deviation_reason=item.deviation_reason,
@@ -744,6 +747,7 @@ def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFac
         fact.is_hidden = bool(item.is_hidden)
         fact.section_id = item.section_id
         fact.album_id = item.album_id
+        fact.construction_id = item.construction_id
         fact.zone_id = item.zone_id
         fact.deviation_reason = item.deviation_reason
         fact.description = item.description
@@ -768,12 +772,13 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     inherits = payload.inherits_place if payload.inherits_place is not None else not any(
         x is not None for x in selected)
     location = place_ids(r) if inherits else resolve_place(db, r.site_id, *selected)
+    scope = album_constructions.resolve(db, payload.construction_id, location[1])
 
     item = ShiftWorkItem(
         report_id=r.id, work_type_id=wt.id if wt else None, fact_id=payload.fact_id,
         manual_name=None if wt else payload.manual_name.strip(),
         manual_unit_id=None if wt else payload.manual_unit_id,
-        inherits_place=inherits,
+        inherits_place=inherits and scope is None, construction_id=scope.id if scope else None,
         volume=payload.volume, planned_volume=payload.planned_volume,
         percent=payload.percent if payload.percent is not None
         else auto_percent(payload.volume, payload.planned_volume),
@@ -853,6 +858,14 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     item.work_type = wt
     item.work_type_id = wt.id if wt else None
     _update_child_place(db, r, item, payload.model_dump(exclude_unset=True))
+    target = payload.construction_id if "construction_id" in payload.model_fields_set else item.construction_id
+    item.construction = album_constructions.resolve(db, target, item.album_id)
+    item.construction_id = target
+    if target is not None:
+        item.inherits_place = False
+    for material in r.material_items:
+        if material.work_item_id == iid and material.construction_id is not None:
+            album_constructions.material_scope(db, material.construction_id, item, r)
     for k in ("volume", "planned_volume", "percent",
               "status", "deviation_reason", "description", "hours", "sort_order"):
         v = getattr(payload, k)
@@ -927,6 +940,8 @@ def delete_work_item(rid: int, iid: int, request: Request, db: DbDep, user=Depen
     if item.is_auto:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Авто-позиция цеха удаляется только вместе с записями журнала")
+    if any(material.work_item_id == iid for material in r.material_items):
+        raise HTTPException(409, "Сначала удалите материалы, привязанные к этой строке работы")
     positions = {x.position_id for x in (item.rebar_items or []) if x.position_id}
     was_concrete = False
     if item.fact_id:
@@ -1023,6 +1038,7 @@ def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
     if not payload.material_id and not payload.material_type_id and not manual_name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "Выберите материал из базы «Материалы» или впишите его вручную")
+    work = None
     if payload.work_item_id is not None:
         work = db.get(ShiftWorkItem, payload.work_item_id)
         if not work or work.report_id != rid:
@@ -1033,7 +1049,9 @@ def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
             raise HTTPException(422, "Материал недоступен на объекте")
     if payload.unit_id is not None:
         get_or_404(db, Unit, payload.unit_id, "Единица")
+    scope = album_constructions.material_scope(db, payload.construction_id, work, r)
     item = ShiftMaterialItem(report_id=rid, work_item_id=payload.work_item_id,
+                             construction_id=scope.id if scope else None,
                              material_id=payload.material_id,
                              material_type_id=payload.material_type_id,
                              quantity=payload.quantity, unit_id=payload.unit_id,
@@ -1226,7 +1244,8 @@ def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
 def report_catalog(rid: int, db: DbDep, user=Depends(current_user)):
     report = get_report_or_404(db, rid)
     ensure_report_access(db, user, report)
-    return {"report_id": rid, **site_catalog.catalog(db, report.site_id)}
+    return {"report_id": rid, **site_catalog.catalog(db, report.site_id),
+            "constructions": album_constructions.choices(db, site_id=report.site_id)}
 
 
 class CatalogDecision(BaseModel):

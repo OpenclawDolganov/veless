@@ -19,6 +19,8 @@ from ..audit import write_audit
 from ..database import get_db
 from ..deps import get_or_404
 from ..models import (
+    AlbumConstruction,
+    AlbumConstructionMember,
     AlbumMaterialItem,
     AlbumWorkItem,
     ConcreteStructure,
@@ -28,15 +30,17 @@ from ..models import (
     RebarPosition,
     Section,
     Site,
+    ShiftWorkItem,
+    ShiftMaterialItem,
     Unit,
     WorkFact,
     WorkType,
     Zone,
 )
-from ..schemas import AlbumIn, AlbumWorkItemIn, SectionIn
+from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
-from ..services import album_import
-from ..services.site_catalog import lock_catalog
+from ..services import album_import, album_constructions
+from ..services.site_catalog import lock_catalog, new_reference, normalize
 from ..services.excel_history import tree_history
 from ..services.rebar import normalize_album_code
 
@@ -263,6 +267,10 @@ def delete_album(aid: int, request: Request, db: DbDep,
         "concrete": db.scalar(select(func.count(ConcreteStructure.id))
                              .where(ConcreteStructure.album_id == aid)) or 0,
     }
+    used["shift_works"] = db.scalar(select(func.count(ShiftWorkItem.id)).where(ShiftWorkItem.album_id == aid))
+    used["shift_materials_scoped"] = db.scalar(select(func.count(ShiftMaterialItem.id)).join(
+        AlbumConstruction, ShiftMaterialItem.construction_id == AlbumConstruction.id
+    ).where(AlbumConstruction.album_id == aid))
     history_count = db.scalar(select(func.count()).select_from(ExcelHistoryRow)
                               .where(ExcelHistoryRow.album_id == aid)) or 0
     if history_count:
@@ -438,10 +446,12 @@ def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
     fact = round(float(db.scalar(
         select(func.coalesce(func.sum(WorkFact.volume), 0.0))
         .where(WorkFact.album_id == it.album_id,
-               WorkFact.work_type_id == it.work_type_id)) or 0), 2)
+               WorkFact.work_type_id == it.work_type_id,
+               WorkFact.construction_id == it.construction_id)) or 0), 2)
     planned = round(float(it.planned_volume or 0), 2)
     return {
         "id": it.id, "album_id": it.album_id, "work_type_id": it.work_type_id,
+        "construction_id": it.construction_id, "construction": album_constructions.brief(it.construction),
         "work_type": it.work_type.name if it.work_type else None,
         "work_type_code": it.work_type.code if it.work_type else None,
         "unit_id": it.unit_id, "unit": unit.name if unit else None,
@@ -465,6 +475,7 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     d = album_dict(a, db)
     d["boq"] = _album_boq(db, aid)
     d["materials"] = _album_materials(db, aid)
+    d["constructions"] = album_constructions.choices(db, album_id=aid)
     history = tree_history(db, a.site_id, [a]).get(aid)
     if history:
         d["excel_history"] = history
@@ -477,11 +488,12 @@ ALBUM_IMPORT = "/work-places/albums/{aid}/import"
 
 
 def _album_materials(db, aid):
-    return [{"material_id": row.material_id, "name": row.material.name,
+    return [{"id": row.id, "material_id": row.material_id, "name": row.material.name,
+             "construction_id": row.construction_id, "construction": album_constructions.brief(row.construction),
              "code": row.material.code, "unit": row.unit.name,
              "planned_quantity": row.planned_quantity, "note": row.note}
             for row in db.scalars(select(AlbumMaterialItem).where(
-                AlbumMaterialItem.album_id == aid).order_by(AlbumMaterialItem.material_id))]
+                AlbumMaterialItem.album_id == aid).order_by(AlbumMaterialItem.material_id, AlbumMaterialItem.id))]
 
 
 def _active_album(db, aid):
@@ -489,6 +501,55 @@ def _active_album(db, aid):
     if not album.is_active:
         raise HTTPException(409, "Альбом неактивен")
     return album
+
+
+class ConstructionIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    designation: str = Field(min_length=1, max_length=64)
+    is_group: bool = False
+    member_ids: list[int] = Field(default_factory=list, max_length=1000)
+
+
+@router.post("/work-places/albums/{aid}/constructions", status_code=201)
+def create_construction(aid: int, payload: ConstructionIn, request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    row = album_constructions.save(db, _active_album(db, aid), payload)
+    write_audit(db, action="album_construction_create", user=user, request=request,
+                entity="album", entity_id=aid, detail={"construction_id": row.id, **payload.model_dump()},
+                commit=False)
+    db.commit()
+    return album_constructions.brief(row)
+
+
+@router.put("/work-places/albums/{aid}/constructions/{cid}")
+def update_construction(aid: int, cid: int, payload: ConstructionIn, request: Request, db: DbDep,
+                        user: AlbumEditor):
+    lock_catalog(db)
+    album = _active_album(db, aid)
+    row = album_constructions.resolve(db, cid, aid, groups=True)
+    album_constructions.save(db, album, payload, row)
+    write_audit(db, action="album_construction_update", user=user, request=request,
+                entity="album", entity_id=aid, detail={"construction_id": cid, **payload.model_dump()},
+                commit=False)
+    db.commit()
+    return album_constructions.brief(row)
+
+
+@router.delete("/work-places/albums/{aid}/constructions/{cid}")
+def delete_construction(aid: int, cid: int, request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    _active_album(db, aid)
+    row = album_constructions.resolve(db, cid, aid, groups=True)
+    usage = [model.construction_id for model in (AlbumWorkItem, AlbumMaterialItem, WorkFact,
+                                                  ShiftWorkItem, ShiftMaterialItem)]
+    if any(db.scalar(select(column).where(column == cid).limit(1))
+           for column in [*usage, AlbumConstructionMember.member_id]):
+        raise HTTPException(409, "Конструкция уже входит в группу или используется в ведомости либо отчёте")
+    db.delete(row)
+    write_audit(db, action="album_construction_delete", user=user, request=request,
+                entity="album", entity_id=aid, detail={"construction_id": cid}, commit=False)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get(ALBUM_IMPORT + "/template")
@@ -527,8 +588,28 @@ def apply_album_import(aid: int, token: str, request: Request, db: DbDep, user: 
     return preview["counts"]
 
 
+def _plan_reference(db, kind, model, ref_id, draft, scope_id, label):
+    if (ref_id is None) == (draft is None):
+        raise HTTPException(422, "Выберите позицию справочника или заполните поля новой позиции")
+    if draft is None:
+        return get_or_404(db, model, ref_id, label)
+    if scope_id is None:
+        raise HTTPException(422, "Укажите конструкцию или группу для новой позиции")
+    name, code = draft.name.strip(), (draft.code or "").strip()
+    unit = get_or_404(db, Unit, draft.unit_id, "Единица измерения")
+    if not name or not unit.is_active:
+        raise HTTPException(422, "Укажите наименование и активную единицу измерения")
+    if any(normalize(n) == normalize(name) or (code and normalize(c) == normalize(code))
+           for n, c in db.execute(select(model.name, model.code))):
+        raise HTTPException(409, "Такое наименование или код уже есть. Выберите позицию из справочника.")
+    return new_reference(db, kind, name, unit.id, code or None)
+
+
 class MaterialPlanIn(BaseModel):
-    material_id: int
+    item_id: int | None = None
+    construction_id: int | None = None
+    material_id: int | None = None
+    reference: AlbumReferenceIn | None = None
     planned_quantity: float = Field(ge=0, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=2000)
 
@@ -537,28 +618,43 @@ class MaterialPlanIn(BaseModel):
 def put_album_material(aid: int, payload: MaterialPlanIn, request: Request, db: DbDep, user: AlbumEditor):
     lock_catalog(db)
     _active_album(db, aid)
-    obj = get_or_404(db, Material, payload.material_id, "Материал")
+    album_constructions.resolve(db, payload.construction_id, aid, groups=True)
+    if payload.item_id is not None and payload.reference is not None:
+        raise HTTPException(422, "Новую позицию добавляют отдельной строкой")
+    obj = _plan_reference(db, "materials", Material, payload.material_id, payload.reference,
+                          payload.construction_id, "Материал")
     if not obj.is_active or not obj.unit_id:
         raise HTTPException(422, "Выберите активный материал с единицей измерения")
-    item = db.get(AlbumMaterialItem, (aid, obj.id))
+    match = db.scalar(select(AlbumMaterialItem).where(AlbumMaterialItem.album_id == aid,
+        AlbumMaterialItem.material_id == obj.id, AlbumMaterialItem.construction_id == payload.construction_id))
+    item = match
+    if payload.item_id is not None:
+        item = db.get(AlbumMaterialItem, payload.item_id)
+        if not item or item.album_id != aid or item.material_id != obj.id:
+            raise HTTPException(404, "Плановая позиция материала не найдена в альбоме")
+        if match and match.id != item.id:
+            raise HTTPException(409, "Материал уже внесён для этой конструкции или группы")
     if item and item.unit_id != obj.unit_id:
         raise HTTPException(409, "Единица изменилась в справочнике. Проверьте план перед заменой позиции.")
     if item is None:
         item = AlbumMaterialItem(album_id=aid, material_id=obj.id, unit_id=obj.unit_id)
         db.add(item)
+    item.construction_id = payload.construction_id
     item.planned_quantity = payload.planned_quantity
     item.note = payload.note
     write_audit(db, action="album_material_save", user=user, request=request, entity="album",
-                entity_id=aid, detail=payload.model_dump(), commit=False)
+                entity_id=aid, detail={**payload.model_dump(), "material_id": obj.id}, commit=False)
     db.commit()
     return _album_materials(db, aid)
 
 
 @router.delete("/work-places/albums/{aid}/materials/{mid}")
-def delete_album_material(aid: int, mid: int, request: Request, db: DbDep, user: AlbumEditor):
+def delete_album_material(aid: int, mid: int, request: Request, db: DbDep, user: AlbumEditor,
+                          construction_id: int | None = None):
     lock_catalog(db)
     _active_album(db, aid)
-    item = db.get(AlbumMaterialItem, (aid, mid))
+    item = db.scalar(select(AlbumMaterialItem).where(AlbumMaterialItem.album_id == aid,
+        AlbumMaterialItem.material_id == mid, AlbumMaterialItem.construction_id == construction_id))
     if not item:
         raise HTTPException(404, "Материал отсутствует в альбоме")
     db.delete(item)
@@ -569,29 +665,35 @@ def delete_album_material(aid: int, mid: int, request: Request, db: DbDep, user:
 
 
 @router.post("/work-places/albums/{aid}/boq", status_code=status.HTTP_201_CREATED)
-def add_boq_item(aid: int, payload: AlbumWorkItemIn, request: Request, db: DbDep,
+def add_boq_item(aid: int, payload: AlbumWorkCreate, request: Request, db: DbDep,
                  admin=Depends(require_roles(*EDIT_REF_ROLES))):
     lock_catalog(db)
     _active_album(db, aid)
-    wt = get_or_404(db, WorkType, payload.work_type_id, "Вид работы")
+    album_constructions.resolve(db, payload.construction_id, aid)
+    wt = _plan_reference(db, "works", WorkType, payload.work_type_id, payload.reference,
+                         payload.construction_id, "Вид работы")
+    if payload.reference is not None and (not payload.is_active or payload.unit_id not in (None, wt.unit_id)):
+        raise HTTPException(422, "Новый вид работ требует активной строки с той же единицей измерения")
     dup = db.scalar(select(AlbumWorkItem).where(
-        AlbumWorkItem.album_id == aid, AlbumWorkItem.work_type_id == payload.work_type_id))
+        AlbumWorkItem.album_id == aid, AlbumWorkItem.work_type_id == wt.id,
+        AlbumWorkItem.construction_id == payload.construction_id))
     if dup:
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            f"Вид работы «{wt.name}» уже есть в ведомости альбома")
+                            f"Вид работы «{wt.name}» уже есть для этой конструкции или без привязки")
     if payload.unit_id:
         get_or_404(db, Unit, payload.unit_id, "Единица измерения")
-    it = AlbumWorkItem(album_id=aid, work_type_id=payload.work_type_id,
+    it = AlbumWorkItem(album_id=aid, work_type_id=wt.id, construction_id=payload.construction_id,
                        unit_id=payload.unit_id or wt.unit_id,
                        planned_volume=payload.planned_volume, note=payload.note,
                        sort_order=payload.sort_order, is_active=payload.is_active)
     db.add(it)
-    db.commit()
-    db.refresh(it)
+    db.flush()
     write_audit(db, action="album_boq_create", user=admin, request=request,
                 entity="album_work_item", entity_id=it.id,
                 detail={"album_id": aid, "work_type_id": it.work_type_id,
-                        "planned_volume": it.planned_volume})
+                        "planned_volume": it.planned_volume,
+                        "new_reference": payload.reference is not None}, commit=False)
+    db.commit()
     return _boq_item_dict(it, db)
 
 
@@ -600,10 +702,13 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
                     admin=Depends(require_roles(*EDIT_REF_ROLES))):
     lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
-    if payload.work_type_id != it.work_type_id:
+    target = payload.construction_id if "construction_id" in payload.model_fields_set else it.construction_id
+    album_constructions.resolve(db, target, it.album_id)
+    if payload.work_type_id != it.work_type_id or target != it.construction_id:
         dup = db.scalar(select(AlbumWorkItem).where(
             AlbumWorkItem.album_id == it.album_id,
             AlbumWorkItem.work_type_id == payload.work_type_id,
+            AlbumWorkItem.construction_id == target,
             AlbumWorkItem.id != iid))
         if dup:
             raise HTTPException(status.HTTP_409_CONFLICT,
@@ -611,6 +716,7 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
     before = {"work_type_id": it.work_type_id, "planned_volume": it.planned_volume,
               "note": it.note}
     it.work_type_id = payload.work_type_id
+    it.construction_id = target
     it.unit_id = payload.unit_id
     it.planned_volume = payload.planned_volume
     it.note = payload.note

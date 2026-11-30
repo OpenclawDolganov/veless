@@ -61,6 +61,8 @@ def full_report(db: Session, report: ShiftReport) -> bytes:
     for i, m in enumerate(list(report.material_items or []), start=1):
         mt = m.material_type.name if m.material_type else "—"
         mat = m.manual_name or (m.material.name if m.material else "")
+        if m.construction:
+            mat += f" · {m.construction.designation} · {m.construction.name}"
         unit = m.unit.name if m.unit else ""
         r = write_row(ws, r, [i, mt, mat, unit, fmt_num(m.quantity, 3), m.note or ""],
                       fill=ALT_FILL if i % 2 == 0 else None)

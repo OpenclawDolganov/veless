@@ -8,6 +8,7 @@ import {
   Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
 } from '../components/ui';
 
+import { constructionLabel } from "../components/AlbumConstructions";
 import { CatalogReviewBadge } from "../components/Catalog";
 
 const KIND = { draft: 'warn', submitted: 'info', verified: 'ok', returned: 'err' };
@@ -92,7 +93,8 @@ export default function ReportDetail() {
       {d.can_review_catalog && !!pending.length && <Card title="Ручные позиции на проверке">
         {pending.map((entry) => <div className="spread" key={`${entry.kind}:${entry.row.id}`}>
           <span>{entry.kind === 'works' ? 'Работа' : 'Материал'}: {entry.label} ·
-            {' '}{entry.row.unit || 'без единицы'}{entry.place ? ` · ${entry.place}` : ''}</span>
+            {' '}{entry.row.unit || 'без единицы'}{entry.place ? ` · ${entry.place}` : ''}
+            {entry.row.construction && ` · ${constructionLabel(entry.row.construction)}`}</span>
           <Btn sm onClick={() => setReview(entry)}>Проверить позицию</Btn>
         </div>)}
       </Card>}
@@ -199,7 +201,8 @@ export default function ReportDetail() {
         <Table compact rows={d.work_items} empty="Работ нет" columns={[
           { key: 'no', title: '№', num: true },
           { key: 'work_type', title: 'Вид работ', render: (r) => (
-            <>{r.work_type} <CatalogReviewBadge item={r} />{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
+            <>{r.work_type} <CatalogReviewBadge item={r} />
+              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
@@ -253,6 +256,7 @@ export default function ReportDetail() {
             <>
               {r.material}
               <CatalogReviewBadge item={r} />
+              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}
             </>
           ) },
           { key: 'material_type', title: 'Тип' },

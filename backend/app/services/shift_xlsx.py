@@ -221,6 +221,8 @@ def _work_place(item) -> str:
         parts.append(f"секция {item.section.name}")
     if getattr(item, "album", None):
         parts.append(f"альбом {item.album.code}")
+    if item.construction:
+        parts.append(f"{item.construction.designation} · {item.construction.name}")
     return ", ".join(parts)
 
 
@@ -242,6 +244,8 @@ def _material_text(mi) -> str:
             or (mi.material_type.name if mi.material_type else None) or "Материал")
     unit = mi.unit.name if mi.unit else ""
     txt = f"{name} — {fmt_num(mi.quantity, 3)} {unit}".rstrip()
+    if mi.construction:
+        txt += f" · {mi.construction.designation} · {mi.construction.name}"
     if mi.note:
         txt += f" · {mi.note}"
     return txt
