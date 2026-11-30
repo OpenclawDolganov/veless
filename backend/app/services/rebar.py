@@ -1,5 +1,5 @@
 """Сервис арматуры: нормализация шифров, серверный пересчёт веса, привязка
-записей журнала цеха к позициям свода, пересчёт остатков склада.
+записей журнала цеха к позициям свода, расчёт готовности монтажа.
 
 Правила (README, docs/ARCHITECTURE.md):
   * шифры альбома нормализуются: «КЖ 15.1» → «КЖ-15.1»;
@@ -7,7 +7,7 @@
     при ошибочном элементе в файле выполняется повторная попытка БЕЗ элемента,
     если кандидат единственный;
   * вес всегда считает сервер: штуки × длина × вес 1 м;
-  * остаток склада = изготовлено цехом − смонтировано линией.
+  * остаток монтажа = проект − смонтировано по позициям с планом.
 """
 from __future__ import annotations
 
@@ -249,7 +249,7 @@ def rebar_kpi(db: Session, site_id: int | None = None, *, rows=None, installs=No
         "planned": round(planned, 1),
         "manufactured": round(man, 1),
         "installed": round(inst, 1),
-        "remaining": round(man - inst, 1),
+        "remaining": round(sum(p.remaining_weight or 0 for p in rows), 1),
         "readiness": round(inst / planned * 100, 2) if planned else 0.0,
         "manufacture_readiness": round(man / planned * 100, 2) if planned else 0.0,
     }

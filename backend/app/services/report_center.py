@@ -534,7 +534,6 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
         {"Показатель": "Машино-часы", "Значение": _n(mh, 1), "Ед.": "маш-ч"},
         {"Показатель": "Арматура изготовлена цехом", "Значение": _n(man, 1), "Ед.": "кг"},
         {"Показатель": "Арматура смонтирована", "Значение": _n(inst, 1), "Ед.": "кг"},
-        {"Показатель": "Остаток на складе арматуры", "Значение": _n(man - inst, 1), "Ед.": "кг"},
     ]
 
 
@@ -700,7 +699,7 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
                 "Ø": int(p.diameter or 0), "Класс": p.grade or "", "Длина, м": _n(p.length, 2),
                 "Кол-во, шт": _n(p.total_count, 0), "Вес 1 м, кг": _n(p.weight_per_meter, 3),
                 "План, кг": _n(p.planned_weight, 1), "Изготовлено, кг": _n(p.manufactured_weight, 1),
-                "Смонтировано, кг": _n(p.installed_weight, 1), "Остаток, кг": _n(p.remaining_weight, 1),
+                "Смонтировано, кг": _n(p.installed_weight, 1), "Осталось смонтировать, кг": _n(p.remaining_weight, 1),
             })
         return out
     if code == "shop_journal":

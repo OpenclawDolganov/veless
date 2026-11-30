@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated
 from pathlib import PurePosixPath
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -524,6 +525,12 @@ class ConstructionIn(BaseModel):
     member_ids: list[int] = Field(default_factory=list, max_length=1000)
 
 
+@router.get("/work-places/constructions")
+def list_album_constructions(album_id: int, db: DbDep, user=Depends(current_user)):
+    get_or_404(db, DrawingAlbum, album_id, "Альбом РД")
+    return {"items": album_constructions.choices(db, album_id=album_id)}
+
+
 @router.post("/work-places/albums/{aid}/constructions", status_code=201)
 def create_construction(aid: int, payload: ConstructionIn, request: Request, db: DbDep, user: AlbumEditor):
     lock_catalog(db)
@@ -627,6 +634,86 @@ class MaterialPlanIn(BaseModel):
     reference: AlbumReferenceIn | None = None
     planned_quantity: float = Field(ge=0, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=2000)
+
+
+class SpecialtyPlanIn(BaseModel):
+    kind: Literal["concrete", "rebar", "detail"]
+    construction_id: int | None = None
+    construction: ConstructionIn | None = None
+    name: str | None = Field(default=None, max_length=200)
+    grade: str | None = Field(default=None, max_length=16)
+    diameter: float | None = Field(default=None, gt=0, le=100, allow_inf_nan=False)
+    quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+@router.post("/work-places/albums/{aid}/specialty-plan", status_code=201)
+def create_specialty_plan(aid: int, payload: SpecialtyPlanIn, request: Request,
+                          db: DbDep, user: AlbumEditor):
+    """Save a construction and its material plan in one transaction."""
+    from ..models import WorkbookCatalogLink
+    from ..services.rebar import ensure_rebar_material
+    from ..services.album_specialty_plan import unit_factor
+    lock_catalog(db)
+    album = _active_album(db, aid)
+    if (payload.construction_id is None) == (payload.construction is None):
+        raise HTTPException(422, "Выберите существующую или добавьте новую конструкцию")
+    if payload.construction and payload.construction.is_group:
+        raise HTTPException(422, "Выберите отдельную конструкцию")
+    node = (album_constructions.save(db, album, payload.construction) if payload.construction
+            else album_constructions.resolve(db, payload.construction_id, aid))
+    if payload.quantity is None:
+        if not payload.construction:
+            raise HTTPException(422, "Укажите проектное количество материала")
+    else:
+        grade = (payload.grade or "").strip().upper()
+        detail = (payload.name or "").strip()
+        kind = None
+        specialty = "concrete" if payload.kind == "concrete" else "rebar"
+        if specialty == "concrete":
+            if not grade:
+                raise HTTPException(422, "Укажите марку бетона")
+            name, unit_name = f"Бетон {grade}", "м3"
+        elif payload.kind == "rebar":
+            if not grade or payload.diameter is None:
+                raise HTTPException(422, "Укажите класс и диаметр арматуры")
+            grade = grade.replace("A", "А")
+            kind = ensure_rebar_material(db, payload.diameter, grade)
+            name, unit_name = kind.name, "кг"
+        else:
+            if not detail:
+                raise HTTPException(422, "Укажите наименование или обозначение детали")
+            name, unit_name = f"Арматурная деталь {detail}", "кг"
+        candidates = [m for m in db.scalars(select(Material).order_by(Material.id))
+                      if normalize(m.name) == normalize(name)]
+        obj = next((m for m in candidates if m.is_active and unit_factor(m.unit, specialty) == 1), None)
+        if obj is None and candidates:
+            raise HTTPException(409, "Материал уже есть в справочнике. Проверьте его активность и единицу измерения.")
+        if obj is None:
+            unit = db.scalar(select(Unit).where(Unit.name == unit_name))
+            if unit is None:
+                unit = Unit(name=unit_name)
+                db.add(unit)
+                db.flush()
+            obj = new_reference(db, "materials", name, unit.id)
+        if kind:
+            if obj.material_type_id and obj.material_type_id != kind.id:
+                raise HTTPException(409, "У материала в справочнике указан другой тип арматуры")
+            obj.material_type_id = kind.id
+        book_stream = "concrete_plan" if specialty == "concrete" else "rebar_plan"
+        in_history = db.scalar(select(WorkbookCatalogLink.row_id).join(ExcelHistoryRow,
+            ExcelHistoryRow.id == WorkbookCatalogLink.row_id).where(
+            WorkbookCatalogLink.construction_id == node.id, WorkbookCatalogLink.material_id == obj.id,
+            ExcelHistoryRow.stream == book_stream).limit(1))
+        in_plan = db.scalar(select(AlbumMaterialItem.id).where(AlbumMaterialItem.album_id == aid,
+            AlbumMaterialItem.construction_id == node.id, AlbumMaterialItem.material_id == obj.id))
+        if in_history or in_plan:
+            raise HTTPException(409, "Материал уже есть в проекте этой конструкции. Проверьте позиции альбома РД.")
+        db.add(AlbumMaterialItem(album_id=aid, construction_id=node.id, material_id=obj.id,
+                                 unit_id=obj.unit_id, planned_quantity=payload.quantity))
+    write_audit(db, action="album_specialty_plan_create", user=user, request=request, entity="album",
+                entity_id=aid, detail={**payload.model_dump(), "construction_id": node.id}, commit=False)
+    db.commit()
+    return album_constructions.brief(node)
 
 
 @router.put("/work-places/albums/{aid}/materials")

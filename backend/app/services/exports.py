@@ -217,7 +217,7 @@ def shop_dynamics(days: list[dict], albums: list[dict]) -> bytes:
     set_landscape_a4(ws2)
     r = brand_header(ws2, "Прогресс по альбомам РД (план / изготовлено / смонтировано)", width=8)
     r = table_header(ws2, r, ["Альбом РД", "Наименование", "План, кг", "Изготовлено, кг",
-                              "Смонтировано, кг", "Остаток, кг", "% изготовления", "% монтажа"],
+                              "Смонтировано, кг", "Остаток монтажа, кг", "% изготовления", "% монтажа"],
                      [14, 40, 13, 15, 15, 13, 14, 12])
     for a in albums:
         r = write_row(ws2, r, [a.get("code") or "—", a.get("name") or "", fmt_num(a.get("planned"), 1),
@@ -246,15 +246,15 @@ def stock_export(cut: str, data: dict, meta: dict | None = None) -> bytes:
     ws.title = "Склад"
     set_landscape_a4(ws)
     r = brand_header(ws, STOCK_TITLES.get(cut, "Остатки арматуры"),
-                     f"Остаток = изготовлено цехом − смонтировано линией · "
+                     f"Остаток монтажа = проект − смонтировано по позициям с планом · "
                      f"на {meta.get('as_of') or fmt_date(_date.today())}", width=9)
     headers = ["№", "Разрез / позиция", "План, шт", "План, кг", "Изготовлено, шт", "Изготовлено, кг",
-               "Смонтировано, шт", "Смонтировано, кг", "Остаток, кг", "% монтажа", "% плана"]
+               "Смонтировано, шт", "Смонтировано, кг", "Остаток монтажа, кг", "% монтажа", "% плана"]
     widths = [6, 54, 11, 12, 14, 14, 15, 15, 13, 11, 10]
     if cut == "position":
         headers = ["№", "Позиция (альбом / конструктив / элемент / поз. / Ø класс)", "План, шт", "План, кг",
                    "Изготовлено, шт", "Изготовлено, кг", "Смонтировано, шт", "Смонтировано, кг",
-                   "Остаток, кг", "% монтажа", "% плана"]
+                   "Остаток монтажа, кг", "% монтажа", "% плана"]
     r = table_header(ws, r, headers, widths)
 
     def _row(i: int, row: dict, *, bold: bool = False, fill=None, indent: int = 0):
@@ -303,7 +303,7 @@ def rebar_registry(rows: list[dict], meta: dict | None = None) -> bytes:
                      f"альбомов РД: {meta.get('albums', '—')}", width=16)
     r = table_header(ws, r, ["№", "Альбом РД", "Секция", "Конструктив", "Элемент", "Поз.", "Ø", "Класс",
                              "Длина, м", "Кол-во, шт", "Вес 1 м, кг", "План, кг", "Готовность, %",
-                             "Изготовлено, кг", "Смонтировано, кг", "Складской остаток, кг"],
+                             "Изготовлено, кг", "Смонтировано, кг", "Осталось смонтировать, кг"],
                      [6, 12, 14, 28, 24, 8, 6, 8, 10, 12, 12, 12, 13, 15, 15, 15])
     for i, p in enumerate(rows, start=1):
         planned = float(p.get("planned_weight") or 0)
@@ -316,7 +316,7 @@ def rebar_registry(rows: list[dict], meta: dict | None = None) -> bytes:
             fmt_num(p.get("weight_per_meter"), 3), fmt_num(p.get("planned_weight"), 1),
             fmt_num(inst / planned * 100 if planned else None, 1),
             fmt_num(p.get("manufactured_weight"), 1), fmt_num(inst, 1),
-            fmt_num((p.get("manufactured_weight") or 0) - inst, 1),
+            fmt_num(p.get("remaining_weight"), 1),
         ], fill=ALT_FILL if i % 2 == 0 else None, small=True)
     freeze(ws, "A6")
     return to_bytes(wb)

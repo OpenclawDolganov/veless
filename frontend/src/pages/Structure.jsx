@@ -53,48 +53,6 @@ function MaterialHistory({ stats, compact = false }) {
   </Card>;
 }
 
-function WorkbookConstructions({ rows }) {
-  const [kind, setKind] = useState(rows[0].kind);
-  const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
-  const { id, unit, plan } = HISTORY_MATERIALS[kind === 'concrete' ? 0 : 1];
-  const filtered = rows.filter((r) => r.kind === kind && [r.name, r.mark, r.axis, r.level].join(' ')
-    .toLowerCase().includes(query.trim().toLowerCase()));
-  const totalPages = Math.ceil(filtered.length / 30);
-  return <Card title="Конструкции из Excel"
-    subtitle="Разбивка показывает историю из книги. Если её заменил веб-факт, остаток по конструкции не рассчитывается.">
-    <div className="filters">
-      <Field label="Книга">
-        <Select value={kind} options={[{ id: 'concrete', title: 'Бетон' }, { id: 'rebar', title: 'Арматура' }]
-          .filter((option) => rows.some((row) => row.kind === option.id))}
-          onChange={(e) => { setKind(e.target.value); setPage(0); }} />
-      </Field>
-      <Field label="Поиск по конструкции">
-        <Input value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
-      </Field>
-    </div>
-    <Table compact rows={filtered.slice(page * 30, page * 30 + 30)} rowKey={(r) => JSON.stringify(r.id)}
-      empty="Конструкции не найдены" columns={[
-        { key: 'name', title: 'Конструктив' },
-        { key: 'mark', title: kind === 'concrete' ? 'Позиция' : 'Элемент' },
-        ...(kind === 'concrete' ? [{ key: 'axis', title: 'Оси' }, { key: 'level', title: 'Отметка' }] : []),
-        { key: 'plan', title: 'Проект по РД', render: (r) => historyPlan(r.stats, plan, unit) },
-        { key: 'fact', title: kind === 'concrete' ? 'Уложено по Excel' : 'Смонтировано по Excel',
-          render: (r) => historyAmount(r.stats[id] ?? 0, unit) },
-        ...(kind === 'rebar' ? [{ key: 'shop', title: 'Изготовлено по Excel',
-          render: (r) => historyAmount(r.stats.rebar_shop ?? 0, unit) }] : []),
-        { key: 'without', title: 'Выполнено без проекта', render: (r) => historyAmount(r.stats[id + '_without_plan'], unit) },
-        { key: 'balance', title: 'Остаток', render: (r) => r.stats[id + '_overlap'] ? 'Пересечение с вебом'
-          : historyBalance(r.stats[id + '_balance'], unit) },
-      ]} />
-    {totalPages > 1 && <div className="btn-row">
-      <Btn sm disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</Btn>
-      <span>Страница {page + 1} из {totalPages}</span>
-      <Btn sm disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Далее</Btn>
-    </div>}
-  </Card>;
-}
-
 /* собрать плоские списки зон и секций из дерева (для селекторов форм) */
 function collect(nodes, acc) {
   (nodes || []).forEach((n) => {
@@ -369,10 +327,8 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn kind={tab === 'materials' ? 'primary' : 'ghost'} onClick={() => setTab('materials')}>Материалы</Btn>
           <Btn kind={tab === 'constructions' ? 'primary' : 'ghost'}
             onClick={() => setTab('constructions')}>Конструкции</Btn>
-          {d.excel_constructions?.length > 0 && <Btn kind={tab === 'excel' ? 'primary' : 'ghost'}
-            onClick={() => setTab('excel')}>Конструкции из Excel</Btn>}
         </div>
-        {canEdit && d.is_active && tab !== 'excel' && <div className="btn-row">
+        {canEdit && d.is_active && <div className="btn-row">
           {tab === 'constructions' ? <>
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
@@ -383,8 +339,7 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
         </div>}
       </div>
-      {tab === 'excel' ? <WorkbookConstructions rows={d.excel_constructions} />
-        : tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
+      {tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
         onEdit={setConstructionForm} onDelete={(r) =>
           mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
         : tab === 'works' ? <>
@@ -397,11 +352,11 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         { key: 'fact_volume', title: 'Факт', num: true, render: (r) => nf(r.fact_volume, 2) },
         { key: 'percent', title: '%', num: true, render: (r) => (r.percent == null ? '—'
           : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
-        canEdit && { key: 'act', title: '', render: (r) => r.read_only ? null : (
+        canEdit && d.is_active && { key: 'act', title: 'Действия', render: (r) => r.read_only ? null : (
           <span className="btn-row">
-            <Btn sm onClick={() => setItemForm({ item: r })}>✎</Btn>
+            <Btn sm onClick={() => setItemForm({ item: r })}>Изменить</Btn>
             <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
-              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}>✕</Btn>
+              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}>Удалить</Btn>
           </span>
         ) },
       ].filter(Boolean)} />

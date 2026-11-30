@@ -173,7 +173,7 @@ def _brief_shop(db: Session, user: User) -> list[dict]:
         items.append(_item(f"shop.sum.{pid}", "check", "err", "Требуется пересчёт позиции",
                            f"В журнале цеха {journal:.1f} кг, сохранено после пересчёта {cached:.1f} кг.",
                            {"type": "goto", "to": "/rebar"}))
-    over_plan = over_inst = 0
+    over_plan = 0
     for pos in rebar_view(db) if recent else ():
         pos_id = pos.id
         if pos_id not in recent:
@@ -186,14 +186,6 @@ def _brief_shop(db: Session, user: User) -> list[dict]:
                                    f"Изготовлено {pos.manufactured_weight or 0:.1f} кг при плане РД "
                                    f"{pos.planned_weight or 0:.1f} кг — укажите причину (обрезь, замена Ø, ошибка РД) "
                                    "или скорректируйте записи цеха.",
-                                   {"type": "goto", "to": "/rebar"}))
-        if (pos.installed_weight or 0) > (pos.manufactured_weight or 0) + 0.5:
-            over_inst += 1
-            if over_inst <= 3:
-                items.append(_item(f"shop.installed.{pos_id}", "check", "warn",
-                                   f"Позиция {pos.album_code or ''} {pos.position_no or ''}: смонтировано больше изготовленного",
-                                   f"Смонтировано {pos.installed_weight or 0:.1f} кг при изготовленном "
-                                   f"{pos.manufactured_weight or 0:.1f} кг — расход с остатка склада? Укажите причину.",
                                    {"type": "goto", "to": "/rebar"}))
     return items
 

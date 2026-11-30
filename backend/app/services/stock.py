@@ -1,4 +1,4 @@
-"""Склад арматуры: остаток = изготовлено цехом − смонтировано линией.
+"""Изготовление и монтаж арматуры: фактический складской остаток не рассчитывается.
 
 Четыре разреза (вкладка «Склад» страницы /rebar):
   1. по секциям и подобъектам;
@@ -37,19 +37,13 @@ class Row:
     installed_count: float = 0.0
     installed_weight: float = 0.0
     positions: int = 0
+    remaining_count: float = 0.0
+    remaining_weight: float = 0.0
     children: list["Row"] = field(default_factory=list)
 
     @property
-    def remaining_count(self) -> float:
-        return round(self.manufactured_count - self.installed_count, 3)
-
-    @property
-    def remaining_weight(self) -> float:
-        return round(self.manufactured_weight - self.installed_weight, 3)
-
-    @property
     def install_percent(self) -> float:
-        return round(self.installed_weight / self.manufactured_weight * 100, 2) if self.manufactured_weight else 0.0
+        return self.plan_percent
 
     @property
     def plan_percent(self) -> float:
@@ -58,8 +52,9 @@ class Row:
     def as_dict(self) -> dict:
         d = self.__dict__.copy()
         d.pop("children", None)
-        d["remaining_count"] = self.remaining_count
-        d["remaining_weight"] = self.remaining_weight
+        d["remaining_count"] = round(self.remaining_count, 3)
+        d["remaining_weight"] = round(self.remaining_weight, 3)
+        d["stock_weight"] = None
         d["install_percent"] = self.install_percent
         d["plan_percent"] = self.plan_percent
         if self.children:
@@ -99,6 +94,8 @@ def _bucket(pos: RebarPosition) -> Row:
         installed_count=ic,
         installed_weight=iw,
         positions=1,
+        remaining_count=pos.total_count - ic if pos.total_count is not None else 0,
+        remaining_weight=pos.remaining_weight or 0,
     )
 
 
@@ -112,6 +109,8 @@ def _merge(rows: list[Row]) -> Row:
         out.installed_count += r.installed_count
         out.installed_weight += r.installed_weight
         out.positions += r.positions
+        out.remaining_count += r.remaining_count
+        out.remaining_weight += r.remaining_weight
     return out
 
 
@@ -237,8 +236,11 @@ def kpi(db: Session, filters: dict | None = None) -> dict:
     planned_c = planned_w = 0.0
     mc = mw = ic = iw = 0.0
     n = 0
+    remaining_c = remaining_w = 0.0
     for pos in _positions(db, filters):
         n += 1
+        remaining_c += pos.total_count - pos.installed_count if pos.total_count is not None else 0
+        remaining_w += pos.remaining_weight or 0
         planned_c += float(pos.total_count or 0)
         planned_w += float(pos.planned_weight or 0)
         a, b = pos.manufactured_count, pos.manufactured_weight
@@ -256,9 +258,10 @@ def kpi(db: Session, filters: dict | None = None) -> dict:
         "manufactured_weight": round(mw + u["weight"], 1),
         "installed_count": round(ic, 1),
         "installed_weight": round(iw, 1),
-        "remaining_count": round(mc + u["count_pieces"] - ic, 1),
-        "remaining_weight": round(mw + u["weight"] - iw, 1),
-        "install_percent": round(iw / (mw + u["weight"]) * 100, 2) if (mw + u["weight"]) else 0.0,
+        "remaining_count": round(remaining_c, 1),
+        "remaining_weight": round(remaining_w, 1),
+        "stock_weight": None,
+        "install_percent": round(iw / planned_w * 100, 2) if planned_w else 0.0,
         "plan_percent": round(iw / planned_w * 100, 2) if planned_w else 0.0,
         "unlinked": u,
     }

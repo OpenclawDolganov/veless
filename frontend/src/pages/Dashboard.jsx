@@ -125,7 +125,7 @@ export default function Dashboard() {
               <span className="chip">Проект: {nf(data.progress.rebar.planned, 1)} кг</span>
               <span className="chip">Изготовлено: {nf(data.progress.rebar.manufactured, 1)} кг</span>
               <span className="chip">Смонтировано: {nf(data.progress.rebar.installed, 1)} кг</span>
-              <span className="chip">Остаток: {nf(data.progress.rebar.remaining, 1)} кг</span>
+              <span className="chip">Остаток монтажа: {nf(data.progress.rebar.remaining, 1)} кг</span>
               <span className="chip">% изготовления: {nf(data.progress.rebar.manufacture_readiness, 2)}</span>
             </div>
           </div>
