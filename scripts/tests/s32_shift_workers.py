@@ -71,7 +71,7 @@ def body(s):
                       if not w.get("is_shop") and not w.get("is_rebar"))
             for i in range(12):
                 result = pro.post(path + "/work-items", json={"work_type_id": wt["id"], "volume": 1,
-                    "hours": 8, "workers": [{"worker_id": workers[0]["id"], "hours": 3}] if i == 0 else []})
+                    "workers": [{"worker_id": workers[0]["id"], "hours": 3}] if i == 0 else []})
                 result.raise_for_status()
                 if i == 0:
                     ws = workbook().active
@@ -87,6 +87,9 @@ def body(s):
                     s.eq("номер и работа расположены слева", header[:5],
                          ("№ п/п", "Наименование вида строительных работ, оси, отметки",
                           None, "Ед. изм.", "Итого выполнено"))
+                    totals = result.json()["totals"]
+                    s.eq("API различает нормо-часы, матрицу и табель",
+                         [totals[key] for key in ("work_hours", "matrix_hours", "timesheet_hours")], [0, 3, 15])
                     work = result.json()["work_items"][0]
                     s.eq("объём под заголовком", work_row[header.index("Итого выполнено")], 1)
                     s.eq("единица под заголовком", work_row[header.index("Ед. изм.")], work["unit"])
@@ -129,9 +132,13 @@ def body(s):
                 s.check(f"{endpoint}: материал не перекрывает список рабочих",
                         any("тест материала" in str(v) for v in material_row[:col]) and bool(material_row[col]))
                 values = [str(v) for row in rows for v in row if v is not None]
+                s.check(f"{endpoint}: в сводке фактические часы исполнителей и табеля",
+                        any("часы исполнителей) — 3.0 ч; табель / по карнету — 15.0 ч" in v for v in values))
                 s.check(f"{endpoint}: материал сохранён", any("тест материала" in v for v in values))
 
             html = pro.get(path + "/print").raise_for_status().text
+            s.check("печать: фактические часы исполнителей без нормо-часов",
+                    "Часы исполнителей по работам — 3.0 ч; табель (по карнету) — 15.0 ч" in html)
             parser = Tables()
             parser.feed(html)
             table = next(t for t in parser.tables if t and any("Список рабочих" in cell[1] for cell in t[0]))

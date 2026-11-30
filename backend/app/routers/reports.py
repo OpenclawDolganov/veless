@@ -211,8 +211,8 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "work_type": it.manual_name or (it.work_type.name if it.work_type else None),
             "manual_name": it.manual_name, "manual_unit_id": it.manual_unit_id,
             "review_status": _review_status(it), "review_rejection": it.review_rejection,
-            "unit": it.manual_unit.name if it.manual_unit else (
-                it.work_type.unit.name if it.work_type and it.work_type.unit else None),
+            "unit": ("кг" if it.rebar_items else it.manual_unit.name if it.manual_unit else
+                     it.work_type.unit.name if it.work_type and it.work_type.unit else None),
             "is_shop": bool(it.work_type and it.work_type.is_shop),
             "is_rebar": bool(it.work_type and it.work_type.is_rebar),
             "is_hidden": it.is_hidden, "is_auto": it.is_auto,

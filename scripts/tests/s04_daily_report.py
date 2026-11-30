@@ -179,6 +179,7 @@ def body(s: Suite) -> None:
     if s.status("вторая позиция — армирование с деталями", r, 201):
         item2 = r.json()["work_items"][-1]
         s.eq("номер второй позиции", item2["no"], 2)
+        s.eq("единица пересчитанного объёма — килограммы", item2["unit"], "кг")
         s.eq("деталей в позиции", len(item2["rebar_items"]), 2)
         s.near("объём пересчитан сервером в кг", item2["volume"],
                expected_kg + round(3 * (positions[1]["length"] or 0)

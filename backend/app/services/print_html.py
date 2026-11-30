@@ -241,7 +241,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
     w_no = max(_MIN_COL_CM, _text_w("№ позиции", 6.5))
     w_unit = max(0.9, _text_w(longest_word(it["unit"] or "" for it in items) or "кг", 8) + .2)
     w_vol = max(1.0, _text_w(max((_f(it["volume"], 2) for it in items), key=len, default="0"), 8) + .2)
-    w_hrs = max(1.0, _text_w(max((_f(it["hours"]) for it in items), key=len, default="0"), 8) + .2)
+    w_hrs = max(1.0, _text_w(max((_f(it["hours_total"]) for it in items), key=len, default="0"), 8) + .2)
     w_r = max(0.7, _text_w(str(n_workers), 8) + .3)
     w_tot = max(_MIN_COL_CM, _text_w("К-во часов", 6.5))
     w_matrix = max(0.7, min(_MIN_COL_CM,
@@ -271,7 +271,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
                  f'<th style="width:{pct(w_work)}">Наименование строительных работ, оси, отметки</th>'
                  f'<th style="width:{pct(w_unit)}">{_bi("Јединица", "Ед. изм.")}</th>'
                  f'<th style="width:{pct(w_vol)}">{_bi("Укупно урађено", "Итого выполнено")}</th>'
-                 f'<th style="width:{pct(w_hrs)}">{_bi("Отраб. часы", "за смену")}</th>'
+                 f'<th style="width:{pct(w_hrs)}">{_bi("Часы исполнителей", "по работе")}</th>'
                  f'<th style="width:{pct(w_r)}">{_bi("Р.", "№")}</th>'
                  f'<th style="width:{pct(w_worker)}">{_bi("Списак радника", "Список рабочих")}</th>')
     for i in range(1, len(items) + 1):
@@ -294,7 +294,7 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
                          f'{place}{hidden_mark}</td>'
                          f'<td class="c">{it["unit"] or ""}</td>'
                          f'<td class="n">{_f(it["volume"], 2)}</td>'
-                         f'<td class="n">{_f(it["hours"])}</td>')
+                         f'<td class="n">{_f(it["hours_total"])}</td>')
         elif ridx < len(items) + len(loose_materials):
             m = loose_materials[ridx - len(items)]
             label = f'{m["material"] or m.get("material_type") or "Материал"} — {_f(m["quantity"], 3)} {m["unit"] or ""}'
@@ -385,16 +385,15 @@ def render_shift_report(d: dict, report: ShiftReport) -> str:
 
     # ---------------------------------------------- сумма часов и подписи
     t = d["totals"]
-    total_shift_hours = max(t["work_hours"], t["timesheet_hours"], t["matrix_hours"])
+    total_shift_hours = max(t["timesheet_hours"], t["matrix_hours"])
     parts.append(f'<table><tr class="sum">'
                  f'<td style="width:34%">Укупно сати за смену / '
                  f'Сумма часов за смену · СУММА ЧАСОВ ЗА СМЕНУ</td>'
-                 f'<td class="c">{_f(t["work_hours"])}</td>'
-                 f'<td class="c">{_f(max(t["matrix_hours"], t["timesheet_hours"]))}</td>'
+                 f'<td class="c">{_f(t["matrix_hours"])}</td>'
+                 f'<td class="c">{_f(t["timesheet_hours"])}</td>'
                  f'<td class="c">{_f(total_shift_hours)} ч</td></tr>'
-                 f'<tr><td class="small" colspan="2">Работы — {_f(t["work_hours"])} ч; '
-                 f'табель (по карнету) — {_f(t["timesheet_hours"])} ч; матрица занятости — '
-                 f'{_f(t["matrix_hours"])} ч; явка {t["brigade_present"]} из {t["brigade_total"]} чел.</td>'
+                 f'<tr><td class="small" colspan="2">Часы исполнителей по работам — {_f(t["matrix_hours"])} ч; '
+                 f'табель (по карнету) — {_f(t["timesheet_hours"])} ч; явка {t["brigade_present"]} из {t["brigade_total"]} чел.</td>'
                  f'<td colspan="2" class="small">Техника — '
                  f'{_f(t["machinery_hours"])} маш.-ч; простой {_f(t["idle_hours"])} ч '
                  f'(подробно — раздел «2. Работа строительной техники»)</td>'

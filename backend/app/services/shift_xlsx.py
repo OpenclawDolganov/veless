@@ -304,7 +304,6 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         put(r, first, last, label, font=HEAD_FONT, align=CENTER, fill=HEAD_FILL)
     ws.row_dimensions[r].height = max(24, ws.row_dimensions[r].height)
     body_start = r = r + 1
-    total_hours = 0.0
 
     def detail(row, label, value, **style):
         _style(ws.cell(row=row, column=1, value=label), font=SMALL_FONT, align=CENTER)
@@ -314,6 +313,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         wt = item.work_type
         unit = item.manual_unit.name if item.manual_unit else (wt.unit.name if wt and wt.unit else "")
         details = list(item.rebar_items or [])
+        if details:
+            unit = "кг"
         volume = (round(sum(float(d.weight or 0) for d in details), 3)
                   if details else float(item.volume or 0))
         place = _work_place(item)
@@ -339,7 +340,6 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
             worker_names.setdefault(ww.worker_id, ww.worker.full_name if ww.worker else f"#{ww.worker_id}")
             per = hours_by_worker.setdefault(ww.worker_id, {})
             per[no] = per.get(no, 0.0) + float(ww.hours or 0)
-        total_hours += float(item.hours or 0)
 
     for k, material in enumerate(loose_materials, start=1):
         detail(r, f"м.{k}", "Материал (без привязки к работе): " + _material_text(material))
@@ -410,9 +410,9 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     present = [x for x in rollcall if x.present]
     timesheet_hours = sum(float(x.hours or 0) for x in present)
     put(r, 1, 3, "Сумма часов за смену", font=BODY_BOLD, fill=TOTAL_FILL)
-    put(r, 4, 4, fmt_num(max(total_hours, timesheet_hours), 1), font=TITLE_FONT, align=CENTER, fill=TOTAL_FILL)
+    put(r, 4, 4, fmt_num(max(col_sum, timesheet_hours), 1), font=TITLE_FONT, align=CENTER, fill=TOTAL_FILL)
     put(r, 5, n_cols,
-        f"(работы — {fmt_num(total_hours, 1)} ч; табель / по карнету — "
+        f"(по работам (часы исполнителей) — {fmt_num(col_sum, 1)} ч; табель / по карнету — "
         f"{fmt_num(timesheet_hours, 1)} ч; явка — {len(present)} чел. из "
         f"{len(rollcall)}; техника — {fmt_num(total_mh, 1)} маш.-ч, простой "
         f"{fmt_num(total_idle, 1)} ч)",
