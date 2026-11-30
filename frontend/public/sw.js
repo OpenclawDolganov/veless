@@ -39,6 +39,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  // Печатные формы содержат персональные данные и отдаются с Cache-Control: no-store.
+  if (/^\/api\/(?:v1\/)?reports\/\d+\/print$/.test(url.pathname)) return;
+
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(networkFirst(req, API_CACHE));
     return;

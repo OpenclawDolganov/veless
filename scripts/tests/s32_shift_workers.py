@@ -1,0 +1,114 @@
+"""Worker list and column layout in the shift report exports."""
+from contextlib import closing
+from datetime import timedelta
+from html.parser import HTMLParser
+from io import BytesIO
+import sys
+
+from openpyxl import load_workbook
+from _harness import Suite, run, today
+
+
+class Tables(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+        self.table = None
+        self.row = None
+        self.cell = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.table = []
+            self.tables.append(self.table)
+        elif tag == "tr" and self.table is not None:
+            self.row = []
+            self.table.append(self.row)
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = [int(dict(attrs).get("colspan", 1)), ""]
+            self.row.append(self.cell)
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell[1] += data
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th"):
+            self.cell = None
+        elif tag == "tr":
+            self.row = None
+        elif tag == "table":
+            self.table = None
+
+
+def body(s):
+    with closing(s.client("prorab")) as pro, closing(s.client("admin")) as admin:
+        workers = pro.get("/api/workers/search", params={"q": "а", "limit": 3}).raise_for_status().json()["items"]
+        day = (today() - timedelta(days=100)).isoformat()
+        report = pro.get("/api/daily-report", params={"on_date": day}).raise_for_status().json()
+        path = f"/api/reports/{report['id']}"
+        try:
+            pro.post("/api/reports/rollcall", json={"day": day, "shift": "day", "brigade": [
+                {"worker_id": workers[0]["id"], "present": True, "hours": 8},
+                {"worker_id": workers[1]["id"], "present": True, "hours": 7},
+                {"worker_id": workers[2]["id"], "present": False, "absence_reason": "отпуск"},
+            ]}).raise_for_status()
+
+            def workbook(endpoint="shift.xlsx"):
+                response = pro.get(path + "/" + endpoint).raise_for_status()
+                return load_workbook(BytesIO(response.content), data_only=True)
+
+            empty = workbook().active
+            empty_values = [c.value for row in empty for c in row if c.value is not None]
+            s.check("перекличка видна в Excel без работ", all(w["full_name"] in empty_values for w in workers[:2]))
+            s.check("отсутствующий не попадает в список", workers[2]["full_name"] not in empty_values)
+            s.check("часы переклички входят в сумму смены", 15 in empty_values)
+
+            wt = next(w for w in pro.get("/api/refs/work-types").raise_for_status().json()["items"]
+                      if not w.get("is_shop") and not w.get("is_rebar"))
+            for i in range(12):
+                result = pro.post(path + "/work-items", json={"work_type_id": wt["id"], "volume": 1,
+                    "hours": 8, "workers": [{"worker_id": workers[0]["id"], "hours": 3}] if i == 0 else []})
+                result.raise_for_status()
+                if i == 0:
+                    rows = list(workbook().active.values)
+                    header = next(row for row in rows if "Список рабочих" in row)
+                    col = header.index("Список рабочих")
+                    s.eq("одна работа: столбцы матрицы", list(header[col:col + 3]),
+                         ["Список рабочих", "1", "К-во отработанных часов"])
+                    row = next(row for row in rows if row[col] == workers[0]["full_name"])
+                    s.eq("одна работа: часы и итог", [row[col + 1], row[col + 2]], [3, 3])
+            item_id = result.json()["work_items"][0]["id"]
+            material_type = pro.get("/api/refs/material-types").raise_for_status().json()["items"][0]
+            pro.post(path + "/materials", json={"work_item_id": item_id, "material_type_id": material_type["id"],
+                                                "quantity": 5, "note": "тест материала"}).raise_for_status()
+
+            for endpoint in ("shift.xlsx", "full.xlsx"):
+                ws = workbook(endpoint).active
+                rows = list(ws.values)
+                header = next(row for row in rows if "Список рабочих" in row)
+                col = header.index("Список рабочих")
+                s.eq(f"{endpoint}: заголовки матрицы", list(header[col:col + 14]),
+                     ["Список рабочих"] + [str(i) for i in range(1, 13)] + ["К-во отработанных часов"])
+                s.check(f"{endpoint}: столбцы удалены", "Специальность рабочих" not in header and "Примечания" not in header)
+                row = next(row for row in rows if row[col] == workers[0]["full_name"])
+                s.eq(f"{endpoint}: часы привязаны к работе и итог", [row[col + 1], row[col + 13]], [3, 3])
+                row = next(row for row in rows if row[col] == workers[1]["full_name"])
+                s.check(f"{endpoint}: вышедший без привязки присутствует", all(v is None for v in row[col + 1:col + 13]))
+                values = [str(v) for row in rows for v in row if v is not None]
+                s.check(f"{endpoint}: материал сохранён", any("тест материала" in v for v in values))
+
+            html = pro.get(path + "/print").raise_for_status().text
+            parser = Tables()
+            parser.feed(html)
+            table = next(t for t in parser.tables if t and any("Список рабочих" in cell[1] for cell in t[0]))
+            s.check("печать: нет удалённых столбцов", not any("Специальность рабочих" in c[1] or "Примечания" in c[1] for c in table[0]))
+            expected = sum(c[0] for c in table[0])
+            s.check("печать: все строки соответствуют ширине таблицы", all(sum(c[0] for c in row) == expected for row in table))
+            s.check("печать: вышедшие рабочие присутствуют", all(w["full_name"] in html for w in workers[:2]))
+        finally:
+            admin.delete(path).raise_for_status()
+
+
+if __name__ == "__main__":
+    sys.exit(run(Suite("s32_shift_workers", "Рабочие в форме смены"), body))
