@@ -210,7 +210,7 @@ def body(s: Suite) -> None:
     r = pro.get(f"/api/reports/{rid}/print")
     s.status("HTML-печать отчёта", r, 200)
     html = r.text
-    s.check("заголовок «ОТЧЁТ ЗА СМЕНУ»", "ОТЧЁТ ЗА СМЕНУ" in html)
+    s.check("заголовок печати совпадает с Excel", "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ" in html)
     s.check("формат A4 задан", "@page" in html and "A4" in html, html[:200])
     s.check("в печати есть матрица занятости", "Итого часов по работам" in html)
     s.check("в печати 12 работ", html.count("<tr") >= N_WORKS, str(html.count("<tr")))

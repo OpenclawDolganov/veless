@@ -1554,12 +1554,12 @@ def print_report(rid: int, db: DbDep, user=Depends(current_user)):
     """Печать A4 (HTML): форма «Отчёт за смену»."""
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r)
-    d = report_dict(db, r)
     from ..services.print_html import render_shift_report
 
     # no-store: браузер не должен подставлять в новую вкладку HTML-кэш
     # предыдущей версии формы (частая причина «изменений нет» после деплоя)
-    html = render_shift_report(d, r)
+    html = render_shift_report(db, r, deadline=report_deadline(r),
+                               late=bool(r.submitted_at and r.submitted_at > _deadline_dt(r)))
     write_audit(db, action="report_print", user=user, entity="shift_report", entity_id=rid)
     return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate",
                                        "Pragma": "no-cache"})
