@@ -122,12 +122,24 @@ class AlbumIn(BaseModel):
 class AlbumWorkItemIn(BaseModel):
     """Позиция ведомости объёмов работ альбома РД."""
 
+    construction_id: int | None = None
     work_type_id: int
     unit_id: int | None = None
     planned_volume: float = 0.0
     note: str | None = None
     sort_order: int = 0
     is_active: bool = True
+
+
+class AlbumReferenceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    code: str | None = Field(default=None, max_length=32)
+    unit_id: int
+
+
+class AlbumWorkCreate(AlbumWorkItemIn):
+    work_type_id: int | None = None
+    reference: AlbumReferenceIn | None = None
 
 
 # --- место выполнения работ / бетон ----------------------------------------- #
@@ -172,6 +184,7 @@ class FactRebarIn(BaseModel):
 
 
 class FactIn(BaseModel):
+    construction_id: int | None = None
     work_type_id: int
     fact_date: date | None = None
     shift: SHIFT = "day"
@@ -247,6 +260,7 @@ class ReportPatch(BaseModel):
 
 
 class WorkItemIn(BaseModel):
+    construction_id: int | None = None
     inherits_place: bool | None = None
     work_type_id: int | None = None
     manual_name: str | None = Field(default=None, max_length=255)
@@ -271,6 +285,7 @@ class WorkItemIn(BaseModel):
 class FactPatch(BaseModel):
     """Частичная правка факта (PATCH): незаполненные поля не трогаем."""
 
+    construction_id: int | None = None
     work_type_id: int | None = None
     fact_date: date | None = None
     shift: SHIFT | None = None
@@ -315,6 +330,7 @@ class MachineryItemIn(BaseModel):
 
 
 class MaterialItemIn(BaseModel):
+    construction_id: int | None = None
     work_item_id: int | None = None
     material_id: int | None = None
     material_type_id: int | None = None

@@ -11,6 +11,7 @@ import { del, download, get, isOffline, nf, patch, post, todayIso, errText, dt }
 import { useApp, useLoad, useToast } from '../store';
 import { useI18n } from '../i18n';
 import { useRefs, useWorkerSearch } from '../data';
+import { constructionLabel, ConstructionSelect } from "../components/AlbumConstructions";
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue } from '../offline/queue';
@@ -31,9 +32,9 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState, constructions }) {
   const empty = {
-    work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
+    work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
@@ -47,6 +48,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     if (item) {
       setF({
         ...empty, inherits_place: item.inherits_place,
+        construction_id: item.construction_id || '',
         mode: item.manual_name && !item.work_type_id ? 'manual' : 'db',
         manual_name: item.manual_name || '', manual_unit_id: item.manual_unit_id || '',
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
@@ -66,6 +68,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
     // eslint-disable-next-line
   }, [open, item]);
 
+  const albumId = f.inherits_place ? reportAlbumId : f.album_id;
+  const scopes = constructions.filter((r) => r.album_id === Number(albumId) && !r.is_group);
+  const scopeMissing = !f.construction_id && (!!item?.construction_id || (!item && scopes.length > 0));
   const manual = f.mode === 'manual';
   const wt = !manual && entries.find((w) => w.id === Number(f.work_type_id));
   const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
@@ -93,6 +98,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
   const payload = () => {
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     return {
+      construction_id: Number(f.construction_id) || null,
       work_type_id: manual ? null : Number(f.work_type_id),
       manual_name: manual ? f.manual_name.trim() : null,
       manual_unit_id: manual ? Number(f.manual_unit_id) : null,
@@ -128,7 +134,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
+          <Btn kind="primary" disabled={scopeMissing || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
             onClick={() => onSave(payload())}>Сохранить</Btn>
         </>
       )}>
@@ -143,7 +149,8 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
         <Field label="Место выполнения работ">
           <WorkLocation sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
             currentPath={item?.work_place_path} placeholder={`Из шапки${reportPlace ? `: ${reportPlace}` : ''}`}
-            onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key }))} />
+            onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key, construction_id:
+              Number(p.inherits_place ? reportAlbumId : p.album_id) === Number(key ? place.album_id : reportAlbumId) ? p.construction_id : "" }))} />
         </Field>
         <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
@@ -156,6 +163,9 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
             onChange={(e) => set('is_hidden', e.target.checked)} />
         </Field>
       </div>
+      {scopes.length > 0 && <ConstructionSelect label="Конструкция" rows={scopes} value={f.construction_id}
+        onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />}
+      {scopeMissing && !scopes.length && <Notice>Выберите альбом с зарегистрированными конструкциями.</Notice>}
       {!manual && <CatalogAvailability state={catalogState} />}
       {manual ? <div className="grid cols-2">
         <Field label="Название работы"><Input maxLength={255} value={f.manual_name}
@@ -163,7 +173,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
         <Field label="Единица"><Select value={f.manual_unit_id} placeholder="Выберите…" options={refs.units}
           titleKey="name" onChange={(e) => set('manual_unit_id', e.target.value)} /></Field>
         <Notice>Работа попадёт в базу после отдельного подтверждения инженером.</Notice>
-      </div> : <CatalogSelect entries={entries} albumId={f.inherits_place ? reportAlbumId : f.album_id}
+      </div> : <CatalogSelect entries={entries} albumId={albumId} scopeId={f.construction_id}
         value={f.work_type_id} currentLabel={item?.work_type} onChange={(e) => set('work_type_id', e.target.value)} />}
       {needDeviation && (
         <Notice kind="warn">
@@ -338,15 +348,21 @@ function CatalogAvailability({ state }) {
 }
 
 /* -------------------------------------------------------------- материалы */
-function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbumId, catalogState }) {
-  const empty = { material_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
+function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbumId, catalogState, constructions }) {
+  const empty = { material_id: '', construction_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   useEffect(() => { if (open) setF(empty); /* eslint-disable-next-line */ }, [open]);
   const mat = entries.find((m) => m.id === Number(f.material_id));
   const linkedWork = items.find((item) => item.id === Number(f.work_item_id));
+  const albumId = linkedWork ? linkedWork.album_id : reportAlbumId;
+  const scopes = constructions.filter((r) => r.album_id === Number(albumId) && (
+    !linkedWork?.construction_id || r.id === linkedWork.construction_id
+    || r.member_ids.includes(linkedWork.construction_id)
+  ));
+  const scope = f.construction_id || linkedWork?.construction_id || '';
   const manualName = f.manual_name.trim();
-  const canSave = f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id;
+  const canSave = (!scopes.length || !!scope) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
   return (
     <Modal open={open} onClose={onClose} title="Материал за смену" narrow
       footer={(
@@ -354,6 +370,7 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
           <Btn kind="primary" disabled={!canSave}
             onClick={() => onSave({
+              construction_id: Number(scope) || null,
               material_id: f.mode === 'db' ? Number(f.material_id) : null,
               manual_name: f.mode === 'manual' ? manualName : null,
               quantity: Number(f.quantity || 0),
@@ -370,7 +387,7 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
         </div>
       </Field>
       {f.mode === 'db' ? (
-        <><CatalogAvailability state={catalogState} /><CatalogSelect entries={entries} albumId={linkedWork ? linkedWork.album_id : reportAlbumId}
+        <><CatalogAvailability state={catalogState} /><CatalogSelect entries={entries} albumId={albumId} scopeId={scope}
           value={f.material_id} onChange={(e) => setF((prev) => ({ ...prev, material_id: e.target.value, unit_id: '' }))} /></>
       ) : (
         <Field label="Название материала *">
@@ -393,10 +410,13 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
         </Field>
       </div>
       <Field label="Привязать к работе">
-        <Select value={f.work_item_id} onChange={(e) => set('work_item_id', e.target.value)} placeholder="—">
+        <Select value={f.work_item_id} onChange={(e) => setF((p) => ({ ...p, work_item_id: e.target.value, construction_id: '' }))} placeholder="—">
           {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
         </Select>
       </Field>
+      {scopes.length > 0 && <ConstructionSelect rows={scopes} value={scope}
+        onChange={(value) => set('construction_id', value)} />}
+
       <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
     </Modal>
   );
@@ -787,6 +807,7 @@ export default function DailyReport() {
             { key: 'work_type', title: t('fact.worktype'), render: (r) => (
               <>
                 {r.work_type} <CatalogReviewBadge item={r} />
+                {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}
                 {r.is_hidden && <Badge kind="info">скрытые</Badge>}
                 {r.is_auto && <Badge kind="brand">цех</Badge>}
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
@@ -860,6 +881,7 @@ export default function DailyReport() {
               <>
                 {r.material}
                 <CatalogReviewBadge item={r} />
+                {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}
               </>
             ) },
             { key: 'material_type', title: 'Тип' },
@@ -994,7 +1016,7 @@ export default function DailyReport() {
         <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} reportId={data && data.id}
           reportPlace={data.work_place_path || ''} reportAlbumId={data.album_id}
-          entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState}
+          entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
             await send({
@@ -1019,7 +1041,7 @@ export default function DailyReport() {
       )}
       {refs && matModal && (
         <MaterialModal open onClose={() => setMatModal(false)} refs={refs} items={data.work_items} reportAlbumId={data.album_id}
-          entries={forReport?.materials || common(refs.materials)} catalogState={catalogState}
+          entries={forReport?.materials || common(refs.materials)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             await send({ method: 'POST', path: `/api/reports/${rid}/materials`, body, title: `Материал: ${body.manual_name || body.material_id}`, okText: 'Материал добавлен' });
             setMatModal(false);

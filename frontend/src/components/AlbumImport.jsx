@@ -32,7 +32,9 @@ export default function AlbumImport({ album, onClose, onApplied }) {
       })}>Применить импорт</Btn>
     </>}>
     <p>Загрузите плановые объёмы с листа «Работы», «Материалы» или обоих листов. Новые позиции
-      справочника, отмеченные в предпросмотре, будут доступны в отчётах объекта после применения.</p>
+      справочника, отмеченные в предпросмотре, будут доступны в отчётах объекта после применения.
+      По обозначению можно найти существующую конструкцию. Для новой укажите наименование.
+      Группы для материалов создаются во вкладке «Конструкции».</p>
     <Btn disabled={busy} onClick={() => run(() => download(path + '/template', {}, 'Импорт альбома.xlsx'))}>
       Скачать шаблон
     </Btn>
@@ -45,7 +47,7 @@ export default function AlbumImport({ album, onClose, onApplied }) {
     {error && <Notice kind="err">{error}</Notice>}
     {preview && <>
       <p>Добавить: {preview.counts.create} · Обновить: {preview.counts.update} ·
-        Пропустить: {preview.counts.skip} · Новых в справочнике: {preview.counts.new_refs}</p>
+        Пропустить: {preview.counts.skip} · Новых в справочнике: {preview.counts.new_refs} · Новых конструкций: {preview.counts.new_constructions}</p>
       {preview.row_count > preview.rows.length && <p>Показано первых {preview.rows.length} строк из {preview.row_count}.</p>}
       {preview.issue_count > preview.issues.length && <p>Показано первых {preview.issues.length} ошибок из {preview.issue_count}.</p>}
       {!!preview.issues.length && <Notice kind="err" title="Исправьте строки файла">
@@ -56,6 +58,7 @@ export default function AlbumImport({ album, onClose, onApplied }) {
       <Table compact rows={preview.rows.map((row) => ({ ...row, id: row.sheet + ":" + row.row }))} columns={[
         { key: 'sheet', title: 'Лист' }, { key: 'row', title: 'Строка' },
         { key: 'name', title: 'Позиция', render: (r) => <>{r.name}{!r.ref_id && ' · новая в справочнике'}</> },
+        { key: 'construction_name', title: 'Наименование конструкции' }, { key: 'designation', title: 'Обозначение' },
         { key: 'unit', title: 'Ед.' },
         { key: 'before', title: 'Текущий план', render: (r) => r.before == null ? '—' : nf(r.before, 3) },
         { key: 'quantity', title: 'План из файла', render: (r) => nf(r.quantity, 3) },

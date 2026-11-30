@@ -294,16 +294,39 @@ class DrawingAlbum(Base):
     __table_args__ = (UniqueConstraint("site_id", "code", name="uq_album_site_code"),)
 
 
+class AlbumConstruction(Base):
+    """A construction or a material specification group within one RD album."""
+
+    __tablename__ = "album_constructions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(255))
+    designation: Mapped[str] = mapped_column(String(64))
+    designation_key: Mapped[str] = mapped_column(String(255))
+    is_group: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    __table_args__ = (UniqueConstraint("album_id", "designation_key", name="uq_album_construction_designation"),)
+
+
+class AlbumConstructionMember(Base):
+    __tablename__ = "album_construction_members"
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("album_constructions.id", ondelete="CASCADE"), primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("album_constructions.id", ondelete="CASCADE"), primary_key=True)
+
+
 class AlbumWorkItem(Base):
     """Позиция ведомости объёмов работ альбома РД («набор работ» альбома).
 
-    Плановый объём по виду работы задаёт инженер/админ; факт считается
-    агрегацией `WorkFact` по (album_id, work_type_id) — не хранится здесь.
-    Один вид работы — одна позиция на альбом (уникальность), чтобы факт
-    сопоставлялся однозначно.
+    Факт определяется по альбому, виду работ и конструкции. Старые позиции
+    без конструкции образуют отдельный разрез.
     """
 
     __tablename__ = "album_work_items"
+
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
@@ -320,19 +343,34 @@ class AlbumWorkItem(Base):
     work_type: Mapped[WorkType] = relationship(lazy="joined")
     unit: Mapped[Unit | None] = relationship(lazy="joined")
 
-    __table_args__ = (UniqueConstraint("album_id", "work_type_id", name="uq_album_work_item"),)
+    __table_args__ = (
+        UniqueConstraint("album_id", "work_type_id", "construction_id", name="uq_album_work_construction"),
+        Index("uq_album_work_unscoped", "album_id", "work_type_id", unique=True,
+              sqlite_where=text("construction_id IS NULL"), postgresql_where=text("construction_id IS NULL")),
+    )
 
 
 class AlbumMaterialItem(Base):
     __tablename__ = "album_material_items"
 
-    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), primary_key=True)
-    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"), primary_key=True)
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"))
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"))
     unit_id: Mapped[int] = mapped_column(ForeignKey("units.id"))
     planned_quantity: Mapped[float] = mapped_column(Float)
     note: Mapped[str | None] = mapped_column(Text)
     material: Mapped[Material] = relationship(lazy="joined")
     unit: Mapped[Unit] = relationship(lazy="joined")
+
+
+    __table_args__ = (
+        UniqueConstraint("album_id", "material_id", "construction_id", name="uq_album_material_construction"),
+        Index("uq_album_material_unscoped", "album_id", "material_id", unique=True,
+              sqlite_where=text("construction_id IS NULL"), postgresql_where=text("construction_id IS NULL")),
+    )
 
 
 class SiteCatalogWork(Base):
@@ -626,6 +664,9 @@ class WorkFact(Base):
 
     __tablename__ = "work_facts"
 
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+
     id: Mapped[int] = mapped_column(primary_key=True)
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"))
     project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
@@ -890,6 +931,9 @@ class ShiftWorkItem(Base):
 
     __tablename__ = "shift_work_items"
 
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(ForeignKey("shift_reports.id", ondelete="CASCADE"), index=True)
     work_type_id: Mapped[int | None] = mapped_column(ForeignKey("work_types.id"))
@@ -970,6 +1014,9 @@ class ShiftMaterialItem(Base):
     """Материалы отчёта (свод материалов по типам)."""
 
     __tablename__ = "shift_material_items"
+
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(ForeignKey("shift_reports.id", ondelete="CASCADE"), index=True)

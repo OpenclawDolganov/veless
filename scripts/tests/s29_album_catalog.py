@@ -20,6 +20,9 @@ def body(s):
 
         def workbook(volume=12, wrong_album=False):
             book = load_workbook(BytesIO(template.content))
+            # This suite exercises files prepared before the scope columns were added.
+            for sheet in book:
+                sheet.delete_cols(7, 3)
             book["Работы"].append([key, work, "м3", volume, "План", album["code"]])
             book["Материалы"].append([key, material, "кг", 24, None, "Чужой" if wrong_album else album["code"]])
             buf = BytesIO()

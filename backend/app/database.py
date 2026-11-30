@@ -72,6 +72,7 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _upgrade_legacy_work_categories()
     _upgrade_manual_work_nullability()
+    _upgrade_album_constructions()
     _auto_add_missing_columns()
 
 
@@ -128,6 +129,21 @@ def _upgrade_manual_work_nullability() -> None:
         finally:
             conn.rollback()
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
+def _upgrade_album_constructions() -> None:
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    from .album_construction_schema import upgrade_scopes
+
+    with engine.begin() as conn:
+        if "construction_id" in {c["name"] for c in inspect(conn).get_columns("album_work_items")}:
+            return
+        if engine.dialect.name == "sqlite":
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        upgrade_scopes(Operations(MigrationContext.configure(conn)))
 
 
 def _auto_add_missing_columns() -> None:

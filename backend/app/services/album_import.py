@@ -9,11 +9,12 @@ from fastapi import HTTPException
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select
 
-from ..models import AlbumMaterialItem, AlbumWorkItem, Unit
+from ..models import AlbumConstruction, AlbumMaterialItem, AlbumWorkItem, Unit
 from .site_catalog import ENTRIES, new_reference, normalize
 
 SHEETS = {"Работы": "works", "Материалы": "materials"}
-HEADERS = ("Код", "Наименование", "Единица", "План", "Примечание", "Шифр альбома")
+LEGACY_HEADERS = ("Код", "Наименование", "Единица", "План", "Примечание", "Шифр альбома")
+HEADERS = LEGACY_HEADERS + ("Наименование конструкции", "Обозначение", "Тип привязки")
 MAX_BYTES = 12 * 1024 * 1024
 MAX_ROWS = 5000
 
@@ -25,7 +26,7 @@ def template():
         ws = book.create_sheet(title)
         ws.append(HEADERS)
         ws.freeze_panes = "A2"
-        for column, width in zip("ABCDEF", (20, 52, 14, 15, 38, 23)):
+        for column, width in zip("ABCDEFGHI", (20, 52, 14, 15, 38, 23, 42, 21, 22)):
             ws.column_dimensions[column].width = width
     buf = BytesIO()
     book.save(buf)
@@ -57,7 +58,10 @@ def prepare(db, album, data, update):
     for unit in db.scalars(select(Unit).where(Unit.is_active.is_(True))):
         for key in {unit_key(unit.name), unit_key(unit.code)} - {""}:
             units.setdefault(key, set()).add(unit.id)
-    counts = dict(create=0, update=0, skip=0, new_refs=0)
+    counts = dict(create=0, update=0, skip=0, new_refs=0, new_constructions=0)
+    constructions = {c.designation_key: c for c in db.scalars(select(AlbumConstruction).where(
+        AlbumConstruction.album_id == album.id))}
+    new_scopes = {}
     try:
         if not set(book.sheetnames).intersection(SHEETS):
             raise HTTPException(422, "Добавьте хотя бы один лист: «Работы» или «Материалы»")
@@ -66,7 +70,9 @@ def prepare(db, album, data, update):
                 continue
             data_rows = book[sheet].iter_rows(max_col=len(HEADERS))
             headers = tuple(c.value for c in next(data_rows, ()))
-            if headers not in (HEADERS, HEADERS[:-1] + (None,)):
+            legacy = headers in (LEGACY_HEADERS + (None, None, None),
+                                 LEGACY_HEADERS[:-1] + (None, None, None, None))
+            if headers != HEADERS and not legacy:
                 issues.append({"sheet": sheet, "row": 1, "error": "Используйте заголовки шаблона"})
                 continue
             ref, _, _, plan, column = ENTRIES[kind]
@@ -75,14 +81,15 @@ def prepare(db, album, data, update):
                 for key, index in ((normalize(obj.name), names), (normalize(obj.code), codes)):
                     if key:
                         index.setdefault(key, []).append(obj)
-            plans = {getattr(x, column.key): x for x in db.scalars(
+            plans = {(getattr(x, column.key), x.construction_id): x for x in db.scalars(
                 select(plan).where(plan.album_id == album.id))}
-            seen, seen_names, seen_codes = set(), set(), set()
+            seen, new_refs, new_codes = set(), {}, {}
             field = "planned_volume" if kind == "works" else "planned_quantity"
             for number, cells in enumerate(data_rows, 2):
                 if number > MAX_ROWS + 1:
                     raise HTTPException(413, f"На листе «{sheet}» больше {MAX_ROWS} строк")
-                code, name, unit, amount, note, album_code = (c.value for c in cells)
+                code, name, unit, amount, note, album_code, scope_name, designation, scope_type = (
+                    c.value for c in cells)
                 if all(c.value in (None, "") for c in cells):
                     continue
                 try:
@@ -120,17 +127,44 @@ def prepare(db, album, data, update):
                         raise ValueError("План должен быть числом") from None
                     if not isfinite(qty) or qty < 0:
                         raise ValueError("План должен быть конечным неотрицательным числом")
-                    key = obj.id if obj else normalize(name)
-                    if key in seen or (not obj and normalize(code) in seen_codes) or (
-                        not obj and normalize(name) in seen_names
-                    ):
-                        raise ValueError("Повтор позиции в файле")
-                    seen.add(key)
+                    scope = None
+                    scope_key = None
+                    scope_name, designation = (str(v).strip() if v is not None else "" for v in (scope_name, designation))
+                    if not legacy:
+                        scope_key = normalize(designation)
+                        if not scope_key or len(designation) > 64 or len(scope_name) > 255:
+                            raise ValueError("Укажите обозначение (до 64 знаков) и наименование (до 255)")
+                        scope = constructions.get(scope_key)
+                        scope_kind = normalize(scope_type)
+                        if scope_kind not in ("", "конструкция", "группа"):
+                            raise ValueError("Тип привязки: «Конструкция» или «Группа»")
+                        group = scope.is_group if scope and not scope_kind else scope_kind == "группа"
+                        if group and kind == "works":
+                            raise ValueError("Работу можно привязать только к отдельной конструкции")
+                        if scope:
+                            if group != scope.is_group or (scope_name and normalize(scope_name) != normalize(scope.name)):
+                                raise ValueError("Обозначение уже имеет другое наименование или тип в альбоме")
+                            scope_name, designation = scope.name, scope.designation
+                        elif group:
+                            raise ValueError("Сначала создайте группу и её состав в карточке альбома")
+                        elif not scope_name:
+                            raise ValueError("Для новой конструкции требуется наименование")
+                        elif scope_key in new_scopes and normalize(scope_name) != normalize(new_scopes[scope_key]):
+                            raise ValueError("Наименование конструкции для этого обозначения различается в книге")
+                    elif scope_name or designation or scope_type:
+                        raise ValueError("Для привязки к конструкции используйте новый шаблон")
+                    ref_key = normalize(name)
+                    code_key = normalize(code)
                     if not obj:
-                        seen_names.add(normalize(name))
-                        if code:
-                            seen_codes.add(normalize(code))
-                    current = plans.get(obj.id) if obj else None
+                        candidate = (code_key, unit_id)
+                        if (ref_key in new_refs and new_refs[ref_key] != candidate) or (
+                            code_key and code_key in new_codes and new_codes[code_key] != ref_key
+                        ):
+                            raise ValueError("Код, название или единица новой позиции различаются в книге")
+                    key = (obj.id if obj else ref_key, scope_key)
+                    if key in seen:
+                        raise ValueError("Повтор позиции для одной конструкции или группы")
+                    current = plans.get((obj.id, scope.id if scope else None)) if obj and (scope or not scope_key) else None
                     if current and current.unit_id not in (None, unit_id):
                         raise ValueError("Единица не совпадает с ранее сохранённой плановой позицией")
                     if current and kind == "works" and not current.is_active:
@@ -139,12 +173,22 @@ def prepare(db, album, data, update):
                     action = "create" if not current else (
                         "update" if update and (before != qty or (current.note or "") != note) else "skip"
                     )
+                    seen.add(key)
+                    if not obj and ref_key not in new_refs:
+                        new_refs[ref_key] = candidate
+                        if code_key:
+                            new_codes[code_key] = ref_key
+                        counts["new_refs"] += 1
+                    if scope_key and not scope and scope_key not in new_scopes:
+                        new_scopes[scope_key] = scope_name
+                        counts["new_constructions"] += 1
                     rows.append(dict(kind=kind, sheet=sheet, row=number, name=obj.name if obj else name,
                                      code=code, unit=str(unit), unit_id=unit_id, quantity=qty,
-                                     before=before, note=note, ref_id=obj.id if obj else None, action=action))
+                                     before=before, note=note, ref_id=obj.id if obj else None, action=action,
+                                     scope_id=scope.id if scope else None, scope_key=scope_key,
+                                     construction_name=scope_name, designation=designation))
                     states.append([current.note, getattr(current, "is_active", True)] if current else None)
                     counts[action] += 1
-                    counts["new_refs"] += not obj
                 except ValueError as exc:
                     issues.append({"sheet": sheet, "row": number, "error": str(exc)})
     except (OSError, SyntaxError) as exc:
@@ -159,24 +203,33 @@ def prepare(db, album, data, update):
 
 
 def apply(db, album, preview):
+    new_refs, new_scopes = {}, {}
     for row in preview["rows"]:
         if row["action"] == "skip":
             continue
         works = row["kind"] == "works"
-        ref_id = row["ref_id"] or new_reference(
-            db, row["kind"], row["name"], row["unit_id"], row["code"] or None
-        ).id
+        ref_key = (row["kind"], normalize(row["name"]))
+        ref_id = row["ref_id"] or new_refs.get(ref_key)
+        if ref_id is None:
+            ref_id = new_reference(db, row["kind"], row["name"], row["unit_id"], row["code"] or None).id
+            new_refs[ref_key] = ref_id
+        scope_key = row["scope_key"]
+        scope_id = row["scope_id"] or new_scopes.get(scope_key)
+        if scope_key and scope_id is None:
+            scope = AlbumConstruction(album_id=album.id, name=row["construction_name"],
+                                      designation=row["designation"], designation_key=scope_key, is_group=False)
+            db.add(scope)
+            db.flush()
+            scope_id = new_scopes[scope_key] = scope.id
+        model = AlbumWorkItem if works else AlbumMaterialItem
+        field = model.work_type_id if works else model.material_id
+        item = db.scalar(select(model).where(model.album_id == album.id, field == ref_id,
+                                             model.construction_id == scope_id))
+        if item is None:
+            item = model(album_id=album.id, construction_id=scope_id, unit_id=row["unit_id"], **{field.key: ref_id})
+            db.add(item)
         if works:
-            item = db.scalar(select(AlbumWorkItem).where(
-                AlbumWorkItem.album_id == album.id, AlbumWorkItem.work_type_id == ref_id))
-            if not item:
-                item = AlbumWorkItem(album_id=album.id, work_type_id=ref_id, unit_id=row["unit_id"])
-                db.add(item)
             item.planned_volume = row["quantity"]
         else:
-            item = db.get(AlbumMaterialItem, (album.id, ref_id))
-            if not item:
-                item = AlbumMaterialItem(album_id=album.id, material_id=ref_id, unit_id=row["unit_id"])
-                db.add(item)
             item.planned_quantity = row["quantity"]
         item.note = row["note"] or None
