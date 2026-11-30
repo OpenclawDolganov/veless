@@ -279,6 +279,7 @@ class WorkItemIn(BaseModel):
     hours: float | None = Field(default=None, ge=0, le=24)
     sort_order: int | None = None
     rebar_items: list[FactRebarIn] = Field(default_factory=list)
+    clear_rebar_items: bool = False  # PATCH: explicit removal; legacy empty lists are no-ops
     workers: list[FactWorkerIn] = Field(default_factory=list)
 
 

@@ -33,6 +33,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import (
     auto_percent,
+    position_brief,
     get_or_404,
     parse_date,
     rebar_item_brief,
@@ -41,7 +42,12 @@ from ..deps import (
     work_place,
 )
 from ..models import (
+    AlbumConstruction,
+    AlbumConstructionMember,
+    AlbumMaterialItem,
     Contract,
+    DrawingAlbum,
+    ExcelHistoryRow,
     Machinery,
     Material,
     MaterialType,
@@ -58,6 +64,7 @@ from ..models import (
     Unit,
     User,
     Worker,
+    WorkbookCatalogLink,
     WorkFact,
     WorkType,
     utcnow,
@@ -875,7 +882,7 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     if payload.percent is None and (payload.volume is not None or payload.planned_volume is not None):
         item.percent = auto_percent(item.volume, item.planned_volume)
 
-    if payload.rebar_items:
+    if payload.rebar_items or payload.clear_rebar_items:
         old_positions = {x.position_id for x in (item.rebar_items or []) if x.position_id}
         for x in list(item.rebar_items or []):
             db.delete(x)
@@ -900,7 +907,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
         db.flush()
         total = db.scalar(select(func.coalesce(func.sum(ShiftWorkRebarItem.weight), 0.0))
                           .where(ShiftWorkRebarItem.work_item_id == item.id)) or 0
-        item.volume = round(float(total), 3)
+        if payload.rebar_items:
+            item.volume = round(float(total), 3)
         if payload.percent is None:
             item.percent = auto_percent(item.volume, item.planned_volume)
         if touched:
@@ -1246,6 +1254,39 @@ def report_catalog(rid: int, db: DbDep, user=Depends(current_user)):
     ensure_report_access(db, user, report)
     return {"report_id": rid, **site_catalog.catalog(db, report.site_id),
             "constructions": album_constructions.choices(db, site_id=report.site_id)}
+
+
+@router.get("/reports/{rid}/constructions/{cid}/rebar")
+def construction_rebar(rid: int, cid: int, db: DbDep, user=Depends(current_user)):
+    """Positions and material plans explicitly linked to this construction."""
+    report = get_report_or_404(db, rid)
+    ensure_report_access(db, user, report)
+    node = get_or_404(db, AlbumConstruction, cid, "Конструкция")
+    album = get_or_404(db, DrawingAlbum, node.album_id, "Альбом РД")
+    if album.site_id != report.site_id or node.is_group or not album.is_active:
+        raise HTTPException(422, "Выберите конструкцию активного альбома объекта")
+    positions = list(db.scalars(select(RebarPosition).join(
+        WorkbookCatalogLink, WorkbookCatalogLink.position_id == RebarPosition.id
+    ).join(ExcelHistoryRow, ExcelHistoryRow.id == WorkbookCatalogLink.row_id).where(
+        WorkbookCatalogLink.construction_id == cid, ExcelHistoryRow.album_id == album.id,
+        ExcelHistoryRow.stream == "rebar_plan", RebarPosition.album_id == album.id,
+        RebarPosition.is_active.is_(True)).distinct().order_by(RebarPosition.position_no, RebarPosition.id)))
+    scope_ids = [cid, *db.scalars(select(AlbumConstructionMember.group_id).where(
+        AlbumConstructionMember.member_id == cid))]
+    plans = db.scalars(select(AlbumMaterialItem).where(
+        AlbumMaterialItem.album_id == album.id, AlbumMaterialItem.construction_id.in_(scope_ids)))
+    from ..services.album_specialty_plan import _MATERIAL_NAMES
+    materials = []
+    for plan in plans:
+        material = plan.material
+        kind = material.material_type
+        if material.is_active and ((kind and kind.is_rebar) or any(
+            _MATERIAL_NAMES["rebar"].search(site_catalog.normalize(name))
+            for name in (material.name, kind.name if kind else None))):
+            materials.append({"id": material.id, "name": material.name,
+                              "unit": plan.unit.name if plan.unit else None,
+                              "construction_id": plan.construction_id})
+    return {"positions": [position_brief(p) for p in positions], "materials": materials}
 
 
 class CatalogDecision(BaseModel):
