@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date as _date
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -13,8 +14,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import HTMLResponse
-from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, lazyload, load_only
 
 from ..database import get_db
 from ..config import settings
@@ -172,7 +173,7 @@ def headcount(db: DbDep, user=Depends(current_user), on_date: str | None = None,
 
 @router.get("/daily-dashboard")
 def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None = None):
-    """Сумма явок в поданных перекличках за ночь до даты и день даты."""
+    """Сводка поданных перекличек за ночь до даты и день даты."""
     _office(user)
     day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
     if day == _date.min:
@@ -180,30 +181,52 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
     night = day - timedelta(days=1)
     rows = db.execute(
         select(ShiftReport.id, ShiftReport.report_date, ShiftReport.shift,
-               ShiftReport.rollcall_at, ShiftReport.rollcall_updated_at,
-               User.id.label("foreman_id"), User.full_name, User.code,
-               func.sum(case((ShiftRollcall.present.is_(True), 1), else_=0)).label("present"))
+               ShiftReport.rollcall_at, ShiftReport.rollcall_updated_at, ShiftReport.rollcall_front,
+               User.id.label("foreman_id"), User.full_name, User.code, ShiftRollcall)
         .join(User, User.id == ShiftReport.foreman_id)
-        .outerjoin(ShiftRollcall, ShiftRollcall.report_id == ShiftReport.id)
+        .outerjoin(ShiftRollcall, and_(ShiftRollcall.report_id == ShiftReport.id,
+                                      ShiftReport.rollcall_at.is_not(None)))
+        .options(load_only(ShiftRollcall.present, ShiftRollcall.absence_reason,
+                           ShiftRollcall.section_id, ShiftRollcall.album_id, ShiftRollcall.zone_id),
+                 lazyload(ShiftRollcall.worker))
         .where(or_(and_(ShiftReport.report_date == night, ShiftReport.shift == "night"),
                    and_(ShiftReport.report_date == day, ShiftReport.shift == "day")))
-        .group_by(ShiftReport.id, ShiftReport.report_date, ShiftReport.shift,
-                  ShiftReport.rollcall_at, ShiftReport.rollcall_updated_at, User.id, User.full_name, User.code)
         .order_by(ShiftReport.report_date, ShiftReport.shift, User.full_name, ShiftReport.id)
     ).all()
     shifts = {"night": {"date": night.isoformat(), "people": 0, "submitted": 0},
               "day": {"date": day.isoformat(), "people": 0, "submitted": 0}}
-    reports = []
+    reports_by_id = {}
     for row in rows:
         submitted = row.rollcall_at is not None
-        count = int(row.present or 0) if submitted else None
-        if submitted:
-            shifts[row.shift]["people"] += count
-            shifts[row.shift]["submitted"] += 1
-        reports.append({"report_id": row.id, "date": row.report_date.isoformat(),
-                        "shift": row.shift, "foreman_id": row.foreman_id, "foreman": row.full_name, "code": row.code or "",
-                        "people": count, "rollcall_at": row.rollcall_at.isoformat() if submitted else None,
-                        "rollcall_updated_at": row.rollcall_updated_at.isoformat() if row.rollcall_updated_at else None})
+        if row.id not in reports_by_id:
+            if submitted:
+                shifts[row.shift]["submitted"] += 1
+            reports_by_id[row.id] = {
+                "report_id": row.id, "date": row.report_date.isoformat(), "shift": row.shift,
+                "foreman_id": row.foreman_id, "foreman": row.full_name, "code": row.code or "",
+                "people": 0 if submitted else None, "brigade_size": 0 if submitted else None,
+                "rollcall_at": row.rollcall_at.isoformat() if submitted else None,
+                "rollcall_updated_at": row.rollcall_updated_at.isoformat() if row.rollcall_updated_at else None,
+                "front": ((row.rollcall_front or "").strip() or None) if submitted else None,
+                "absence_reasons": Counter(), "places": Counter(),
+            }
+        rollcall = row.ShiftRollcall
+        if rollcall is None:
+            continue
+        report = reports_by_id[row.id]
+        report["brigade_size"] += 1
+        if rollcall.present:
+            report["people"] += 1
+            shifts[row.shift]["people"] += 1
+            report["places"][place_path(rollcall.section, rollcall.album, rollcall.zone) or None] += 1
+        else:
+            reason = (rollcall.absence_reason or "").strip().lower()
+            report["absence_reasons"][None if reason in ("", "не вышел", "неизвестно") else reason] += 1
+    reports = list(reports_by_id.values())
+    for report in reports:
+        for key, label in (("absence_reasons", "reason"), ("places", "path")):
+            report[key] = [{label: name, "count": count}
+                           for name, count in sorted(report[key].items(), key=lambda item: item[0] or "")]
     return {"date": day.isoformat(), "shifts": shifts,
             "total_people": shifts["night"]["people"] + shifts["day"]["people"], "reports": reports}
 

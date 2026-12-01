@@ -1,6 +1,7 @@
 """Daily headcount uses submitted rollcalls for yesterday's night and today's day."""
 from contextlib import closing
 from _harness import Suite, run
+from s27_work_location import walk
 
 
 def body(s):
@@ -18,8 +19,17 @@ def body(s):
                 'day': date, 'shift': shift, 'brigade': brigade,
             }).raise_for_status().json()
 
-        night = submit(previous, 'night', [{'worker_id': ids[0], 'present': True},
-                                           {'worker_id': ids[1], 'present': False}])
+        albums = walk(engineer.get('/api/object-tree', params={'with_stats': False}).raise_for_status().json()['tree'])
+        album = next(a for a in albums if a['type'] == 'album' and a['code'] == 'КЖ-15.4')
+        night = submit(previous, 'night', [
+            {'worker_id': ids[0], 'present': True, 'album_id': album['id']},
+            {'worker_id': ids[1], 'present': False, 'absence_reason': 'выходной'},
+            {'worker_id': ids[2], 'present': False, 'absence_reason': ' Выходной '},
+            {'worker_id': ids[3], 'present': False, 'absence_reason': 'болеет'},
+        ])
+        pro.post(f"/api/reports/{night['id']}/rollcall/confirm", json={
+            'front': 'Армирование плиты',
+        }).raise_for_status()
         daytime = submit(day, 'day', [{'worker_id': ids[0], 'present': True},
                                       {'worker_id': ids[2], 'present': True}])
         submit(previous, 'day', [{'worker_id': ids[3], 'present': True}])
@@ -41,9 +51,25 @@ def body(s):
         s.check('разные прорабы имеют разные идентификаторы', reports[night['id']]['foreman_id'] != reports[draft['id']]['foreman_id'])
         s.eq('черновик не считается нулевой подачей', (reports[draft['id']]['people'], reports[draft['id']]['rollcall_at']), (None, None))
         s.eq('поданная пустая бригада', reports[empty['id']]['people'], 0)
+        night_row = reports[night['id']]
+        s.eq('общая численность включает всех в перекличке', night_row['brigade_size'], 4)
+        s.eq('отсутствующие сгруппированы без персональных данных', night_row['absence_reasons'],
+             [{'reason': 'болеет', 'count': 1}, {'reason': 'выходной', 'count': 2}])
+        s.eq('полный путь места явки и фронт работ', (night_row['places'], night_row['front']),
+             ([{'path': next(x['work_place_path'] for x in night['rollcall'] if x['present']), 'count': 1}],
+              'Армирование плиты'))
+        s.eq('детали черновика не раскрываются',
+             [reports[draft['id']][key] for key in ('brigade_size', 'absence_reasons', 'places', 'front')],
+             [None, [], [], None])
+        s.eq('численность поданной пустой бригады', reports[empty['id']]['brigade_size'], 0)
         rc = next(x for x in daytime['rollcall'] if x['worker_id'] == ids[2])
         pro.patch(f"/api/reports/{daytime['id']}/rollcall/{rc['id']}", json={'present': False}).raise_for_status()
         s.eq('изменение после подачи учитывается сразу', engineer.get(url, params={'on_date': day}).raise_for_status().json()['total_people'], 2)
+        edited = next(r for r in engineer.get(url, params={'on_date': day}).raise_for_status().json()['reports']
+                      if r['report_id'] == daytime['id'])
+        s.eq('явка меняется, состав сохраняется, причина без значения учтена',
+             (edited['people'], edited['brigade_size'], edited['absence_reasons']),
+             (1, 2, [{'reason': None, 'count': 1}]))
         for client, status in [(pro, 403), (anon, 401), (manager, 200), (admin, 200)]:
             s.status('доступ по роли', client.get(url, params={'on_date': day}), status)
         s.status('некорректная дата отклонена', engineer.get(url, params={'on_date': 'bad'}), 422)
