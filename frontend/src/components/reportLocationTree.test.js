@@ -17,9 +17,13 @@ const tree = {
 };
 const { branches, albums } = reportLocationOptions(tree, (n) => n.name, 'Без привязки');
 
-test('branches use complete tree paths and preserve distinct types and identities', () => {
-  assert.equal(branches.find((x) => x.key === 'section:1').title, 'Объект → Здание → Секция 1');
-  assert.equal(branches.find((x) => x.key === 'section:4').title, 'Без привязки → Секция без зоны');
+test('branch labels show at most two tree levels and albums show only their own name', () => {
+  assert.equal(branches.find((x) => x.key === 'zone:1').title, 'Объект');
+  assert.equal(branches.find((x) => x.key === 'zone:2').title, 'Объект → Здание');
+  assert.equal(branches.find((x) => x.key === 'section:1').title, 'Здание → Секция 1');
+  assert.equal(branches.find((x) => x.key === 'section:4').title, 'Секция без зоны');
+  assert.equal(albums.find((x) => x.key === 'album:1').title, 'А1');
+  assert.equal(albums.find((x) => x.key === 'album:5').title, 'А5');
   assert.equal(branches.some((x) => x.key === 'unlinked'), true);
   assert.deepEqual(albums.find((x) => x.key === 'album:1').ids, { zone_id: 2, section_id: 1, album_id: 1 });
 });

@@ -7,15 +7,17 @@
 from __future__ import annotations
 
 from datetime import date as _date
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import HTMLResponse
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..config import settings
 from ..deps import parse_date
 from ..services.work_location import place_path
 from ..models import (
@@ -166,6 +168,44 @@ def headcount(db: DbDep, user=Depends(current_user), on_date: str | None = None,
         data["places"].sort(key=lambda p: -p["hours"])
     data["filters"] = {"section_id": section_id, "album_id": album_id, "sort": sort}
     return data
+
+
+@router.get("/daily-dashboard")
+def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None = None):
+    """Сумма явок в поданных перекличках за ночь до даты и день даты."""
+    _office(user)
+    day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
+    if day == _date.min:
+        raise HTTPException(422, "Для выбранной даты нет предыдущего дня")
+    night = day - timedelta(days=1)
+    rows = db.execute(
+        select(ShiftReport.id, ShiftReport.report_date, ShiftReport.shift,
+               ShiftReport.rollcall_at, ShiftReport.rollcall_updated_at,
+               User.id.label("foreman_id"), User.full_name, User.code,
+               func.sum(case((ShiftRollcall.present.is_(True), 1), else_=0)).label("present"))
+        .join(User, User.id == ShiftReport.foreman_id)
+        .outerjoin(ShiftRollcall, ShiftRollcall.report_id == ShiftReport.id)
+        .where(or_(and_(ShiftReport.report_date == night, ShiftReport.shift == "night"),
+                   and_(ShiftReport.report_date == day, ShiftReport.shift == "day")))
+        .group_by(ShiftReport.id, ShiftReport.report_date, ShiftReport.shift,
+                  ShiftReport.rollcall_at, ShiftReport.rollcall_updated_at, User.id, User.full_name, User.code)
+        .order_by(ShiftReport.report_date, ShiftReport.shift, User.full_name, ShiftReport.id)
+    ).all()
+    shifts = {"night": {"date": night.isoformat(), "people": 0, "submitted": 0},
+              "day": {"date": day.isoformat(), "people": 0, "submitted": 0}}
+    reports = []
+    for row in rows:
+        submitted = row.rollcall_at is not None
+        count = int(row.present or 0) if submitted else None
+        if submitted:
+            shifts[row.shift]["people"] += count
+            shifts[row.shift]["submitted"] += 1
+        reports.append({"report_id": row.id, "date": row.report_date.isoformat(),
+                        "shift": row.shift, "foreman_id": row.foreman_id, "foreman": row.full_name, "code": row.code or "",
+                        "people": count, "rollcall_at": row.rollcall_at.isoformat() if submitted else None,
+                        "rollcall_updated_at": row.rollcall_updated_at.isoformat() if row.rollcall_updated_at else None})
+    return {"date": day.isoformat(), "shifts": shifts,
+            "total_people": shifts["night"]["people"] + shifts["day"]["people"], "reports": reports}
 
 
 @router.get("/summary")

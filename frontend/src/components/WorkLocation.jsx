@@ -126,8 +126,9 @@ export function ReportWorkLocation({ value, tree, disabled, onChange, style }) {
   const unavailable = hasValue && !fallback;
   const emptyPlace = { section_id: null, album_id: null, zone_id: null };
   const locked = disabled || tree.loading || !!tree.error;
-  return <div style={{ display: 'grid', gap: 6, ...style }} title={value.work_place_path}>
-    {unavailable && <span className="tiny muted">{value.work_place_path || t('place.outside')}</span>}
+  const unavailablePath = value.work_place_path?.split(' → ').slice(-2).join(' → ');
+  return <div style={{ display: 'grid', gap: 6, ...style }} title={unavailable ? unavailablePath : selectedBranch?.title}>
+    {unavailable && <span className="tiny muted">{unavailablePath || t('place.outside')}</span>}
     <Select aria-label={t('fact.place')} value={branchKey} disabled={locked}
       placeholder={tree.error ? t('place.error') : tree.loading ? t('common.loading') : t('place.none')}
       onChange={(e) => {
