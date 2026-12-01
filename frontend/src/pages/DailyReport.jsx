@@ -16,6 +16,7 @@ import { constructionLabel, ConstructionSelect } from "../components/AlbumConstr
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue } from '../offline/queue';
+import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
   Modal, Notice, Num, PageHeader, Select, Table, cx,
@@ -42,10 +43,10 @@ const newRebarRow = (p) => ({
   title: [p.album_code, rebarPositionLabel(p)].filter(Boolean).join(' · '),
 });
 
-const STAGE_TITLES = {
-  rollcall: 'Перекличка', works: 'Работы за смену', timesheet: 'Табель (часы)',
-  machinery: 'Техника', materials: 'Материалы', signed: 'Подпись', submitted: 'Отправлен',
-  verified: 'Проверен офисом', returned: 'Возвращён на доработку',
+const STAGE_KEYS = {
+  rollcall: 'report.rollcall', works: 'report.works', timesheet: 'report.timesheet',
+  machinery: 'report.machinery', materials: 'report.materials', signed: 'stage.signed',
+  submitted: 'stage.submitted', verified: 'status.verified', returned: 'status.returned',
 };
 
 /* ------------------------------------------------------------------ работа */
@@ -505,7 +506,7 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
 export default function DailyReport() {
   const app = useApp();
   const { toast } = useToast();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { refs: refsRaw, loading: refsLoading } = useRefs();
   const [date, setDate] = useState(todayIso());
   const [shift, setShift] = useState('day');
@@ -672,25 +673,23 @@ export default function DailyReport() {
                 и даты смены. Автозаполняется бэкендом из открытого источника
                 Open-Meteo (место работ — Аэропорт Горно-Алтайск, с. Майма);
                 кнопка 🌤 — принудительное обновление, ручной ввод сохраняется */}
-            <Input list="weather-list" key={`w-${data.id || ''}-${date}`} defaultValue={data.weather || ''} disabled={!canEdit}
-              style={{ width: 130 }} placeholder={`${t('fact.weather')} (авто)`}
-              title={`Погода (осадки) — ${tempTxt === '—' ? 'не указана' : tempTxt}; ветер ${wWind !== null ? `${wWind} км/ч` : 'не указан'}. `
-                + 'Температура и ветер зависят от времени смены (день/ночь) и даты смены. '
-                + 'Подставляется автоматически (Open-Meteo, с. Майма / Аэропорт Горно-Алтайск). Можно исправить вручную.'}
+            <Input list="weather-list" key={`w-${data.id || ''}-${date}-${lang}-${data.weather || ''}`}
+              defaultValue={weatherDisplay(data.weather, lang)} disabled={!canEdit}
+              style={{ width: 130 }} placeholder={`${t('fact.weather')} (${t('weather.auto')})`}
+              title={t('weather.details')}
               onBlur={(e) => {
-                const v = (e.target.value || '').trim();
+                const v = weatherSource(e.target.value, lang, data.weather);
                 if (v !== (data.weather || '')) send({
                   method: 'PATCH', path: `/api/reports/${rid}`, body: { weather: v || null },
-                  title: 'Погода', okText: 'Погода сохранена', silent: true,
+                  title: t('fact.weather'), silent: true,
                 });
               }} />
             <span className="muted" style={{ whiteSpace: 'nowrap', fontSize: 13 }}
-              title={`Температура и скорость ветра за ${shift === 'night' ? 'ночную' : 'дневную'} смену ${date} `
-                + '(по часам смены: день 08–20, ночь 20–08; источник — Open-Meteo)'}>
-              🌡 {tempTxt} · 💨 {wWind !== null ? `${wWind} км/ч` : '—'}
+              title={t('weather.details')}>
+              🌡 {tempTxt} · 💨 {wWind !== null ? `${wWind} ${t('weather.windUnit')}` : '—'}
             </span>
             {canEdit && (
-              <Btn kind="ghost" icon="🌤" title="Обновить погоду (осадки, температура и ветер) из открытого источника (Open-Meteo) за выбранную дату и смену" busy={weatherBusy}
+              <Btn kind="ghost" icon="🌤" title={t('weather.refresh')} busy={weatherBusy}
                 onClick={async () => {
                   setWeatherBusy(true);
                   try {
@@ -700,20 +699,17 @@ export default function DailyReport() {
                         method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
                         body: { weather: w.weather, temperature_min: w.temperature_min ?? null,
                           temperature_max: w.temperature_max ?? null, wind: w.wind ?? null },
-                        title: 'Погода (авто)',
-                        okText: `Погода обновлена (${shift === 'night' ? 'ночь' : 'день'} ${date}): `
-                          + `${w.weather} · ${numTxt(w.temperature_min) ?? '—'}…${numTxt(w.temperature_max) ?? '—'} °C`
-                          + ` · ветер ${numTxt(w.wind) ?? '—'} км/ч · ${w.place}`,
+                        title: t('fact.weather'),
                       });
                     } else {
-                      toast((w && w.message) || 'Источник погоды недоступен — введите вручную', 'warn', 6000);
+                      toast(t(w?.message?.startsWith('Автозаполнение погоды отключено') ? 'weather.disabled' : 'weather.unavailable'), 'warn', 6000);
                       await load();
                     }
                   } catch (e) { toast(errText(e), 'err'); } finally { setWeatherBusy(false); }
                 }} />
             )}
             <datalist id="weather-list">
-              {['ясно', 'облачно', 'пасмурно', 'дождь', 'снег', 'ветер', 'гололёд', 'туман'].map((w) => <option key={w} value={w} />)}
+              {weatherOptions.map((w) => <option key={w} value={weatherDisplay(w, lang)} />)}
             </datalist>
             <Btn kind="ghost" onClick={load} icon="⟳">{t('common.refresh')}</Btn>
             <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
@@ -785,7 +781,7 @@ export default function DailyReport() {
                 background: done ? 'rgba(31,122,77,.10)' : (isNext ? 'rgba(184,134,11,.10)' : undefined),
                 fontWeight: isNext ? 650 : 400,
               }}>
-                {done ? '✓' : isNext ? '→' : '·'} {STAGE_TITLES[s] || s}
+                {done ? '✓' : isNext ? '→' : '·'} {t(STAGE_KEYS[s] || s)}
               </span>
             );
           })}
@@ -824,45 +820,45 @@ export default function DailyReport() {
 
       {tab === 'rollcall' && (
         <Card title={t('report.rollcall')}
-          subtitle={`Подана: ${data.rollcall_at ? dt(data.rollcall_at) : 'нет'} · в бригаде ${data.totals.brigade_present} из ${data.totals.brigade_total}`}
+          subtitle={t('rollcall.summary', { at: data.rollcall_at ? dt(data.rollcall_at) : t('common.no'), present: data.totals.brigade_present, total: data.totals.brigade_total })}
           right={canEdit && (
             <>
-              <Btn kind="primary" icon="+" onClick={() => setPickerOpen(true)}>Добавить сотрудника</Btn>
+              <Btn kind="primary" icon="+" onClick={() => setPickerOpen(true)}>{t('rollcall.add')}</Btn>
               {!!brigade.length && (
                 <Btn onClick={() => send({
                   method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
                   body: { entries: brigade.map((b) => ({ worker_id: b.worker_id, hours: shiftHours })) },
-                  title: `Табель: смена ${nf(shiftHours, 0)} часов всем`,
-                  okText: `Всем поставлено по нормативу смены (${nf(shiftHours, 0)} ч)`,
-                })}>Всем смена {nf(shiftHours, 0)} ч</Btn>
+                  title: t('rollcall.assignHours', { hours: nf(shiftHours, 0) }),
+                  okText: t('rollcall.hoursSaved', { hours: nf(shiftHours, 0) }),
+                })}>{t('rollcall.assignHours', { hours: nf(shiftHours, 0) })}</Btn>
               )}
             </>
           )}>
           <Table compact columns={[
-            { key: 'full_name', title: 'Сотрудник' },
-            { key: 'speciality', title: 'Специальность' },
-            { key: 'organization', title: 'Организация', cls: 'detailed' },
-            { key: 'work_place_path', title: 'Место работ', render: (r) => canEdit ? (
-              <WorkLocation hierarchical aria-label="Место работ сотрудника" sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
+            { key: 'full_name', title: t('rollcall.worker') },
+            { key: 'speciality', title: t('rollcall.speciality') },
+            { key: 'organization', title: t('rollcall.organization'), cls: 'detailed' },
+            { key: 'work_place_path', title: t('fact.place'), render: (r) => canEdit ? (
+              <WorkLocation hierarchical aria-label={t('rollcall.place')} sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
                 value={r.inherits_place ? '' : placeValue(r)} currentPath={r.work_place_path}
                 disabled={busy} style={{ maxWidth: 'min(100%, 30ch)' }}
-                placeholder={`Из шапки: ${data.work_place_path || 'не указано'}`}
+                placeholder={t('place.inherit')}
                 onChange={(body, key) => send({
                   method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
-                  body: { ...body, inherits_place: !key }, title: 'Место работ сотрудника',
+                  body: { ...body, inherits_place: !key }, title: t('rollcall.place'),
                 })} />
             ) : r.work_place_path || '—' },
             {
               key: 'present',
-              title: 'Явка',
+              title: t('rollcall.attendance'),
               render: (r) => (canEdit ? (
-                <Check checked={!!r.present} label={r.present ? 'на смене' : (r.absence_reason || 'не вышел')}
+                <Check checked={!!r.present} label={r.present ? t('rollcall.present') : (!r.absence_reason || r.absence_reason === 'не вышел' ? t('rollcall.absent') : r.absence_reason)}
                   onChange={(e) => send({
                     method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
                     body: { present: e.target.checked, absence_reason: e.target.checked ? null : 'не вышел' },
-                    title: `Перекличка: ${r.full_name}`,
+                    title: `${t('report.rollcall')}: ${r.full_name}`,
                   })} />
-              ) : <Badge kind={r.present ? 'ok' : 'err'}>{r.present ? 'на смене' : (r.absence_reason || 'не вышел')}</Badge>),
+              ) : <Badge kind={r.present ? 'ok' : 'err'}>{r.present ? t('rollcall.present') : (!r.absence_reason || r.absence_reason === 'не вышел' ? t('rollcall.absent') : r.absence_reason)}</Badge>),
             },
             /* Столбцы «Часы» и «Работа» из переклички убраны: система помнит
              * норматив смены (SHIFT_HOURS, по умолчанию 10 ч) и сама применяет
@@ -872,11 +868,11 @@ export default function DailyReport() {
               key: 'del', title: '', render: (r) => (
                 <Btn sm kind="ghost" onClick={() => send({
                   method: 'DELETE', path: `/api/reports/${rid}/rollcall/${r.id}`,
-                  title: `Убрать из бригады: ${r.full_name}`, okText: 'Убран из бригады',
+                  title: t('rollcall.remove', { name: r.full_name }), okText: t('rollcall.removed'),
                 })}>✕</Btn>
               ),
             },
-          ].filter(Boolean)} rows={data.rollcall} empty="Бригада пуста — добавьте сотрудников" />
+          ].filter(Boolean)} rows={data.rollcall} empty={t('rollcall.empty')} />
         </Card>
       )}
 
@@ -1182,11 +1178,11 @@ export default function DailyReport() {
         </Field>
       </Modal>
 
-      <Modal open={pickerOpen} onClose={() => setPickerOpen(false)} title="Подбор бригады" narrow
-        footer={<Btn kind="ghost" onClick={() => setPickerOpen(false)}>Готово</Btn>}>
-        <Field label="Поиск по ФИО (минимум 2 символа)">
+      <Modal open={pickerOpen} onClose={() => setPickerOpen(false)} title={t('rollcall.picker')} closeLabel={t('common.close')} narrow
+        footer={<Btn kind="ghost" onClick={() => setPickerOpen(false)}>{t('rollcall.done')}</Btn>}>
+        <Field label={t('rollcall.search')}>
           <Input value={search.q} onChange={(e) => search.setQ(e.target.value)} autoFocus
-            placeholder="Например: Иванов" />
+            placeholder={t('rollcall.example')} />
         </Field>
         {search.loading && <Loading />}
         <div className="table-wrap" style={{ maxHeight: 340 }}>
@@ -1205,15 +1201,15 @@ export default function DailyReport() {
                         await send({
                           method: 'POST', path: `/api/reports/${rid}/rollcall`,
                           body: { worker_id: w.id, present: true, hours: shiftHours },
-                          title: `Перекличка: ${w.full_name}`, okText: `${w.full_name} в бригаде`,
+                          title: `${t('report.rollcall')}: ${w.full_name}`, okText: `${w.full_name} · ${t('rollcall.inBrigade')}`,
                         });
-                      }}>{inBrigade ? 'в бригаде' : '+ в бригаду'}</Btn>
+                      }}>{inBrigade ? t('rollcall.inBrigade') : t('rollcall.addBrigade')}</Btn>
                     </td>
                   </tr>
                 );
               })}
               {!search.items.length && !search.loading && (
-                <tr><td><Empty>Ничего не найдено. Новый сотрудник добавляется через «Справочники → Персонал» или быстрым добавлением.</Empty></td></tr>
+                <tr><td><Empty>{t('rollcall.noResults')}</Empty></td></tr>
               )}
             </tbody>
           </table>
@@ -1229,34 +1225,35 @@ export default function DailyReport() {
 function ReportAssistant({ data, st, gotoTab, openSign }) {
   /* Этап D: живой чек-лист шагов отчёта. Показываем только следующий шаг —
    * короткий ответ «что делать сейчас», остальные — счётчиком справа. */
+  const { t } = useI18n();
   const steps = [];
-  if (!st.rollcall) steps.push({ tab: 'rollcall', title: 'Перекличка', hint: 'Отметьте явку бригады — она основа табеля и начислений.' });
+  if (!st.rollcall) steps.push({ tab: 'rollcall', title: t('report.rollcall'), hint: t('assistant.rollcall') });
   /* Вкладка «Смена и погода» убрана из системы: подсказка без перехода на вкладку. */
-  if (!st.works) steps.push({ tab: 'works', title: 'Работы', hint: 'Добавьте выполненные работы с объёмами; для скрытых работ приложите акт.' });
-  if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: 'Простой техники', hint: `Зафиксирован простой ${nf(data.totals.idle_hours, 1)} м-ч — укажите причину по каждой машине.` });
-  if (data.totals.deviations > 0) steps.push({ tab: 'works', title: 'Отклонения от плана', hint: `Отклонений: ${data.totals.deviations} — поясните причину в описании работ.` });
-  if (!st.timesheet) steps.push({ tab: 'timesheet', title: 'Табель', hint: 'Проставьте часы по работам — часы бригады сверяются с явкой по перекличке.' });
-  if (!st.machinery) steps.push({ tab: 'machinery', title: 'Техника', hint: 'Если техника работала — зафиксируйте машино-часы (и простой с причиной).', optional: true });
-  if (!st.materials) steps.push({ tab: 'materials', title: 'Материалы', hint: 'Отметьте израсходованные за смену материалы — они нужны для сводов.', optional: true });
-  if (!st.signed) steps.push({ tab: 'sign', title: 'Подпись отчёта', hint: 'Подпишите простой ЭП (ФИО + время + запись в журнале аудита).', act: openSign, actTitle: 'Подписать' });
-  if (!st.submitted) steps.push({ tab: 'sign', title: 'Отправка в офис', hint: 'После подписи отправьте отчёт — данные дня заморозятся до возврата офисом.', primary: true });
+  if (!st.works) steps.push({ tab: 'works', title: t('report.works'), hint: t('assistant.works') });
+  if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: t('assistant.idleTitle'), hint: t('assistant.idle', { hours: nf(data.totals.idle_hours, 1) }) });
+  if (data.totals.deviations > 0) steps.push({ tab: 'works', title: t('assistant.deviations'), hint: t('assistant.deviationsHint', { count: data.totals.deviations }) });
+  if (!st.timesheet) steps.push({ tab: 'timesheet', title: t('report.timesheet'), hint: t('assistant.timesheet') });
+  if (!st.machinery) steps.push({ tab: 'machinery', title: t('report.machinery'), hint: t('assistant.machinery'), optional: true });
+  if (!st.materials) steps.push({ tab: 'materials', title: t('report.materials'), hint: t('assistant.materials'), optional: true });
+  if (!st.signed) steps.push({ tab: 'sign', title: t('assistant.signature'), hint: t('assistant.signHint'), act: openSign, actTitle: t('assistant.sign') });
+  if (!st.submitted) steps.push({ tab: 'sign', title: t('assistant.submit'), hint: t('assistant.submitHint'), primary: true });
   const next = steps[0];
   return (
-    <Card title="Помощник прораба" subtitle="Следующий шаг отчёта" flat
-      right={steps.length > 1 ? <span className="tiny muted">осталось шагов: {steps.length}</span> : null}>
+    <Card title={t('assistant.title')} subtitle={t('assistant.next')} flat
+      right={steps.length > 1 ? <span className="tiny muted">{t('assistant.remaining', { count: steps.length })}</span> : null}>
       {!next ? (
-        <Notice kind="ok">Отчёт собран: все обязательные шаги закрыты.</Notice>
+        <Notice kind="ok">{t('assistant.complete')}</Notice>
       ) : (
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
           <span style={{ width: 22, textAlign: 'center', fontSize: 16 }}>{next.primary ? '➤' : next.optional ? '·' : '→'}</span>
           <div style={{ flex: 1 }}>
-            <b>{next.title}</b>{next.optional && <span className="tiny muted"> · если применимо</span>}
+            <b>{next.title}</b>{next.optional && <span className="tiny muted"> · {t('assistant.optional')}</span>}
             <div className="small muted">{next.hint}</div>
           </div>
           {next.tab ? (
             <Btn sm kind={next.primary ? 'primary' : 'ghost'}
               onClick={() => (next.act ? next.act() : gotoTab(next.tab))}>
-              {next.actTitle || 'Перейти'}
+              {next.actTitle || t('assistant.go')}
             </Btn>
           ) : null}
         </div>
