@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from ..catalog_translations import published as published_catalog_translations
 from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
@@ -71,6 +72,7 @@ from ..models import (
 )
 from ..notifications import notify
 from ..schemas import (
+    LANGS,
     MachineryItemIn,
     MaterialItemIn,
     ReportPatch,
@@ -1246,6 +1248,21 @@ def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
     write_audit(db, action="report_verify", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"signature": r.office_signature})
     return report_dict(db, get_report_or_404(db, rid))
+
+
+@router.get("/reports/{rid}/catalog-translations/{language}")
+def report_translations(rid: int, language: LANGS, response: Response, db: DbDep,
+                        user=Depends(current_user)):
+    report = get_report_or_404(db, rid)
+    ensure_report_access(db, user, report)
+    response.headers["Vary"] = "Authorization"
+    response.headers["Cache-Control"] = "private, no-cache"
+    if language == "ru":
+        return {"report_id": rid, "language": language, "items": {}}
+    work_ids = {row["id"] for row in site_catalog.catalog(db, report.site_id)["works"]}
+    work_ids.update(row.work_type_id for row in report.work_items if row.work_type_id)
+    return {"report_id": rid, "language": language,
+            "items": published_catalog_translations(db, language, report.site_id, work_ids)}
 
 
 @router.get("/reports/{rid}/catalog")

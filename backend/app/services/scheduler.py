@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import smtplib
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -303,6 +304,19 @@ def _tick() -> None:
         dispatch_schedule(sid, trigger="scheduler")
 
 
+def _catalog_translation_tick() -> None:
+    from ..catalog_translations import LOCALES
+    from ..translation_drafts import generate
+
+    with SessionLocal() as db:
+        for language in LOCALES:
+            _, success = generate(db, language, model=settings.catalog_translation_drafts == "ollama")
+            db.commit()
+            if not success:
+                logging.getLogger(__name__).warning("Catalog draft translation model unavailable")
+                return
+
+
 def start_scheduler() -> BackgroundScheduler | None:
     """Запуск фонового планировщика (один раз при старте приложения)."""
     global _scheduler
@@ -326,6 +340,9 @@ def start_scheduler() -> BackgroundScheduler | None:
         _scheduler.add_job(_assistant_tick, "interval", minutes=30,
                            id="assistant_reminders", max_instances=1,
                            coalesce=True)
+        if settings.catalog_translation_drafts != "off":
+            _scheduler.add_job(_catalog_translation_tick, "interval", hours=1,
+                               id="catalog_translation_drafts", max_instances=1, coalesce=True)
         _scheduler.start()
         return _scheduler
     except Exception:

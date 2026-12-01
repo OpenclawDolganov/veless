@@ -7,6 +7,8 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
+import dailyLocale from './dailyLocale.json';
+
 export const LANGS = [
   { code: 'ru', title: 'Русский', short: 'RU' },
   { code: 'sr', title: 'Српски', short: 'SR' },
@@ -559,7 +561,7 @@ const I18nCtx = createContext({ lang: 'ru', t: (k) => k, setLang: () => {} });
 export function I18nProvider({ children, lang, onLangChange }) {
   const code = DICTS[lang] ? lang : 'ru';
   const t = useCallback((key, vars) => {
-    let s = (DICTS[code] && DICTS[code][key]) || ru[key] || key;
+    let s = dailyLocale[code][key] || DICTS[code][key] || dailyLocale.ru[key] || ru[key] || key;
     if (vars) Object.entries(vars).forEach(([k, v]) => { s = s.replace(`{${k}}`, v); });
     return s;
   }, [code]);

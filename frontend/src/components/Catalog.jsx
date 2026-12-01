@@ -1,29 +1,35 @@
 import React, { useState } from 'react';
+import { useCatalogText } from '../catalogTranslations';
+import { useI18n } from '../i18n';
 import { Badge, Field, Input, Select } from './ui';
 
-export function CatalogSelect({ entries = [], albumId, scopeId, value, onChange, currentLabel }) {
+export function CatalogSelect({ entries = [], albumId, scopeId, value, onChange, currentLabel, translationKind }) {
+  const { t } = useI18n();
+  const localize = useCatalogText();
+  const nameOf = (item) => translationKind ? localize(translationKind, item.id, item.name) : item.name;
+  const unitOf = (item) => localize('unit', item.unit_id, item.unit);
   const [query, setQuery] = useState('');
   const matches = entries.filter((item) => String(item.id) === String(value)
-    || [item.name, item.code].some((text) => String(text || '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+    || [item.name, nameOf(item), item.code].some((text) => String(text || '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
   const inAlbum = (item) => item.album_ids.includes(Number(albumId));
   const inScope = (item) => !!scopeId && item.scopes?.some((scope) => scope.construction_id === Number(scopeId));
   const group = (title, items) => items.length ? (
     <optgroup label={title}>{items.map((item) => (
-      <option key={item.id} value={item.id}>{item.name}{item.code ? ` · ${item.code}` : ''}
-        {item.unit ? ` · ${item.unit}` : ''}</option>
+      <option key={item.id} value={item.id}>{nameOf(item)}{item.code ? ` · ${item.code}` : ''}
+        {item.unit ? ` · ${unitOf(item)}` : ''}</option>
     ))}</optgroup>
   ) : null;
   return <>
-    <Field label="Поиск по названию или коду">
+    <Field label={t('catalog.search')}>
       <Input value={query} onChange={(e) => setQuery(e.target.value)} />
     </Field>
-    <Select aria-label="Позиция из базы" value={value} onChange={onChange} placeholder="Выберите…">
+    <Select aria-label={t('catalog.choice')} value={value} onChange={onChange} placeholder={t('common.select')}>
       {value && !matches.some((item) => String(item.id) === String(value))
-        && <option value={value}>{currentLabel || 'Текущая позиция'}</option>}
-      {group('Для выбранной конструкции или группы', matches.filter(inScope))}
-      {group('В выбранном альбоме', matches.filter((item) => inAlbum(item) && !inScope(item)))}
-      {group('В базе объекта', matches.filter((item) => !inScope(item) && !inAlbum(item) && item.on_site))}
-      {group('Общий справочник', matches.filter((item) => !inScope(item) && !inAlbum(item) && !item.on_site))}
+        && <option value={value}>{currentLabel || t('catalog.current')}</option>}
+      {group(t('catalog.scope'), matches.filter(inScope))}
+      {group(t('catalog.album'), matches.filter((item) => inAlbum(item) && !inScope(item)))}
+      {group(t('catalog.site'), matches.filter((item) => !inScope(item) && !inAlbum(item) && item.on_site))}
+      {group(t('catalog.common'), matches.filter((item) => !inScope(item) && !inAlbum(item) && !item.on_site))}
     </Select>
   </>;
 }

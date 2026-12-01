@@ -9,7 +9,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link , useSearchParams } from 'react-router-dom';
 import { del, download, get, isOffline, nf, openPrint, patch, post, todayIso, errText, dt } from '../api';
 import { useApp, useLoad, useToast } from '../store';
-import { useI18n } from '../i18n';
+import { STATUS_KEYS, useI18n } from '../i18n';
+import { CatalogTranslations, catalogText, useCatalogPack, useCatalogText } from '../catalogTranslations';
 import { useRefs, useWorkerSearch } from '../data';
 import { constructionLabel, ConstructionSelect } from "../components/AlbumConstructions";
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
@@ -30,10 +31,10 @@ const rebarWeight = (row) => row.position_id
   ? Math.round(Number(row.count || 0) * Number(row.length || 0) * Number(row.weight_per_meter || 0) * 1000) / 1000
   : Number(row.weight || 0);
 
-const rebarPositionLabel = (p) => [
-  p.position_no && `поз. ${p.position_no}`, p.element || p.construct,
+const rebarPositionLabel = (p, pos = "поз.", metre = "м") => [
+  p.position_no && `${pos} ${p.position_no}`, p.element || p.construct,
   [p.diameter && `Ø${p.diameter}`, p.grade].filter(Boolean).join(' '),
-  p.length != null && `${p.length} м`,
+  p.length != null && `${p.length} ${metre}`,
 ].filter(Boolean).join(' · ');
 
 const newRebarRow = (p) => ({
@@ -48,7 +49,11 @@ const STAGE_TITLES = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, reportPlace, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
+function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
+  const { t, lang } = useI18n();
+  const localize = useCatalogText();
+  const format = (value, digits) => new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
+  const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
     work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
@@ -166,62 +171,61 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
 
   return (
     <Modal open={open} onClose={onClose} wide
-      title={item ? `Работа №${item.no}: ${item.work_type}` : 'Новая работа за смену'}
+      title={item ? t('daily.editWork', { no: item.no, name: workName }) : t('daily.newWork')}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
           <Btn kind="primary" disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
-            onClick={() => onSave(payload())}>Сохранить</Btn>
+            onClick={() => onSave(payload())}>{t('common.save')}</Btn>
         </>
       )}>
       <div className="grid cols-3">
-        <Field label="Вид работ *">
+        <Field label={`${t('fact.worktype')} *`}>
           <div className="btn-row">
-            <Btn sm kind={!manual ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>Из базы</Btn>
+            <Btn sm kind={!manual ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>{t('daily.fromDb')}</Btn>
             {!item?.work_type_id && <Btn sm kind={manual ? 'primary' : 'ghost'}
-              onClick={() => set('mode', 'manual')}>Вручную</Btn>}
+              onClick={() => set('mode', 'manual')}>{t('daily.manual')}</Btn>}
           </div>
         </Field>
-        <Field label="Место выполнения работ">
+        <Field label={t('fact.place')}>
           <WorkLocation hierarchical sharedTree={locationTree} currentIds={f.inherits_place ? null : f} value={f.inherits_place ? '' : placeValue(f)}
-            currentPath={item?.work_place_path} placeholder={`Из шапки${reportPlace ? `: ${reportPlace}` : ''}`}
+            currentPath={item?.work_place_path} placeholder={t('place.inherit')}
             onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key, construction_id:
               Number(p.inherits_place ? reportAlbumId : p.album_id) === Number(key ? place.album_id : reportAlbumId) ? p.construction_id : "" }))} />
         </Field>
-        <Field label={`Объём${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${wt.unit}` : ''}`}>
+        <Field label={`${t('fact.volume')}${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${localize('unit', wt.unit_id, wt.unit)}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
         {/* Поля «Зона», «Плановый объём», «Статус», «Часы на работу (нормо-часы)»
             из формы убраны: статус — по умолчанию «В работе», зона/план/часы
             задаются сервером; фактические часы берутся из матрицы «люди × работы». */}
         <Field label=" ">
-          <Check label="Скрытые работы" checked={!!f.is_hidden}
+          <Check label={t('fact.hidden')} checked={!!f.is_hidden}
             onChange={(e) => set('is_hidden', e.target.checked)} />
         </Field>
       </div>
-      {scopes.length > 0 && <ConstructionSelect label="Конструкция" rows={scopes} value={f.construction_id}
+      {scopes.length > 0 && <ConstructionSelect label={t('daily.construction')} rows={scopes} value={f.construction_id}
         onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />}
-      {scopeMissing && !scopes.length && <Notice>Выберите альбом с зарегистрированными конструкциями.</Notice>}
+      {scopeMissing && !scopes.length && <Notice>{t('daily.chooseScope')}</Notice>}
       {!manual && <CatalogAvailability state={catalogState} />}
       {manual ? <div className="grid cols-2">
-        <Field label="Название работы"><Input maxLength={255} value={f.manual_name}
+        <Field label={t('daily.workName')}><Input maxLength={255} value={f.manual_name}
           onChange={(e) => set('manual_name', e.target.value)} /></Field>
-        <Field label="Единица"><Select value={f.manual_unit_id} placeholder="Выберите…" options={refs.units}
+        <Field label={t('daily.unit')}><Select value={f.manual_unit_id} placeholder={t('common.select')} options={refs.units.map((u) => ({ ...u, name: localize('unit', u.id, u.name) }))}
           titleKey="name" onChange={(e) => set('manual_unit_id', e.target.value)} /></Field>
-        <Notice>Работа попадёт в базу после отдельного подтверждения инженером.</Notice>
+        <Notice>{t('daily.reviewWork')}</Notice>
       </div> : <CatalogSelect entries={entries} albumId={albumId} scopeId={f.construction_id}
-        value={f.work_type_id} currentLabel={item?.work_type} onChange={(e) => set('work_type_id', e.target.value)} />}
+        value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />}
       {needDeviation && (
         <Notice kind="warn">
-          Объём меньше планового — укажите причину отклонения (п. 5.7 ТЗ). Без причины отчёт
-          не отправится.
+          {t('daily.deviationRequired')}
         </Notice>
       )}
-      <Field label="Причина отклонения">
+      <Field label={t('fact.deviation')}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
           <div style={{ flex: 1 }}>
             <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)}
-              placeholder="Например: отсутствие фронта работ / задержка бетона / погода" />
+              placeholder={t('daily.deviationHint')} />
           </div>
           <Btn kind="ghost" busy={devBusy} onClick={async () => {
             setDevBusy(true);
@@ -236,28 +240,28 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
               set('deviation_reason', d.draft);
             } catch { /* помощник деградирует молча */ }
             finally { setDevBusy(false); }
-          }}>✨ Черновик</Btn>
+          }}>✨ {t('daily.draft')}</Btn>
         </div>
       </Field>
-      <Field label="Описание / примечание">
+      <Field label={t('daily.description')}>
         <Area value={f.description} onChange={(e) => set('description', e.target.value)} />
       </Field>
 
       {(showRebar || (!manual && f.rebar_items.length > 0)) && (
         <div className="card flat" style={{ marginBottom: 12 }}>
-          <h4 style={{ marginBottom: 6 }}>Арматурные позиции (шт → кг)</h4>
+          <h4 style={{ marginBottom: 6 }}>{t('daily.rebarHeading')}</h4>
           {f.construction_id && <>
-            {scopeRebar.loading && <div className="muted small">Загрузка позиций конструкции…</div>}
-            {scopeRebar.error && <Notice kind="err">Не удалось загрузить позиции конструкции. Проверьте связь и откройте работу снова.</Notice>}
+            {scopeRebar.loading && <div className="muted small">{t('common.loading')}</div>}
+            {scopeRebar.error && <Notice kind="err">{t('daily.rebarError')}</Notice>}
             {!scopeRebar.loading && !scopeRebar.error && !scopeRebar.positions.length && !scopeRebar.materials.length
-              && <div className="muted small">Для конструкции нет привязанных позиций арматуры и деталей.</div>}
+              && <div className="muted small">{t('daily.rebarEmpty')}</div>}
             {!!scopeRebar.materials.length && <div className="small" style={{ marginBottom: 8 }}>
-              <b>Материалы по проекту:</b> {scopeRebar.materials.map((m) => m.name).join(', ')}.
-              Расход укажите во вкладке «Материалы», связав его с работой.
+              <b>{t('daily.projectMaterials')}:</b> {scopeRebar.materials.map((m) => m.name).join(', ')}.
+              {t('daily.enterMaterials')}
             </div>}
           </>}
-          <Field label={f.construction_id ? 'Поиск среди позиций конструкции' : 'Поиск позиции свода: номер, диаметр, альбом'}>
-            <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Номер, диаметр или марка" />
+          <Field label={f.construction_id ? t('daily.scopeSearch') : t('daily.rebarSearch')}>
+            <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder={t('daily.rebarHint')} />
           </Field>
           {!!(f.construction_id ? scopeRebar.positions : pfound).length && (
             <div className="pill-list" style={{ marginBottom: 8 }}>
@@ -270,36 +274,36 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
                       ? s.rebar_items
                       : [...s.rebar_items, newRebarRow(p)],
                   }))}>
-                  + {rebarPositionLabel(p)}
+                  + {rebarPositionLabel(p, t('daily.pos'), t('daily.m'))}
                 </button>
               ))}
             </div>
           )}
           {f.construction_id && !scopeRebar.loading && !scopeRebar.error && f.rebar_items.some(
             (r) => r.position_id && !scopeRebar.positions.some((p) => p.id === Number(r.position_id))) &&
-            <Notice kind="warn">В работе есть ранее выбранные позиции вне списка этой конструкции. Проверьте их перед сохранением.</Notice>}
+            <Notice kind="warn">{t('daily.outsideRebar')}</Notice>}
           {f.rebar_items.map((r, i) => (
             <div className="row tight" key={`${r.position_id}-${i}`}>
               <div style={{ flex: 1, minWidth: 160 }} className="small">
-                {r.title || (r.position_id ? `Позиция #${r.position_id}` : 'Позиция по весу')}
+                {r.title || (r.position_id ? `${t('daily.pos')} #${r.position_id}` : t('daily.weightOnly'))}
               </div>
-              <Num disabled={!r.position_id} style={{ width: 80 }} value={r.count} title="Штуки"
+              <Num disabled={!r.position_id} style={{ width: 80 }} value={r.count} title={t('daily.pieces')}
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, count: e.target.value } : x)),
                 }))} />
-              <Num disabled={!r.position_id} style={{ width: 90 }} value={r.length ?? ''} title="Длина, м"
+              <Num disabled={!r.position_id} style={{ width: 90 }} value={r.length ?? ''} title={`${t('daily.length')}, ${t('daily.m')}`}
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, length: e.target.value } : x)),
                 }))} />
-              <Num disabled={!r.position_id} style={{ width: 100 }} value={r.weight_per_meter ?? ''} min="0" title="кг/м"
+              <Num disabled={!r.position_id} style={{ width: 100 }} value={r.weight_per_meter ?? ''} min="0" title={`${t('daily.kg')}/${t('daily.m')}`}
                 onChange={(e) => setF((s) => ({
                   ...s,
                   rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, weight_per_meter: e.target.value } : x)),
                 }))} />
               <span className="small mono nowrap">
-                = {nf(rebarWeight(r), 3)} кг
+                = {format(rebarWeight(r), 3)} {t('daily.kg')}
               </span>
               <Btn sm kind="ghost" onClick={() => setF((s) => ({
                 ...s, rebar_items: s.rebar_items.filter((x, j) => j !== i),
@@ -307,18 +311,18 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
               }))}>✕</Btn>
             </div>
           ))}
-          {rebarIncomplete && <Notice kind="warn">Укажите длину и вес метра для позиций, где этих данных нет.</Notice>}
+          {rebarIncomplete && <Notice kind="warn">{t('daily.rebarDimensions')}</Notice>}
           {!!f.rebar_items.length && (
             <div className="small muted" style={{ marginTop: 6 }}>
-              Итого по позициям: <b>{nf(rebarKg, 3)} кг</b>.
+              {t('daily.rebarTotal')}: <b>{format(rebarKg, 3)} {t('daily.kg')}</b>.
             </div>
           )}
         </div>
       )}
 
       <div className="card flat">
-        <h4 style={{ marginBottom: 6 }}>Исполнители (из бригады переклички)</h4>
-        {!brigade.length && <div className="muted small">Сначала подайте перекличку — тогда здесь появится бригада.</div>}
+        <h4 style={{ marginBottom: 6 }}>{t('fact.workers')}</h4>
+        {!brigade.length && <div className="muted small">{t('daily.noBrigade')}</div>}
         {brigade.map((b) => {
           const w = f.workers.find((x) => Number(x.worker_id) === Number(b.worker_id));
           return (
@@ -326,7 +330,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, r
               <div style={{ flex: 1 }} className="small">
                 {b.full_name} <span className="muted tiny">{b.speciality || b.position || ''}</span>
               </div>
-              <Num style={{ width: 90 }} value={w ? w.hours : ''} placeholder="часы"
+              <Num style={{ width: 90 }} value={w ? w.hours : ''} placeholder={t('daily.hours')}
                 onChange={(e) => setWorker(b.worker_id, e.target.value)} />
             </div>
           );
@@ -388,9 +392,9 @@ function MachineryModal({ open, onClose, onSave, item, refs }) {
 }
 
 function CatalogAvailability({ state }) {
-  if (state === 'loading') return <div className="small muted">Загружаем базу объекта…</div>;
-  if (state === 'error') return <Notice kind="warn">База объекта пока недоступна. Можно выбрать из общего
-    справочника или ввести позицию вручную.</Notice>;
+  const { t } = useI18n();
+  if (state === 'loading') return <div className="small muted">{t('catalog.loading')}</div>;
+  if (state === 'error') return <Notice kind="warn">{t('catalog.unavailable')}</Notice>;
   return null;
 }
 
@@ -574,6 +578,8 @@ export default function DailyReport() {
 
   const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
   const rid = data && data.id;
+  const pack = useCatalogPack(rid);
+  const localize = (kind, id, source) => catalogText(pack, kind, id, source);
   const reportCatalog = useLoad(() => get(`/api/reports/${rid}/catalog`), [rid], { skip: !rid });
   const forReport = reportCatalog.data?.report_id === rid ? reportCatalog.data : null;
   const common = (rows) => (rows || []).filter((row) => !row.catalog_only && !row.is_shop && row.is_active !== false)
@@ -623,7 +629,7 @@ export default function DailyReport() {
           <Table columns={[
             { key: 'foreman', title: 'Прораб' },
             { key: 'shift', title: 'Смена', render: (r) => t(`shift.${r.shift}`) },
-            { key: 'status_title', title: 'Статус', render: (r) => <Badge kind={r.status === 'draft' ? 'warn' : 'ok'}>{r.status_title}</Badge> },
+            { key: 'status_title', title: t('daily.status'), render: (r) => <Badge kind={r.status === 'draft' ? 'warn' : 'ok'}>{r.status_title}</Badge> },
             { key: 'works', title: 'Работ', num: true },
             { key: 'brigade', title: 'Бригада', num: true },
             { key: 'id', title: '', render: (r) => <Link className="btn sm" to={`/reports/${r.id}`}>Открыть</Link> },
@@ -646,21 +652,21 @@ export default function DailyReport() {
   const printReport = () => openPrint(`/api/reports/${rid}/print`).catch((e) => toast(errText(e), 'err'));
 
   return (
-    <div>
+    <CatalogTranslations value={pack}><div>
       <PageHeader
         title={t('nav.daily')}
-        subtitle={`${data.site || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
+        subtitle={`${localize('site', data.site_id, data.site) || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
         right={(
           <>
             <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
             <WorkLocation hierarchical value={placeValue(data)} sharedTree={locationTree} currentIds={data}
-              currentPath={data.work_place_path} placeholder="Место работ не указано"
+              currentPath={data.work_place_path} placeholder={t('place.none')}
               disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 31ch)' }}
               onChange={(body) => send({
                 method: 'PATCH', path: `/api/reports/${rid}`, body,
-                title: 'Место выполнения работ', okText: 'Место работ сохранено',
+                title: t('fact.place'), okText: t('daily.savedPlace'),
               })} />
             {/* Погода: осадки + температура и ветер выбранной смены (день/ночь)
                 и даты смены. Автозаполняется бэкендом из открытого источника
@@ -876,30 +882,30 @@ export default function DailyReport() {
 
       {tab === 'works' && (
         <Card title={t('report.works')}
-          subtitle="Объёмы, проценты, отклонения, исполнители. Факт синхронизируется с журналом автоматически."
-          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setWorkModal({})}>Добавить работу</Btn>}>
+          subtitle={t('daily.worksHint')}
+          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setWorkModal({})}>{t('daily.addWork')}</Btn>}>
           <Table compact columns={[
             { key: 'no', title: '№', num: true },
             { key: 'work_type', title: t('fact.worktype'), render: (r) => (
               <>
-                {r.work_type} <CatalogReviewBadge item={r} />
-                {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}
-                {r.is_hidden && <Badge kind="info">скрытые</Badge>}
-                {r.is_auto && <Badge kind="brand">цех</Badge>}
+                {r.manual_name || localize('work', r.work_type_id, r.work_type)} <CatalogReviewBadge item={r} />
+                {r.construction && <div className="tiny muted">{constructionLabel(r.construction, t('daily.group'))}</div>}
+                {r.is_hidden && <Badge kind="info">{t('daily.hidden')}</Badge>}
+                {r.is_auto && <Badge kind="brand">{t('daily.shop')}</Badge>}
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
               </>
             ) },
             { key: 'work_place', title: t('fact.place'), render: (r) => (
               /* место из шапки отчёта не дублируется в каждой строке — показываем только индивидуальное */
               r.inherits_place
-                ? <span className="muted" title="Из шапки отчёта">{r.work_place_path || '—'}</span>
+                ? <span className="muted" title={t('place.inherit')}>{r.work_place_path || '—'}</span>
                 : (r.work_place_path || '—')
             ) },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
             /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
                 списка убраны — эти данные доступны в карточке работы (✎). */
-            { key: 'status', title: 'Статус', render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{r.status}</Badge> },
-            { key: 'workers', title: 'Исполнители', num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
+            { key: 'status', title: t('daily.status'), render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{t(STATUS_KEYS[r.status] || r.status)}</Badge> },
+            { key: 'workers', title: t('fact.workers'), num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
             canEdit && { key: 'act', title: '', render: (r) => (
               <span className="btn-row">
                 <Btn sm onClick={() => setWorkModal({ item: r })}>✎</Btn>
@@ -911,7 +917,7 @@ export default function DailyReport() {
                 )}
               </span>
             ) },
-          ].filter(Boolean)} rows={data.work_items} empty="Работ за смену пока нет" />
+          ].filter(Boolean)} rows={data.work_items} empty={t('daily.emptyWorks')} />
           {!!data.work_items.length && (
             <div className="muted small" style={{ marginTop: 8 }}>
               Итого: {data.totals.works} работ · часы исполнителей по работам {nf(data.totals.matrix_hours, 1)} ч ·
@@ -956,7 +962,7 @@ export default function DailyReport() {
               <>
                 {r.material}
                 <CatalogReviewBadge item={r} />
-                {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}
+                {r.construction && <div className="tiny muted">{constructionLabel(r.construction, t('daily.group'))}</div>}
               </>
             ) },
             { key: 'material_type', title: 'Тип' },
@@ -1102,7 +1108,7 @@ export default function DailyReport() {
       {refs && workModal && (
         <WorkItemModal open onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
-          reportPlace={data.work_place_path || ''} reportAlbumId={data.album_id}
+          reportAlbumId={data.album_id}
           entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
@@ -1213,7 +1219,7 @@ export default function DailyReport() {
           </table>
         </div>
       </Modal>
-    </div>
+    </div></CatalogTranslations>
   );
 }
 

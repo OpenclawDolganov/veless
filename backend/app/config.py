@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     ollama_bin: str = "ollama"               # путь к бинарю (или имя в PATH)
     ollama_autostart_wait: int = 15          # секунд ожидания готовности serve
     assistant_llm_autopull: bool = False     # фоново `ollama pull`, если модели нет
+
+    # --- черновики переводов справочников: off | glossary | ollama ---
+    catalog_translation_drafts: Literal["off", "glossary", "ollama"] = "off"
 
     # --- проактивные напоминания помощника (этап 3) ---
     assistant_reminders_on: bool = True       # глобальный выключатель рассылки

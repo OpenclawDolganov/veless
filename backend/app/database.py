@@ -56,7 +56,7 @@ def init_db() -> None:
     таблицы через ALTER TABLE (create_all новые колонки НЕ добавляет).
     USE_ALEMBIC=1 — схема управляется миграциями: alembic upgrade head.
     """
-    from . import models  # noqa: F401  (регистрация таблиц)
+    from . import catalog_translations, models  # noqa: F401  (регистрация таблиц)
 
     if settings.use_alembic:
         import pathlib

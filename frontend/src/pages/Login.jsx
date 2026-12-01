@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../store';
 import { LANGS, useI18n } from '../i18n';
 import { Btn, Field, Input, Notice, cx } from '../components/ui';
-import { errText, isOffline, nf } from '../api';
+import { isOffline, nf } from '../api';
 
 
 export default function Login() {
@@ -27,7 +27,8 @@ export default function Login() {
       const to = data.landing || (data.user.role === 'foreman' ? '/daily-report' : '/dashboard');
       nav(to, { replace: true });
     } catch (err) {
-      setError(errText(err));
+      setError(err?.status === 401 ? 'login.invalid' : err?.status === 403 ? 'login.disabled'
+        : err?.status === 429 ? 'login.rate' : err?.status === 0 ? 'login.offline' : 'common.error');
     } finally { setBusy(false); }
   };
 
@@ -41,15 +42,15 @@ export default function Login() {
         <h1 style={{ fontSize: 22 }}>{t('app.object')}</h1>
         {counts && (
           <div className="pill-list detailed" style={{ marginTop: 12 }}>
-            <span className="chip">Сотрудников: {nf(counts.workers, 0)}</span>
-            <span className="chip">Видов работ: {nf(counts.work_types, 0)}</span>
-            <span className="chip">Позиций арматуры: {nf(counts.rebar_positions, 0)}</span>
-            <span className="chip">Записей цеха: {nf(counts.shop_records, 0)}</span>
+            <span className="chip">{t('login.workers')}: {nf(counts.workers, 0)}</span>
+            <span className="chip">{t('login.work_types')}: {nf(counts.work_types, 0)}</span>
+            <span className="chip">{t('login.rebar_positions')}: {nf(counts.rebar_positions, 0)}</span>
+            <span className="chip">{t('login.shop_records')}: {nf(counts.shop_records, 0)}</span>
           </div>
         )}
         <div className="lang-line" style={{ marginTop: 16 }}>
           {LANGS.map((l) => (
-            <button key={l.code} type="button" className={cx(lang === l.code && 'active')}
+            <button key={l.code} type="button" disabled={busy} className={cx(lang === l.code && 'active')}
               onClick={() => setLang(l.code)} title={l.title}>{l.title}</button>
           ))}
         </div>
@@ -58,11 +59,11 @@ export default function Login() {
       <form className="login-form" onSubmit={submit}>
         <h2 style={{ marginBottom: 4 }}>{t('login.title')}</h2>
         <div className="muted small" style={{ marginBottom: 14 }}>
-          {health ? (health.app || '') : '…'}
+          {health ? t('app.subtitle') : '…'}
         </div>
 
         {offline && <Notice kind="warn">{t('login.offline')}</Notice>}
-        {error && <Notice kind="err">{error}</Notice>}
+        {error && <Notice kind="err">{t(error)}</Notice>}
 
         <Field label={t('login.username')}>
           <Input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus
