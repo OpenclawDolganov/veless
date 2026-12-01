@@ -173,7 +173,7 @@ export function Tabs({ items, value, onChange }) {
 }
 
 /* --- модальное окно ------------------------------------------------------ */
-export function Modal({ open, title, onClose, children, footer, wide, narrow }) {
+export function Modal({ open, title, onClose, children, footer, wide, narrow, closeLabel = "Закрыть" }) {
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') onClose && onClose(); };
@@ -186,7 +186,7 @@ export function Modal({ open, title, onClose, children, footer, wide, narrow }) 
       <div className={cx('modal', wide && 'wide', narrow && 'narrow')} role="dialog" aria-modal="true">
         <header>
           <h2>{title}</h2>
-          <button type="button" className="btn sm ghost x" onClick={onClose} aria-label="Закрыть">✕</button>
+          <button type="button" className="btn sm ghost x" onClick={onClose} aria-label={closeLabel}>✕</button>
         </header>
         <div className="body">{children}</div>
         {footer && <footer>{footer}</footer>}
