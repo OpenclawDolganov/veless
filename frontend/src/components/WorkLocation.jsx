@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { get } from '../api';
 import { useLoad } from '../store';
 import { useCatalogText } from '../catalogTranslations';
 import { useI18n } from '../i18n';
 import { Select } from './ui';
+import { reportLocationOptions, albumsInBranch, defaultBranch } from './reportLocationTree';
 
 export const placeValue = ({ album_id, section_id, zone_id } = {}) => (
   album_id ? `album:${album_id}` : section_id ? `section:${section_id}` : zone_id ? `zone:${zone_id}` : ''
@@ -99,4 +100,51 @@ export function WorkLocation({ value = '', onChange, placeholder, disabled, site
       {options.filter((node) => !albumsOnly || node.type === 'album').map((node) => <option key={node.key} value={node.key}>{node.title}</option>)}
     </Select>
   );
+}
+
+
+/* Header selector: a branch and only the albums below it in the object tree. */
+export function ReportWorkLocation({ value, tree, disabled, onChange, style }) {
+  const { t } = useI18n();
+  const localize = useCatalogText();
+  const [preferredBranch, setPreferredBranch] = useState(null);
+  const data = tree.data || {};
+  const nameOf = (node) => {
+    const name = localize(node.type, node.id, node.name);
+    return node.type === 'album' ? (name && name !== node.name ? `${node.code} · ${name}` : node.code) : name;
+  };
+  const { branches, albums } = reportLocationOptions(data, nameOf, t('place.unlinked'));
+  const fallback = defaultBranch(value, branches, albums);
+  const preferred = branches.find((b) => b.key === preferredBranch);
+  const hasValue = !!(value.album_id || value.section_id || value.zone_id);
+  const matches = preferred && (!hasValue || !!fallback) && (value.album_id
+    ? albumsInBranch(albums, preferred.key).some((a) => a.ids.album_id === value.album_id)
+    : preferred.key === fallback || (preferred.key === 'unlinked' && !hasValue));
+  const branchKey = matches ? preferred.key : fallback;
+  const selectedBranch = branches.find((b) => b.key === branchKey);
+  const selectedAlbums = albumsInBranch(albums, branchKey);
+  const unavailable = hasValue && !fallback;
+  const emptyPlace = { section_id: null, album_id: null, zone_id: null };
+  const locked = disabled || tree.loading || !!tree.error;
+  return <div style={{ display: 'grid', gap: 6, ...style }} title={value.work_place_path}>
+    {unavailable && <span className="tiny muted">{value.work_place_path || t('place.outside')}</span>}
+    <Select aria-label={t('fact.place')} value={branchKey} disabled={locked}
+      placeholder={tree.error ? t('place.error') : tree.loading ? t('common.loading') : t('place.none')}
+      onChange={(e) => {
+        const branch = branches.find((b) => b.key === e.target.value);
+        setPreferredBranch(branch?.key || null);
+        onChange({ ...emptyPlace, ...(branch?.ids || {}) });
+      }}>
+      {branches.map((branch) => <option key={branch.key} value={branch.key} disabled={branch.missingParent}>{branch.title}</option>)}
+    </Select>
+    <Select aria-label={t('place.album')} value={selectedAlbums.some((a) => a.ids.album_id === value.album_id)
+      ? `album:${value.album_id}` : ''} disabled={locked || !selectedBranch}
+      placeholder={t('place.albumNone')}
+      onChange={(e) => {
+        const album = selectedAlbums.find((a) => a.key === e.target.value);
+        onChange({ ...emptyPlace, ...(album?.ids || selectedBranch?.ids || {}) });
+      }}>
+      {selectedAlbums.map((album) => <option key={album.key} value={album.key} disabled={album.missingParent}>{album.title}</option>)}
+    </Select>
+  </div>;
 }

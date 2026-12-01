@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 from datetime import date as _date
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -166,6 +167,11 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["signature"] = r.signature
     d["office_signature"] = r.office_signature
     d["rollcall_submitted"] = bool(r.rollcall_at)
+    d["rollcall_front"] = r.rollcall_front
+    d["rollcall_updated_at"] = r.rollcall_updated_at.isoformat() if r.rollcall_updated_at else None
+    d["rollcall_deadline"] = settings.rollcall_night_deadline if r.shift == "night" else settings.rollcall_day_deadline
+    d["rollcall_timezone"] = settings.rollcall_timezone
+    d["rollcall_late"] = bool(r.rollcall_at and r.rollcall_at > _rollcall_deadline_utc(r))
     d["shift_hours"] = float(settings.shift_hours)
     d["stages"] = {
         "rollcall": bool(r.rollcall_at),
@@ -175,7 +181,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         # авто-закрыты полной сменой (см. settings.shift_hours) — этап пройден,
         # даже когда явные часы не проставлены (столбцы «Часы»/«Работа»
         # из переклички убраны, система помнит длительность смены сама)
-        "timesheet": any(float(x.hours or 0) > 0 for x in (r.rollcall or []) if x.present)
+        "timesheet": any(x.effective_hours > 0 for x in (r.rollcall or []) if x.present)
         or (bool(r.rollcall_at) and any(x.present for x in (r.rollcall or []))),
         "materials": len(r.material_items or []) > 0,
         "signed": bool(r.signature),
@@ -196,7 +202,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         "position": x.worker.position.name if x.worker and x.worker.position else None,
         "organization": x.worker.organization.name if x.worker and x.worker.organization else None,
         "personnel_number": x.worker.personnel_number if x.worker else None,
-        "present": x.present, "absence_reason": x.absence_reason, "hours": x.hours,
+        "present": x.present, "absence_reason": x.absence_reason, "hours": x.effective_hours,
         "section_id": x.section_id, "section": x.section.name if x.section else None,
         "album_id": x.album_id, "album": x.album.code if x.album else None,
         "zone_id": x.zone_id, "work_item_id": x.work_item_id,
@@ -271,7 +277,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         "works": len(items),
         "brigade_present": sum(1 for x in (r.rollcall or []) if x.present),
         "brigade_total": len(r.rollcall or []),
-        "timesheet_hours": round(sum(float(x.hours or 0) for x in (r.rollcall or []) if x.present), 1),
+        "timesheet_hours": round(sum(x.effective_hours for x in (r.rollcall or []) if x.present), 1),
         "work_hours": round(sum(float(i["hours"] or 0) for i in items), 1),
         "matrix_hours": round(sum(w["hours"] or 0 for i in items for w in i["workers"]), 1),
         "machinery_hours": round(sum(float(m.hours_work or 0) for m in (r.machinery_items or [])), 1),
@@ -288,6 +294,14 @@ def _deadline_dt(r: ShiftReport) -> datetime:
     raw = settings.day_shift_deadline if r.shift == "night" else settings.night_shift_deadline
     hh, mm = (int(x) for x in raw.split(":"))
     return datetime.combine(r.report_date, datetime.min.time()).replace(hour=hh, minute=mm)
+
+
+def _rollcall_deadline_utc(r: ShiftReport) -> datetime:
+    raw = settings.rollcall_night_deadline if r.shift == "night" else settings.rollcall_day_deadline
+    hh, mm = (int(x) for x in raw.split(":"))
+    local = datetime.combine(r.report_date, datetime.min.time()).replace(
+        hour=hh, minute=mm, tzinfo=ZoneInfo(settings.rollcall_timezone))
+    return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def get_report_or_404(db: Session, rid: int) -> ShiftReport:
@@ -348,7 +362,7 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
 @router.get("/daily-report")
 def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
                  shift: str = "day"):
-    day = parse_date(on_date) or _date.today()
+    day = parse_date(on_date) or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
     if user.role in OFFICE_ROLES:
         return {"office_view": True, "date": day.isoformat(),
                 "reports": [report_dict(db, r, full=False) for r in db.scalars(
@@ -527,14 +541,11 @@ def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depen
         rc.present = item.present
         rc.absence_reason = None if item.present else (item.absence_reason or "не вышел")
         if not item.present:
-            rc.hours = 0
+            rc.hours, rc.hours_manual = 0, False
         elif item.hours is not None:
-            # явные часы (табель / старый клиент) имеют приоритет
-            rc.hours = float(item.hours)
-        elif rc.hours in (None, 0):
-            # перекличка больше не спрашивает часы у прораба: система помнит
-            # норматив смены (SHIFT_HOURS, по умолчанию 10 ч) и ставит его сама
-            rc.hours = float(settings.shift_hours)
+            rc.hours, rc.hours_manual = float(item.hours), True
+        elif rc.hours is None or (rc.hours == 0 and not rc.hours_manual):
+            rc.hours, rc.hours_manual = float(settings.shift_hours), False
         explicit_place = place_input(item)
         if any(x is not None for x in explicit_place):
             set_place(rc, resolve_place(db, report.site_id, *explicit_place))
@@ -543,10 +554,6 @@ def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depen
             rc.inherits_place = not any(x is not None for x in default_place)
             set_place(rc, place_ids(report) if rc.inherits_place
                       else resolve_place(db, report.site_id, *default_place))
-        if item.hours is not None:
-            rc.hours = item.hours
-        elif rc.hours is None and item.present:
-            rc.hours = 0
         rc.note = item.note
     report.rollcall_at = utcnow()
     if report.status == "returned":
@@ -579,14 +586,12 @@ def patch_rollcall(rid: int, rcid: int, payload: RollcallPatch, request: Request
         rc.absence_reason = None
     for k, v in data.items():
         setattr(rc, k, v)
-    # система помнит норматив смены (SHIFT_HOURS): при явке часы проставляются
-    # автоматически, если явно не заданы (столбцы «Часы»/«Работа» из переклички
-    # убраны, но расчёты — табель, своды, выгрузки — используют норматив 10 ч)
-    if rc.present and (rc.hours is None or float(rc.hours or 0) == 0) \
-            and "hours" not in data:
-        rc.hours = float(settings.shift_hours)
-    if not rc.present and "hours" not in data:
-        rc.hours = 0
+    if not rc.present:
+        rc.hours, rc.hours_manual = 0, False
+    elif "hours" in data and data["hours"] is not None:
+        rc.hours_manual = True
+    elif rc.hours is None or (rc.hours == 0 and not rc.hours_manual):
+        rc.hours, rc.hours_manual = float(settings.shift_hours), False
     # баг-фикс: сотрудник «не вышел» — не может числиться исполнителем работ.
     # снимаем его со всех работ отчёта и убираем привязку к работе в табеле,
     # иначе в работах остаются неявившиеся люди (данные рассинхронизируются)
@@ -609,7 +614,8 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
                  section_id: int | None = Body(None, embed=True),
                  album_id: int | None = Body(None, embed=True),
                  hours: float | None = Body(None, embed=True),
-                 zone_id: int | None = Body(None, embed=True)):
+                 zone_id: int | None = Body(None, embed=True),
+                 draft_only: bool = Body(False, embed=True)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
     w = get_or_404(db, Worker, worker_id, "Сотрудник")
@@ -618,15 +624,13 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
         raise HTTPException(status.HTTP_409_CONFLICT, "Сотрудник уже в бригаде")
     selected = (section_id, album_id, zone_id)
     inherits = not any(x is not None for x in selected)
+    manual = present and hours is not None
     rc = ShiftRollcall(report_id=rid, worker_id=w.id, present=present,
-                       inherits_place=inherits,
-                       # норматив смены (SHIFT_HOURS): при явке часы ставятся
-                       # автоматически, если явно не переданы
-                       hours=(float(hours) if hours else
-                              (float(settings.shift_hours) if present else 0)))
+                       inherits_place=inherits, hours_manual=manual,
+                       hours=hours if manual else (float(settings.shift_hours) if present else 0))
     set_place(rc, place_ids(r) if inherits else resolve_place(db, r.site_id, *selected))
     db.add(rc)
-    if not r.rollcall_at:
+    if not draft_only and not r.rollcall_at:
         r.rollcall_at = utcnow()
     db.commit()
     write_audit(db, action="rollcall_add", user=user, request=request, entity="shift_report",
@@ -635,7 +639,8 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
 
 
 @router.post("/reports/{rid}/rollcall/copy-yesterday")
-def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user),
+                            draft_only: bool = Body(False, embed=True)):
     """Добавить вчерашних вышедших в эту смену, не изменяя существующие строки."""
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
@@ -645,20 +650,23 @@ def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(
         ShiftReport.shift == r.shift,
     ))
     existing = {x.worker_id for x in r.rollcall}
-    present = [x for x in (previous.rollcall if previous else []) if x.present]
+    present = [x for x in (previous.rollcall if previous else []) if x.present or draft_only]
     inactive = sum(1 for x in present if not x.worker or not x.worker.is_active)
     added = 0
     for old in present:
         if not old.worker or not old.worker.is_active or old.worker_id in existing:
             continue
-        rc = ShiftRollcall(report_id=r.id, worker_id=old.worker_id, present=True,
-                           hours=float(settings.shift_hours), inherits_place=True)
+        is_present = old.present if draft_only else True
+        rc = ShiftRollcall(report_id=r.id, worker_id=old.worker_id, present=is_present,
+                           absence_reason=None if is_present else "неизвестно",
+                           hours=float(settings.shift_hours) if is_present else 0, hours_manual=False,
+                           inherits_place=True)
         set_place(rc, place_ids(r))
         db.add(rc)
         existing.add(old.worker_id)
         added += 1
     if added:
-        if not r.rollcall_at:
+        if not draft_only and not r.rollcall_at:
             r.rollcall_at = utcnow()
         write_audit(db, action="rollcall_copy_yesterday", user=user, request=request,
                     entity="shift_report", entity_id=rid,
@@ -668,6 +676,31 @@ def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(
     result = report_dict(db, r)
     result["copy_yesterday"] = {"added": added, "present": len(present), "inactive": inactive}
     return result
+
+
+@router.post("/reports/{rid}/rollcall/confirm")
+def confirm_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user),
+                     front: str = Body("", embed=True, max_length=4000)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    front = front.strip()
+    if any(x.present for x in r.rollcall) and not front:
+        raise HTTPException(422, "Укажите фронт работ")
+    if any(not x.present and (not x.absence_reason or x.absence_reason == "не вышел")
+           for x in r.rollcall):
+        raise HTTPException(422, "Укажите причины отсутствия")
+    r.rollcall_front = front or None
+    if r.rollcall_at:
+        r.rollcall_updated_at = utcnow()
+    else:
+        r.rollcall_at = utcnow()
+    write_audit(db, action="rollcall_submit", user=user, request=request,
+                entity="shift_report", entity_id=rid,
+                detail={"brigade": len(r.rollcall), "present": sum(1 for x in r.rollcall if x.present)},
+                commit=False)
+    db.commit()
+    db.refresh(r)
+    return report_dict(db, r)
 
 
 @router.delete("/reports/{rid}/rollcall/{rcid}")
@@ -1149,7 +1182,7 @@ def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current
                 "Сотрудник без явки в перекличке не может быть привязан к работе "
                 f"или иметь часы: {rc.worker.full_name if rc.worker else rc.worker_id}")
         if "hours" in e and e["hours"] is not None:
-            rc.hours = float(e["hours"])
+            rc.hours, rc.hours_manual = float(e["hours"]), True
         if "present" in e:
             rc.present = bool(e["present"])
         if "work_item_id" in e:
@@ -1159,8 +1192,7 @@ def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current
         # при снятии явки часы обнуляются, привязка к работе снимается
         # (синхронно с патчем переклички — см. patch_rollcall)
         if not rc.present:
-            if "hours" not in e:
-                rc.hours = 0
+            rc.hours, rc.hours_manual = 0, False
             rc.work_item_id = None
             item_ids = [x.id for x in (r.work_items or [])]
             if item_ids:
@@ -1168,6 +1200,8 @@ def update_timesheet(rid: int, request: Request, db: DbDep, user=Depends(current
                     ShiftWorkWorker.work_item_id.in_(item_ids),
                     ShiftWorkWorker.worker_id == rc.worker_id).delete(
                     synchronize_session=False)
+        elif rc.hours is None or (rc.hours == 0 and not rc.hours_manual):
+            rc.hours, rc.hours_manual = float(settings.shift_hours), False
         updated += 1
     db.commit()
     write_audit(db, action="report_timesheet_update", user=user, request=request,

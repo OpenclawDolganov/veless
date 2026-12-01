@@ -7,15 +7,15 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link , useSearchParams } from 'react-router-dom';
-import { del, download, get, isOffline, nf, openPrint, patch, post, todayIso, errText, dt } from '../api';
+import { del, download, get, isOffline, nf, openPrint, patch, post, errText, dt } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { STATUS_KEYS, useI18n } from '../i18n';
 import { CatalogTranslations, catalogText, useCatalogPack, useCatalogText } from '../catalogTranslations';
 import { useRefs, useWorkerSearch } from '../data';
 import { constructionLabel, ConstructionSelect } from "../components/AlbumConstructions";
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
-import { WorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
-import { enqueue } from '../offline/queue';
+import { WorkLocation, ReportWorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
+import { enqueue, listQueue } from '../offline/queue';
 import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
@@ -508,7 +508,7 @@ export default function DailyReport() {
   const { toast } = useToast();
   const { t, lang } = useI18n();
   const { refs: refsRaw, loading: refsLoading } = useRefs();
-  const [date, setDate] = useState(todayIso());
+  const [date, setDate] = useState('');
   const [shift, setShift] = useState('day');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -536,6 +536,7 @@ export default function DailyReport() {
   const [hoursDraft, setHoursDraft] = useState({});
   const [weatherBusy, setWeatherBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [frontDraft, setFrontDraft] = useState('');
   const search = useWorkerSearch(2);
 
   /* Числовое значение для отображения: целые без дробей, иначе с десятичным разделителем */
@@ -555,6 +556,7 @@ export default function DailyReport() {
     try {
       const d = await get('/api/daily-report', { on_date: date, shift });
       setData(d);
+      if (!date && d.report_date) setDate(d.report_date);
       setError(null);
       setHoursDraft({});
     } catch (e) { setError(e); } finally { setLoading(false); }
@@ -579,6 +581,7 @@ export default function DailyReport() {
 
   const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
   const rid = data && data.id;
+  useEffect(() => { setFrontDraft(data?.rollcall_front || ''); }, [rid]);
   const pack = useCatalogPack(rid);
   const localize = (kind, id, source) => catalogText(pack, kind, id, source);
   const reportCatalog = useLoad(() => get(`/api/reports/${rid}/catalog`), [rid], { skip: !rid });
@@ -589,6 +592,14 @@ export default function DailyReport() {
   /* норматив смены в часах: сервер отдаёт shift_hours (SHIFT_HOURS, по умолчанию
    * 10 ч) — система помнит его и применяет в расчётах без колонок переклички */
   const shiftHours = Number((data && data.shift_hours) || 10);
+  const rollcallTime = (value) => {
+    if (!value) return t('common.no');
+    const instant = new Date(/(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? value : `${value}Z`);
+    return Number.isNaN(instant.getTime()) ? value : instant.toLocaleString('ru-RU', {
+      timeZone: data.rollcall_timezone, day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit',
+    });
+  };
 
   /* Единая точка записи: онлайн — сразу на сервер, офлайн — в очередь устройства. */
   const send = useCallback(async (op) => {
@@ -619,7 +630,7 @@ export default function DailyReport() {
     if (isOffline()) { toast(t('rollcall.copyOnline'), 'warn'); return; }
     setBusy(true);
     try {
-      const result = await post(`/api/reports/${rid}/rollcall/copy-yesterday`, {});
+      const result = await post(`/api/reports/${rid}/rollcall/copy-yesterday`, { draft_only: true });
       const { added, present, inactive } = result.copy_yesterday;
       await load();
       const message = added ? t('rollcall.copyAdded', { count: added })
@@ -629,6 +640,19 @@ export default function DailyReport() {
     } catch (e) {
       toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
       if (e.status === 409) await load();
+    } finally { setBusy(false); }
+  };
+
+  const confirmRollcall = async () => {
+    if (isOffline()) { toast(t('rollcall.copyOnline'), 'warn'); return; }
+    if ((await listQueue()).length) { toast(t('rollcall.pendingQueue'), 'warn', 8000); return; }
+    setBusy(true);
+    try {
+      await post(`/api/reports/${rid}/rollcall/confirm`, { front: frontDraft });
+      await load();
+      toast(t('rollcall.confirmed'), 'ok');
+    } catch (e) {
+      toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
     } finally { setBusy(false); }
   };
 
@@ -661,6 +685,7 @@ export default function DailyReport() {
   const frozen = data.frozen;
   const canEdit = !frozen;
   const brigade = (data.rollcall || []).filter((r) => r.present);
+  const editedHours = brigade.filter((r) => hoursDraft[r.id] !== undefined && hoursDraft[r.id] !== '');
   const next = data.next_actions || [];
 
   const stageList = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'signed', 'submitted'];
@@ -676,12 +701,11 @@ export default function DailyReport() {
         subtitle={`${localize('site', data.site_id, data.site) || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
         right={(
           <>
-            <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
+            <DateInput value={date} max={new Intl.DateTimeFormat('en-CA', { timeZone: data.rollcall_timezone || 'Asia/Barnaul' }).format(new Date())} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
-            <WorkLocation hierarchical value={placeValue(data)} sharedTree={locationTree} currentIds={data}
-              currentPath={data.work_place_path} placeholder={t('place.none')}
-              disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 31ch)' }}
+            <ReportWorkLocation key={data.id} value={data} tree={locationTree}
+              disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 45ch)' }}
               onChange={(body) => send({
                 method: 'PATCH', path: `/api/reports/${rid}`, body,
                 title: t('fact.place'), okText: t('daily.savedPlace'),
@@ -837,11 +861,12 @@ export default function DailyReport() {
 
       {tab === 'rollcall' && (
         <Card title={t('report.rollcall')}
-          subtitle={t('rollcall.summary', { at: data.rollcall_at ? dt(data.rollcall_at) : t('common.no'), present: data.totals.brigade_present, total: data.totals.brigade_total })}
+          subtitle={t('rollcall.summary', { at: rollcallTime(data.rollcall_at), present: data.totals.brigade_present, total: data.totals.brigade_total })}
           right={canEdit && (
             <>
               <Btn kind="primary" icon="+" onClick={() => setPickerOpen(true)}>{t('rollcall.add')}</Btn>
               <Btn disabled={busy} onClick={copyYesterday}>{t('rollcall.copyYesterday')}</Btn>
+              <Btn kind="primary" data-rollcall-confirm="true" disabled={busy} onClick={confirmRollcall}>{t(data.rollcall_at ? 'rollcall.confirmAgain' : 'rollcall.confirm')}</Btn>
               {!!brigade.length && (
                 <Btn onClick={() => send({
                   method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
@@ -853,6 +878,26 @@ export default function DailyReport() {
             </>
           )}>
           {canEdit && <p className="muted small">{t('rollcall.copyHint')}</p>}
+          {canEdit && data.rollcall_at && <p className="muted small">{t('rollcall.correctionHint')}</p>}
+          <p>{t('rollcall.counts', { total: data.totals.brigade_total, present: data.totals.brigade_present, absent: data.totals.brigade_total - data.totals.brigade_present })}</p>
+          {!!(data.rollcall || []).filter((r) => !r.present).length && <p className="small muted">
+            {Object.entries((data.rollcall || []).filter((r) => !r.present).reduce((acc, r) => {
+              const reason = r.absence_reason || 'неизвестно'; acc[reason] = (acc[reason] || 0) + 1; return acc;
+            }, {})).map(([reason, count]) => {
+              const i = ['болеет', 'медосмотр', 'обучение', 'другой объект', 'налоговая/банк/МВД', 'выходной', 'иное', 'неизвестно'].indexOf(reason);
+              return `${i < 0 ? reason : t(`rollcall.reason${i}`)}: ${count}`;
+            }).join(' · ')}
+          </p>}
+          <p>{t('rollcall.deadline', { time: data.rollcall_deadline, zone: data.rollcall_timezone })} {data.rollcall_late ? t('rollcall.late') : ''}</p>
+          {data.rollcall_updated_at && <p className="small muted">{t('rollcall.updated', { at: rollcallTime(data.rollcall_updated_at) })}</p>}
+          <Field label={t('rollcall.front')}>
+            <Area value={frontDraft} disabled={!canEdit || busy} maxLength={4000}
+              onChange={(e) => setFrontDraft(e.target.value)}
+              onBlur={(e) => { if (!e.relatedTarget?.dataset?.rollcallConfirm && canEdit && frontDraft !== (data.rollcall_front || '')) send({
+                method: 'PATCH', path: `/api/reports/${rid}`, body: { rollcall_front: frontDraft },
+                title: t('rollcall.front'), silent: true,
+              }); }} />
+          </Field>
           <Table compact columns={[
             { key: 'full_name', title: t('rollcall.worker') },
             { key: 'speciality', title: t('rollcall.speciality') },
@@ -871,12 +916,19 @@ export default function DailyReport() {
               key: 'present',
               title: t('rollcall.attendance'),
               render: (r) => (canEdit ? (
-                <Check checked={!!r.present} label={r.present ? t('rollcall.present') : (!r.absence_reason || r.absence_reason === 'не вышел' ? t('rollcall.absent') : r.absence_reason)}
+                <div><Check checked={!!r.present} label={r.present ? t('rollcall.present') : t('rollcall.absent')}
                   onChange={(e) => send({
                     method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
-                    body: { present: e.target.checked, absence_reason: e.target.checked ? null : 'не вышел' },
+                    body: { present: e.target.checked, absence_reason: e.target.checked ? null : 'неизвестно' },
                     title: `${t('report.rollcall')}: ${r.full_name}`,
                   })} />
+                  {!r.present && <Select aria-label={t('rollcall.reasonFor', { name: r.full_name })}
+                    disabled={busy} value={r.absence_reason || 'неизвестно'}
+                    onChange={(e) => send({ method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
+                      body: { absence_reason: e.target.value }, title: t('rollcall.reasonFor', { name: r.full_name }) })}>
+                    {r.absence_reason && !['болеет', 'медосмотр', 'обучение', 'другой объект', 'налоговая/банк/МВД', 'выходной', 'иное', 'неизвестно'].includes(r.absence_reason) && <option value={r.absence_reason}>{r.absence_reason}</option>}
+                    {['болеет', 'медосмотр', 'обучение', 'другой объект', 'налоговая/банк/МВД', 'выходной', 'иное', 'неизвестно'].map((reason, i) => <option key={reason} value={reason}>{t(`rollcall.reason${i}`)}</option>)}
+                  </Select>}</div>
               ) : <Badge kind={r.present ? 'ok' : 'err'}>{r.present ? t('rollcall.present') : (!r.absence_reason || r.absence_reason === 'не вышел' ? t('rollcall.absent') : r.absence_reason)}</Badge>),
             },
             /* Столбцы «Часы» и «Работа» из переклички убраны: система помнит
@@ -1022,26 +1074,27 @@ export default function DailyReport() {
 
       {tab === 'timesheet' && (
         <Card title={t('report.timesheet')}
-          subtitle="Часы по людям и привязка к работам. Сохраняется одним пакетом."
+          subtitle="Часы рассчитываются по работам. Здесь можно задать часы вручную."
           right={canEdit && (
-            <Btn kind="primary" onClick={() => send({
-              method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
-              body: {
-                entries: (data.rollcall || []).map((r) => ({
+            <Btn kind="primary" disabled={busy || !editedHours.length} onClick={async () => {
+              const saved = await send({
+                method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
+                body: { entries: editedHours.map((r) => ({
                   worker_id: r.worker_id,
-                  hours: hoursDraft[r.id] !== undefined ? Number(hoursDraft[r.id] || 0) : Number(r.hours || 0),
-                })),
-              },
-              title: 'Табель смены', okText: 'Табель сохранён',
-            })}>{t('common.save')}</Btn>
+                  hours: Number(hoursDraft[r.id]),
+                })) },
+                title: 'Табель смены', okText: 'Табель сохранён',
+              });
+              if (saved) setHoursDraft({});
+            }}>{t('common.save')}</Btn>
           )}>
           <Table compact columns={[
             { key: 'full_name', title: 'Сотрудник' },
             { key: 'speciality', title: 'Специальность' },
             { key: 'work_place_path', title: 'Место работ' },
             { key: 'present', title: 'Явка', render: (r) => (r.present ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
-            { key: 'hours', title: 'Часы', num: true, render: (r) => (canEdit ? (
-              <Num style={{ width: 80 }} min="0" max="24"
+            { key: 'hours', title: 'Часы', num: true, render: (r) => (canEdit && r.present ? (
+              <Num disabled={busy} style={{ width: 80 }} min="0" max="24"
                 value={hoursDraft[r.id] !== undefined ? hoursDraft[r.id] : (r.hours ?? 0)}
                 onChange={(e) => setHoursDraft((p) => ({ ...p, [r.id]: e.target.value }))} />
             ) : nf(r.hours, 1)) },
@@ -1219,7 +1272,7 @@ export default function DailyReport() {
                       <Btn sm disabled={inBrigade} onClick={async () => {
                         await send({
                           method: 'POST', path: `/api/reports/${rid}/rollcall`,
-                          body: { worker_id: w.id, present: true, hours: shiftHours },
+                          body: { worker_id: w.id, present: true, draft_only: true },
                           title: `${t('report.rollcall')}: ${w.full_name}`, okText: `${w.full_name} · ${t('rollcall.inBrigade')}`,
                         });
                       }}>{inBrigade ? t('rollcall.inBrigade') : t('rollcall.addBrigade')}</Btn>

@@ -58,7 +58,11 @@ export default function Refs() {
   const catalog = useLoad(() => get('/api/refs/catalog'), []);
   const [resource, setResource] = useState('work-types');
   const [search, setSearch] = useState('');
-  const [active, setActive] = useState('true');
+  const [staffAndCatalogStatus, setStaffAndCatalogStatus] = useState('true');
+  const [organizationStatus, setOrganizationStatus] = useState('');
+  const isOrganizations = resource === 'organizations';
+  const active = isOrganizations ? organizationStatus : staffAndCatalogStatus;
+  const setActive = isOrganizations ? setOrganizationStatus : setStaffAndCatalogStatus;
   const [offset, setOffset] = useState(0);
   const [form, setForm] = useState(null);
   const [orgId, setOrgId] = useState('');
@@ -173,7 +177,9 @@ export default function Refs() {
               ? 'Сотрудники рабочих специальностей и сотрудники без назначенной должности'
               : resource === 'itr'
                 ? 'Руководители и инженерно-технические работники. Тип должности задаётся в справочнике «Должности».'
-                : 'Записи, используемые в фактах, отчётах и модулях'}
+                : isOrganizations
+                  ? 'Неактивные организации остаются в справочнике и сохраняют связь с персоналом'
+                  : 'Записи, используемые в фактах, отчётах и модулях'}
             flat>
             <div className="filters">
               <Field label="Поиск" className="grow">

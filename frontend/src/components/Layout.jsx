@@ -211,11 +211,11 @@ export default function Layout() {
           </select>
           <button type="button" className="btn sm ghost" onClick={app.toggleTheme}
             title={t('common.theme')}>{app.theme === 'dark' ? '☀' : '☾'}</button>
-          <button type="button" className="btn sm ghost"
+          {app.role !== 'foreman' && <button type="button" className="btn sm ghost"
             onClick={() => app.setUiMode(app.uiMode === 'simple' ? 'detailed' : 'simple')}
             title={app.uiMode === 'simple' ? t('common.detailed') : t('common.simple')}>
             {app.uiMode === 'simple' ? '▤' : '☰'}
-          </button>
+          </button>}
         </header>
 
         {offline && (

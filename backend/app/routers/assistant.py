@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import date as _date
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -104,24 +105,26 @@ def _item(key: str, kind: str, severity: str, title: str, detail: str, action=No
 # сценарии по ролям
 # --------------------------------------------------------------------------- #
 def _brief_foreman(db: Session, user: User) -> list[dict]:
-    today = _date.today()
+    today = datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
     items: list[dict] = []
     r = db.scalar(select(ShiftReport).where(
         ShiftReport.foreman_id == user.id, ShiftReport.report_date == today))
     if r is not None and r.status == "draft":
         if not r.rollcall_at:
-            dl = _deadline_dt(r)
+            from .reports import _rollcall_deadline_utc
+            dl = _rollcall_deadline_utc(r)
+            local_deadline = settings.rollcall_night_deadline if r.shift == "night" else settings.rollcall_day_deadline
             now = datetime.utcnow()
             if now >= dl:
                 items.append(_item("rem.rollcall_late", "reminder", "err",
                                    "Перекличка не подана, дедлайн прошёл",
-                                   f"Дедлайн дневной смены — {report_deadline(r)}; отчёт будет помечен опозданием.",
+                                   f"Срок подачи переклички — {local_deadline}.",
                                    {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}))
             elif dl - now <= timedelta(hours=2):
                 left = int((dl - now).total_seconds() // 60)
                 items.append(_item("rem.rollcall_deadline", "reminder", "warn",
                                    "Ближайший шаг — перекличка",
-                                   f"До дедлайна ({report_deadline(r)}) меньше 2 часов ({left} мин).",
+                                   f"До срока подачи ({local_deadline}) меньше 2 часов ({left} мин).",
                                    {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}))
         items.extend(report_remarks(db, r))
     yest = db.scalar(select(ShiftReport).where(

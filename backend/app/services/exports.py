@@ -87,13 +87,13 @@ def full_report(db: Session, report: ShiftReport) -> bytes:
     for i, rc in enumerate(list(report.rollcall or []), start=1):
         w = rc.worker
         place = place_path(rc.section, rc.album, rc.zone) or "—"
-        total += float(rc.hours or 0) if rc.present else 0.0
+        total += rc.effective_hours
         r = write_row(ws, r, [
             i, w.full_name if w else f"#{rc.worker_id}",
             (w.speciality.name if w and w.speciality else ""),
             (w.position.name if w and w.position else ""),
             "вышел" if rc.present else (rc.absence_reason or "не вышел"),
-            place, fmt_num(rc.hours, 1) if rc.present else "",
+            place, fmt_num(rc.effective_hours, 1) if rc.present else "",
         ], fill=ALT_FILL if i % 2 == 0 else None)
     r = write_row(ws, r, ["", f"ИТОГО: явка {sum(1 for x in (report.rollcall or []) if x.present)} чел.",
                           "", "", "", "Всего часов", fmt_num(total, 1)], bold=True, fill=TOTAL_FILL)
@@ -150,14 +150,14 @@ def timesheet_export(db: Session, report: ShiftReport) -> bytes:
     total = 0.0
     for i, rc in enumerate(list(report.rollcall or []), start=1):
         w = rc.worker
-        total += float(rc.hours or 0) if rc.present else 0.0
+        total += rc.effective_hours
         r = write_row(ws, r, [
             i, w.full_name if w else f"#{rc.worker_id}",
             (w.personnel_number if w else "") or "",
             (w.speciality.name if w and w.speciality else ""),
             (w.organization.name if w and w.organization else ""),
             "вышел" if rc.present else (rc.absence_reason or "не вышел"),
-            fmt_num(rc.hours, 1) if rc.present else "",
+            fmt_num(rc.effective_hours, 1) if rc.present else "",
             ", ".join(str(x) for x in sorted(works_by_worker.get(rc.worker_id, []))) or "—",
         ], fill=ALT_FILL if i % 2 == 0 else None)
     r = write_row(ws, r, ["", "ИТОГО ЧАСОВ", "", "", "", "", fmt_num(total, 1), ""],

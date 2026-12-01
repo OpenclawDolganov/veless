@@ -247,6 +247,7 @@ class RollcallIn(BaseModel):
 
 
 class ReportPatch(BaseModel):
+    rollcall_front: str | None = Field(default=None, max_length=4000)
     zone_id: int | None = None
     shift: SHIFT | None = None
     section_id: int | None = None

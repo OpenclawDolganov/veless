@@ -19,7 +19,7 @@ from ..database import get_db
 from ..deps import full_user, get_or_404
 from ..models import AuditLog, User
 from ..schemas import ResetPasswordIn, UserIn, UserPatch
-from ..security import ADMIN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
+from ..security import ADMIN, FOREMAN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
 from ..security import require_roles
 
 router = APIRouter(tags=["users"])
@@ -67,7 +67,7 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
         worker_id=payload.worker_id,
         section_id=payload.section_id,
         language=payload.language,
-        ui_mode=payload.ui_mode,
+        ui_mode="simple" if payload.role == FOREMAN else payload.ui_mode,
         code=payload.code,
         phone=payload.phone,
         email=payload.email,
@@ -84,6 +84,8 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
 def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin: AdminDep):
     u = get_or_404(db, User, uid, "Пользователь")
     data = payload.model_dump(exclude_unset=True)
+    if (data.get("role") or u.role) == FOREMAN:
+        data["ui_mode"] = "simple"
     if data.get("code"):
         other = db.scalar(select(User).where(User.code == data["code"], User.id != uid))
         if other:
