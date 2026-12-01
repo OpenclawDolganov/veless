@@ -11,7 +11,7 @@
  *     IndexedDB на стороне приложения (src/offline/queue.js) и повторяются при связи.
  */
 // veles-v18: единая страница «Древо объекта» + ведомость объёмов работ альбома РД
-const VERSION = 'veles-v19';
+const VERSION = 'veles-v20';
 const SHELL_CACHE = `${VERSION}-shell`;
 const API_CACHE = `${VERSION}-api`;
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/logo.svg', '/logo-mark.svg'];
@@ -43,7 +43,9 @@ self.addEventListener('fetch', (event) => {
   if (/^\/api\/(?:v1\/)?reports\/\d+\/print$/.test(url.pathname)) return;
 
   if (url.pathname.startsWith('/api/')) {
-    event.respondWith(networkFirst(req, API_CACHE));
+    // A daily headcount for another date must never be shown as the selected date.
+    const exactQuery = /^\/api\/(?:v1\/)?headcount\/daily-dashboard$/.test(url.pathname);
+    event.respondWith(networkFirst(req, API_CACHE, exactQuery));
     return;
   }
   if (req.mode === 'navigate') {
@@ -85,14 +87,14 @@ async function cacheFirst(req, cacheName) {
 
 const OFFLINE_HEADER = 'X-Veles-Offline';
 
-async function networkFirst(req, cacheName) {
+async function networkFirst(req, cacheName, exactQuery = false) {
   const cache = await caches.open(cacheName);
   try {
     const res = await fetch(req);
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch (e) {
-    const hit = await cache.match(req, { ignoreSearch: true });
+    const hit = await cache.match(req, { ignoreSearch: !exactQuery });
     // Помечаем ответ заголовком: приложение показывает «нет связи» и пишет в офлайн-очередь.
     if (hit) return withOfflineFlag(hit);
     return new Response(JSON.stringify({ detail: 'Нет связи с сервером', offline: true }), {

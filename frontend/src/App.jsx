@@ -18,6 +18,7 @@ import ReportDetail from './pages/ReportDetail';
 import FactsJournal from './pages/FactsJournal';
 import FactDetail from './pages/FactDetail';
 import Headcount from './pages/Headcount';
+import DailyHeadcount from './pages/DailyHeadcount';
 import WorkersTimesheet from './pages/WorkersTimesheet';
 import Structure from './pages/Structure';
 import Concrete from './pages/Concrete';
@@ -121,6 +122,7 @@ function Shell() {
           <Route path="/dashboard" element={<Require roles={OFFICE}><Dashboard /></Require>} />
           <Route path="/progress" element={<Require roles={OFFICE}><Progress /></Require>} />
           <Route path="/headcount" element={<Require roles={OFFICE}><Headcount /></Require>} />
+          <Route path="/daily-headcount" element={<Require roles={OFFICE}><DailyHeadcount /></Require>} />
           <Route path="/timesheet" element={<Require roles={OFFICE}><WorkersTimesheet /></Require>} />
           <Route path="/structure" element={<Require><Structure /></Require>} />
           <Route path="/work-places" element={<Navigate to="/structure" replace />} />

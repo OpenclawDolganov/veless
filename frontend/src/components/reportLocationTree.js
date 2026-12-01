@@ -1,22 +1,24 @@
-// Keep paths and parent IDs from the same tree used by the object structure page.
+// Keep parent IDs from the same tree used by the object structure page.
 export function reportLocationOptions(data, nameOf, unlinkedLabel) {
   const branches = [];
   const albums = [];
   const visit = (nodes, names = [], ids = {}, parents = [], missingAncestor = false) => {
     for (const node of nodes || []) {
       const key = `${node.type}:${node.id}`;
-      const nextNames = [...names, nameOf(node)];
+      const name = nameOf(node);
+      const nextNames = [...names, name];
       const nextIds = { ...ids, [`${node.type}_id`]: node.id };
       const missingParent = missingAncestor || (node.type === 'section' && node.zone_id != null && node.zone_id !== ids.zone_id)
         || (node.type === 'album' && node.section_id != null && node.section_id !== ids.section_id);
-      const entry = { key, type: node.type, ids: nextIds, title: nextNames.join(' → '), parents, missingParent };
+      const entry = { key, type: node.type, ids: nextIds,
+        title: node.type === 'album' ? name : nextNames.slice(-2).join(' → '), parents, missingParent };
       if (node.type === 'album') albums.push(entry);
       else branches.push(entry);
       visit(node.children, nextNames, nextIds, [...parents, key], missingParent);
     }
   };
   visit(data.tree);
-  visit(data.unattached, [unlinkedLabel]);
+  visit(data.unattached);
   const unlinked = albums.filter((album) => !album.parents.length);
   if (unlinked.length) branches.push({ key: 'unlinked', title: unlinkedLabel, ids: {}, type: 'unlinked' });
   return { branches, albums };

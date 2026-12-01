@@ -32,6 +32,7 @@ function navFor(role, code) {
     office.push({ to: '/reports', t: 'nav.reports', ico: ICON.reports });
     office.push({ to: '/progress', t: 'nav.progress', ico: ICON.progress });
     office.push({ to: '/headcount', t: 'nav.headcount', ico: ICON.headcount });
+    office.push({ to: '/daily-headcount', t: 'nav.dailyHeadcount', ico: ICON.headcount });
     office.push({ to: '/timesheet', t: 'nav.timesheet', ico: ICON.timesheet });
     office.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
     modules.push({ to: '/concrete', t: 'nav.concrete', ico: ICON.concrete });
@@ -226,8 +227,9 @@ export default function Layout() {
         )}
 
         <main className="content">
-          <AssistantCard />
+          {loc.pathname !== '/daily-headcount' && <AssistantCard />}
           <Outlet />
+          {loc.pathname === '/daily-headcount' && <AssistantCard />}
         </main>
       </div>
 

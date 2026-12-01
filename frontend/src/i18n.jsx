@@ -32,6 +32,7 @@ const ru = {
   'nav.facts': 'Журнал фактов',
   'nav.shopday': 'Цех: мой день',
   'nav.headcount': 'Численность', 'nav.timesheet': 'Табель персонала',
+  'nav.dailyHeadcount': 'Численность за сутки',
   'nav.reports': 'Отчёты прорабов',
   'nav.dashboard': 'Дашборд',
   'nav.progress': 'Прогресс',
