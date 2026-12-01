@@ -15,7 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.config import settings  # noqa: E402
 from app.database import Base  # noqa: E402
-from app import models  # noqa: F401,E402  (регистрация всех таблиц в metadata)
+from app import catalog_translations, models  # noqa: F401,E402  (регистрация всех таблиц в metadata)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

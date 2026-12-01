@@ -84,7 +84,7 @@ export async function request(path, { method = 'GET', body, params, raw = false,
     throw new ApiError(0, 'Нет связи с сервером — данные сохранятся в офлайн-очереди', null);
   }
 
-  if (res.status === 401 && !raw) {
+  if (res.status === 401 && !raw && path !== '/api/auth/login') {
     auth.clear();
     if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
     throw new ApiError(401, 'Требуется вход в систему', null);

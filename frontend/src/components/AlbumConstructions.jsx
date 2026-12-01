@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
+import { useI18n } from '../i18n';
 import { errText } from '../api';
 import { Btn, Check, Field, Input, Modal, Notice, Select, Table } from './ui';
 
-export const constructionLabel = (row) => row ? `${row.designation} · ${row.name}${row.is_group ? ' (группа)' : ''}` : '';
+export const constructionLabel = (row, group = 'группа') => row ? `${row.designation} · ${row.name}${row.is_group ? ` (${group})` : ''}` : '';
 
 export function ConstructionSelect({ rows, value, onChange, allowEmpty = false, label = "Конструкция или группа" }) {
+  const { t } = useI18n();
   return <Field label={label}>
     <Select value={value} onChange={(e) => onChange(e.target.value)}
-      placeholder={allowEmpty ? 'Без привязки' : 'Выберите…'}>
-      {rows.map((row) => <option key={row.id} value={row.id}>{constructionLabel(row)}</option>)}
+      placeholder={allowEmpty ? t('place.unlinked') : t('common.select')}>
+      {rows.map((row) => <option key={row.id} value={row.id}>{constructionLabel(row, t('daily.group'))}</option>)}
     </Select>
   </Field>;
 }

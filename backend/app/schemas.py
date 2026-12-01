@@ -19,6 +19,7 @@ class ORMModel(BaseModel):
 class LoginIn(BaseModel):
     username: str
     password: str
+    language: LANGS | None = None
 
 
 class ProfileIn(BaseModel):

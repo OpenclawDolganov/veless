@@ -84,6 +84,8 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbDep):
     if not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Учётная запись отключена")
     rate_limit.reset(ukey)
+    if payload.language is not None:
+        user.language = payload.language
     user.last_login_at = utcnow()
     db.commit()
     write_audit(db, action="login", user=user, request=request, entity="user", entity_id=user.id)

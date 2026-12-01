@@ -26,6 +26,7 @@ export function AppProvider({ children }) {
   const [queue, setQueue] = useState(0);
   const [ping, setPing] = useState(null);
   const timers = useRef({});
+  const loginLanguage = useRef(null);
 
   /* --- тема / режим / язык: сервер — источник истины, localStorage — запасной --- */
   const [lang, setLangState] = useState(() => (auth.user && auth.user.language)
@@ -52,7 +53,7 @@ export function AppProvider({ children }) {
     } catch { /* офлайн или нет прав — остаётся локальное значение */ }
   }, []);
 
-  const setLang = useCallback((v) => { setLangState(v); saveSetting('language', v); }, [saveSetting]);
+  const setLang = useCallback((v) => { if (!auth.token) loginLanguage.current = v; setLangState(v); saveSetting('language', v); }, [saveSetting]);
   const setTheme = useCallback((v) => { setThemeState(v); saveSetting('theme', v); }, [saveSetting]);
   const toggleTheme = useCallback(() => setTheme(theme === 'dark' ? 'light' : 'dark'), [theme, setTheme]);
   const setUiMode = useCallback((v) => { setUiModeState(v); saveSetting('ui_mode', v); }, [saveSetting]);
@@ -80,7 +81,8 @@ export function AppProvider({ children }) {
 
   /* --- сессия --- */
   const login = useCallback(async (username, password) => {
-    const data = await post('/api/auth/login', { username, password });
+    const data = await post('/api/auth/login', { username, password, language: loginLanguage.current || undefined });
+    loginLanguage.current = null;
     auth.save(data.access_token, data.user);
     setToken(data.access_token);
     setUser(data.user);
