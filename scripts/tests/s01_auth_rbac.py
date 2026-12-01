@@ -103,7 +103,7 @@ def body(s: Suite) -> None:
     r = prorab.patch("/api/auth/me", json={"language": "ru", "ui_mode": "detailed"})
     s.status("возврат языка + режим интерфейса", r, 200)
     s.eq("язык снова ru", r.json().get("language"), "ru")
-    s.eq("режим интерфейса сохранён", r.json().get("ui_mode"), "detailed")
+    s.eq("для прораба действует только простой режим", r.json().get("ui_mode"), "simple")
     r = prorab.patch("/api/auth/me", json={"ui_mode": "compact"})
     s.status("недопустимый режим интерфейса — 422", r, 422)
     r = prorab.patch("/api/auth/me", json={"ui_mode": "simple"})

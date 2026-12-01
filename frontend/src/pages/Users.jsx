@@ -44,7 +44,7 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setError('');
-    const body = { ...form };
+    const body = { ...form, ui_mode: form.role === 'foreman' ? 'simple' : form.ui_mode };
     ['organization_id', 'section_id', 'worker_id'].forEach((k) => {
       body[k] = body[k] === '' || body[k] == null ? null : Number(body[k]);
     });
@@ -84,7 +84,10 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
             placeholder="Иванов Иван Иванович" />
         </Field>
         <Field label="Роль" required>
-          <Select value={form.role} onChange={(e) => set('role', e.target.value)}>
+          <Select value={form.role} onChange={(e) => {
+            const role = e.target.value;
+            setForm((f) => ({ ...f, role, ui_mode: role === 'foreman' ? 'simple' : f.ui_mode }));
+          }}>
             {roles.map((r) => <option key={r.id} value={r.id}>{r.title}</option>)}
           </Select>
         </Field>
@@ -128,9 +131,10 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
           </Select>
         </Field>
         <Field label="Режим интерфейса">
-          <Select value={form.ui_mode} onChange={(e) => set('ui_mode', e.target.value)}>
+          <Select value={form.role === 'foreman' ? 'simple' : form.ui_mode}
+            disabled={form.role === 'foreman'} onChange={(e) => set('ui_mode', e.target.value)}>
             <option value="simple">Простой</option>
-            <option value="detailed">Детальный</option>
+            {form.role !== 'foreman' && <option value="detailed">Детальный</option>}
           </Select>
         </Field>
         <Field label="Телефон"><Input value={form.phone} onChange={(e) => set('phone', e.target.value)} /></Field>

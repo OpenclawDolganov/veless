@@ -50,7 +50,6 @@ from .xlsx import (
     LEFT,
     RIGHT,
     SMALL_FONT,
-    SUB_FONT,
     TITLE_FONT,
     TOTAL_FILL,
     WARN_FILL,
@@ -288,9 +287,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     ws.row_dimensions[1].height = 30                # место под логотип (слева)
     put(1, 3, n_cols, "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ",
         font=TITLE_FONT, align=CENTER, border=None)
-    put(2, 3, n_cols, f"ВЕЛЕССТРОЙМОНТАЖ — {site_name}",
-        font=SUB_FONT, align=CENTER, border=None)
-    r = 4
+    r = 3
 
     shift_mark = ("☑ ДЕНЬ      ☐ НОЧЬ" if report.shift == "day"
                   else "☐ ДЕНЬ      ☑ НОЧЬ")
@@ -431,7 +428,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     # --- сумма часов -------------------------------------------------------
     rollcall = list(report.rollcall or [])
     present = [x for x in rollcall if x.present]
-    timesheet_hours = sum(float(x.hours or 0) for x in present)
+    timesheet_hours = sum(x.effective_hours for x in present)
     put(r, 1, 3, "Сумма часов за смену", font=BODY_BOLD, fill=TOTAL_FILL)
     put(r, 4, 4, fmt_num(max(col_sum, timesheet_hours), 1), font=TITLE_FONT, align=CENTER, fill=TOTAL_FILL)
     put(r, 5, n_cols,

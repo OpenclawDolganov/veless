@@ -33,8 +33,9 @@ export function AppProvider({ children }) {
     || localStorage.getItem(LS.lang) || 'ru');
   const [theme, setThemeState] = useState(() => (auth.user && auth.user.theme)
     || localStorage.getItem(LS.theme) || 'light');
-  const [uiMode, setUiModeState] = useState(() => (auth.user && auth.user.ui_mode)
+  const [savedUiMode, setUiModeState] = useState(() => (auth.user && auth.user.ui_mode)
     || localStorage.getItem(LS.ui) || 'detailed');
+  const uiMode = user?.role === 'foreman' ? 'simple' : savedUiMode;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -56,7 +57,10 @@ export function AppProvider({ children }) {
   const setLang = useCallback((v) => { if (!auth.token) loginLanguage.current = v; setLangState(v); saveSetting('language', v); }, [saveSetting]);
   const setTheme = useCallback((v) => { setThemeState(v); saveSetting('theme', v); }, [saveSetting]);
   const toggleTheme = useCallback(() => setTheme(theme === 'dark' ? 'light' : 'dark'), [theme, setTheme]);
-  const setUiMode = useCallback((v) => { setUiModeState(v); saveSetting('ui_mode', v); }, [saveSetting]);
+  const setUiMode = useCallback((v) => {
+    if (user?.role === 'foreman') return;
+    setUiModeState(v); saveSetting('ui_mode', v);
+  }, [saveSetting, user?.role]);
 
   /* --- тосты --- */
   const toast = useCallback((text, kind = 'info', ttl = 4200) => {

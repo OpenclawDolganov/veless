@@ -69,7 +69,7 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
     total_hours = 0.0
 
     for r in reports:
-        brigade = [x for x in (r.rollcall or []) if x.present]
+        brigade = [x for x in (r.rollcall or []) if x.present] if r.rollcall_at else []
         by_foreman.append({
             "foreman_id": r.foreman_id,
             "foreman": r.foreman.full_name if r.foreman else f"#{r.foreman_id}",
@@ -79,13 +79,13 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
             "status": r.status,
             "rollcall_at": r.rollcall_at.isoformat() if r.rollcall_at else None,
             "brigade": len(brigade),
-            "brigade_listed": len(r.rollcall or []),
-            "absent": sum(1 for x in (r.rollcall or []) if not x.present),
-            "hours": round(sum(float(x.hours or 0) for x in brigade), 1),
+            "brigade_listed": len(r.rollcall or []) if r.rollcall_at else 0,
+            "absent": sum(1 for x in (r.rollcall or []) if not x.present) if r.rollcall_at else 0,
+            "hours": round(sum(x.effective_hours for x in brigade), 1),
             "rollcall_submitted": bool(r.rollcall_at),
             "places": sorted({place_path(x.section, x.album, x.zone) or "не указано" for x in brigade}),
         })
-        total_hours += sum(float(x.hours or 0) for x in brigade)
+        total_hours += sum(x.effective_hours for x in brigade)
         if not r.rollcall_at:
             missing.append({
                 "foreman_id": r.foreman_id,
@@ -105,14 +105,14 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
                 "count": 0, "hours": 0.0, "people": [], "foremen": set(),
             })
             bucket["count"] += 1
-            bucket["hours"] += float(x.hours or 0)
+            bucket["hours"] += x.effective_hours
             bucket["people"].append({
                 "worker_id": x.worker_id,
                 "full_name": w.full_name if w else f"#{x.worker_id}",
                 "speciality": (w.speciality.name if w and w.speciality else None),
                 "position": (w.position.name if w and w.position else None),
                 "organization": (w.organization.name if w and w.organization else None),
-                "hours": x.hours,
+                "hours": x.effective_hours,
                 "foreman": r.foreman.full_name if r.foreman else None,
                 "foreman_id": r.foreman_id,
                 "shift": r.shift,
@@ -410,7 +410,7 @@ def worker_timesheet(db: DbDep, user=Depends(current_user),
             "hours_period": 0.0, "days": set(), "absences": 0,
             "places": {}, "foremen": {}, "days_rows": [],
         })
-        hours = float(rc.hours or 0) if rc.present else 0.0
+        hours = rc.effective_hours
         rdate = rep.report_date
         if rc.present:
             a["hours_all"] += hours

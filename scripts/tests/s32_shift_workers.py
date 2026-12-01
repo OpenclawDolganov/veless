@@ -1,6 +1,7 @@
 """Worker list and column layout in the shift report exports."""
 from contextlib import closing
 from datetime import timedelta
+from html import escape
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
@@ -64,6 +65,10 @@ def body(s):
 
             empty = workbook().active
             empty_values = [c.value for row in empty for c in row if c.value is not None]
+            s.eq("пустая смена: заголовок сохранён", empty["C1"].value,
+                 "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ")
+            s.check("пустая смена: строка под заголовком отсутствует", empty["C2"].value is None)
+            s.check("пустая смена: объект указан в шапке", empty["A3"].value == "Объект" and bool(empty["C3"].value))
             s.check("перекличка видна в Excel без работ", all(w["full_name"] in empty_values for w in workers[:2]))
             s.check("отсутствующий не попадает в список", workers[2]["full_name"] not in empty_values)
             s.check("часы переклички входят в сумму смены", 15 in empty_values)
@@ -115,6 +120,10 @@ def body(s):
 
             for endpoint in ("shift.xlsx", "full.xlsx"):
                 ws = workbook(endpoint).active
+                s.eq(f"{endpoint}: заголовок сохранён", ws["C1"].value,
+                     "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ")
+                s.check(f"{endpoint}: строка под заголовком отсутствует", ws["C2"].value is None)
+                s.check(f"{endpoint}: объект указан в шапке", ws["A3"].value == "Объект" and bool(ws["C3"].value))
                 rows = list(ws.values)
                 header = next(row for row in rows if "Список рабочих" in row)
                 col = header.index("Список рабочих")
@@ -138,6 +147,10 @@ def body(s):
                 s.check(f"{endpoint}: материал сохранён", any("тест материала" in v for v in values))
 
             html = pro.get(path + "/print").raise_for_status().text
+            s.check("печать: заголовок и логотип сохранены", "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ" in html
+                    and 'class="logo"' in html)
+            s.check("печать: удалён подзаголовок, объект сохранён",
+                    '<div class="sub">' not in html and "Объект" in html and escape(str(empty["C3"].value)) in html)
             s.check("печать: фактические часы исполнителей без нормо-часов",
                     "часы исполнителей) — 3.0 ч; табель / по карнету — 15.0 ч" in html)
             parser = Tables()

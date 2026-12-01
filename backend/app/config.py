@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # --- отчётность / дедлайны (docs/DAILY_REPORT.md) ---
     day_shift_deadline: str = "08:30"        # отчёт за ночную смену
     night_shift_deadline: str = "20:00"      # отчёт за дневную смену
+    rollcall_timezone: str = "Asia/Barnaul"
+    rollcall_day_deadline: str = "09:00"
+    rollcall_night_deadline: str = "21:00"
     # нормативная длительность смены, часов (SHIFT_HOURS). Перекличка больше не
     # показывает столбцы «Часы»/«Работа»: система ПОМНИТ этот норматив и сама
     # применяет его в расчётах (табель, своды, выгрузки) для вышедших на смену.

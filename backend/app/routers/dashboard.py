@@ -119,7 +119,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
                                                  User.is_active.is_(True))).all())
     today_reports = list(db.scalars(select(ShiftReport).where(
         ShiftReport.report_date == day)).all())
-    missing = [f.full_name for f in foremen if f.id not in {r.foreman_id for r in today_reports}]
+    missing = [f.full_name for f in foremen if f.id not in {r.foreman_id for r in today_reports if r.rollcall_at}]
 
     rb = rebar_kpi(db)
     concrete_rows, _ = concrete_view(db)
@@ -130,7 +130,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
     }
     concrete["percent"] = round(concrete["poured"] / concrete["volume"] * 100, 1) if concrete["volume"] else 0.0
 
-    hours_week = round(sum(float(x.hours or 0) for r in reports_week
+    hours_week = round(sum(x.effective_hours for r in reports_week
                            for x in (r.rollcall or []) if x.present), 1)
     machinery_week = round(sum(float(m.hours_work or 0) for r in reports_week
                                for m in (r.machinery_items or [])), 1)
@@ -166,7 +166,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
             "machinery_hours_week": machinery_week,
             "deviations_week": sum(1 for f in facts_week if f.deviation_reason),
             "hidden_week": sum(1 for f in facts_week if f.is_hidden),
-            "people_today": sum(1 for r in today_reports for x in (r.rollcall or []) if x.present),
+            "people_today": sum(1 for r in today_reports if r.rollcall_at for x in (r.rollcall or []) if x.present),
         },
         "queue_verification": [report_brief(r) for r in queue][:20],
         "returned": [report_brief(r) for r in returned][:20],

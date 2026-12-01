@@ -61,7 +61,8 @@ def brief_user(u: User | None) -> dict | None:
         return None
     return {
         "id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role,
-        "position": u.position, "code": u.code, "language": u.language, "ui_mode": u.ui_mode,
+        "position": u.position, "code": u.code, "language": u.language,
+        "ui_mode": "simple" if u.role == "foreman" else u.ui_mode,
         "theme": u.theme, "is_active": u.is_active,
         "organization": u.organization.name if u.organization else None,
         "section": u.section.name if getattr(u, "section", None) else None,
@@ -281,7 +282,7 @@ def report_brief(r: ShiftReport) -> dict:
         "works": len(r.work_items or []),
         "brigade": sum(1 for x in (r.rollcall or []) if x.present),
         "brigade_total": len(r.rollcall or []),
-        "hours": round(sum(float(x.hours or 0) for x in (r.rollcall or []) if x.present), 1),
+        "hours": round(sum(x.effective_hours for x in (r.rollcall or []) if x.present), 1),
         "machinery": len(r.machinery_items or []),
         "rollcall_at": _v(r.rollcall_at) if r.rollcall_at else None,
         "submitted_at": _v(r.submitted_at) if r.submitted_at else None,

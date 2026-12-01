@@ -115,7 +115,7 @@ def r_report_registry(db: Session, f: dict) -> list[dict]:
     out = []
     for r in db.scalars(q).all():
         works = len(r.work_items or [])
-        hours = sum(float(x.hours or 0) for x in (r.rollcall or []) if x.present)
+        hours = sum(x.effective_hours for x in (r.rollcall or []) if x.present)
         out.append({
             "Дата": fmt_date(r.report_date),
             "Смена": SHIFT_TITLE.get(r.shift, r.shift),
@@ -298,7 +298,7 @@ def r_timesheet(db: Session, f: dict) -> list[dict]:
             "Прораб": rep.foreman.full_name if rep.foreman else "",
             "Явка": "вышел" if rc.present else (rc.absence_reason or "не вышел"),
             "Место работ": place_path(rc.section, rc.album, rc.zone),
-            "Часы": _n(rc.hours, 1) if rc.present else 0,
+            "Часы": _n(rc.effective_hours, 1) if rc.present else 0,
         })
     return out
 
@@ -444,7 +444,7 @@ def r_contractors(db: Session, f: dict) -> list[dict]:
             .where(WorkFact.fact_date.between(d1, d2), User.organization_id == org.id)
         ).one()
         hours = db.execute(
-            select(func.coalesce(func.sum(ShiftRollcall.hours), 0.0))
+            select(func.coalesce(func.sum(ShiftRollcall.effective_hours), 0.0))
             .join(ShiftReport, ShiftReport.id == ShiftRollcall.report_id)
             .join(User, User.id == ShiftReport.foreman_id)
             .where(ShiftReport.report_date.between(d1, d2), User.organization_id == org.id,
@@ -520,7 +520,7 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
     man += sum(r["volume"] for r in history if r["stream"] == "rebar_shop")
     inst = sum(w for _, day, _, _, _, _, _, w, _ in native_install_events(db) if d1 <= day <= d2)
     inst += sum(r["volume"] for r in history if r["stream"] == "rebar_install")
-    hours = sum(float(x.hours or 0) for r in reports for x in (r.rollcall or []) if x.present)
+    hours = sum(x.effective_hours for r in reports for x in (r.rollcall or []) if x.present)
     mh = sum(float(m.hours_work or 0) for r in reports for m in (r.machinery_items or []))
     return [
         {"Показатель": "Период", "Значение": f"{fmt_date(d1)} — {fmt_date(d2)}", "Ед.": ""},

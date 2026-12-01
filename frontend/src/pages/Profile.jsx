@@ -112,10 +112,10 @@ export default function Profile() {
               {LANGS.map((l) => <option key={l.code} value={l.code}>{l.title} ({l.code})</option>)}
             </Select>
           </Field>
-          <Field label="Режим интерфейса">
+          {u.role !== 'foreman' && <Field label="Режим интерфейса">
             <Select value={f.ui_mode} onChange={(e) => set('ui_mode', e.target.value)}
               options={[{ id: 'simple', title: 'Простой (минимум полей)' }, { id: 'detailed', title: 'Подробный (все поля)' }]} />
-          </Field>
+          </Field>}
           <Check label={t('common.theme')} checked={f.theme === 'dark'}
             onChange={(e) => set('theme', e.target.checked ? 'dark' : 'light')} />
           <div className="tiny muted" style={{ marginTop: 8 }}>

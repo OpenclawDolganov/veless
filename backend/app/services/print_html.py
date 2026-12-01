@@ -20,7 +20,6 @@ body { max-width: 283mm; margin: 0 auto; color: #111; font: 8pt Arial, sans-seri
 .logo { display: block; max-width: 100%; height: auto; }
 .htext { flex: 1; text-align: center; padding-left: 2mm; }
 h1 { font-size: 12pt; margin: 0 0 2mm; }
-.sub { font-style: italic; color: #555; }
 table { border-collapse: collapse; width: 100%; table-layout: fixed; }
 thead { display: table-header-group; }
 tr { break-inside: avoid; }
@@ -87,7 +86,7 @@ def render_shift_report(db: Session, report: ShiftReport, *, deadline: str, late
     spans = {get_column_letter(r.min_col) + str(r.min_row): r.max_col - r.min_col + 1
              for r in ws.merged_cells.ranges}
     rows = {cells[0].row: _render_row(cells, spans)
-            for cells in ws.iter_rows(min_row=4, max_row=last_row, max_col=last_col)}
+            for cells in ws.iter_rows(min_row=3, max_row=last_row, max_col=last_col)}
     work_header = int(ws.print_title_rows.split(":")[0].strip("$"))
     machinery_title = next(row for row in range(work_header + 1, last_row + 1)
                            if ws.cell(row, 1).value == MACHINERY_HEADING)
@@ -109,8 +108,8 @@ def render_shift_report(db: Session, report: ShiftReport, *, deadline: str, late
         f'<style>{CSS}</style></head><body>'
         '<div class="toolbar"><button onclick="window.print()">Печать (A4)</button></div>'
         f'<div class="headband">{logo}<div class="htext"><h1>{escape(ws["C1"].value)}</h1>'
-        f'<div class="sub">{escape(ws["C2"].value)}</div></div></div>'
-        f'{table(4, work_header - 1)}'
+        '</div></div>'
+        f'{table(3, work_header - 1)}'
         f'{table(work_header - 1, machinery_title, header_rows=2)}'
         f'{table(machinery_title, last_row + 1)}'
         f'{warning}<p class="small">Дедлайн отправки: {escape(str(deadline))}'

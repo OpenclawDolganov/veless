@@ -30,10 +30,17 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
+    case,
+    func,
+    or_,
+    select,
     text,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .config import settings
 from .database import Base
 
 
@@ -851,6 +858,8 @@ class ShiftReport(Base):
     wind: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     rollcall_at: Mapped[datetime | None] = mapped_column(DateTime)  # «перекличка» подана
+    rollcall_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    rollcall_front: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -910,6 +919,7 @@ class ShiftRollcall(Base):
     present: Mapped[bool] = mapped_column(Boolean, default=True)   # вышел / не вышел
     absence_reason: Mapped[str | None] = mapped_column(String(255))
     hours: Mapped[float | None] = mapped_column(Float)             # отработано часов за смену
+    hours_manual: Mapped[bool | None] = mapped_column(Boolean)  # None: legacy row
     # место работ: номер секции и/или альбом РД
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"))
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"))
@@ -926,6 +936,38 @@ class ShiftRollcall(Base):
     work_item: Mapped[ShiftWorkItem | None] = relationship()
 
     __table_args__ = (UniqueConstraint("report_id", "worker_id", name="uq_rollcall_worker"),)
+
+    @hybrid_property
+    def effective_hours(self) -> float:
+        if not self.present:
+            return 0.0
+        automatic = self.hours_manual is False or (
+            self.hours_manual is None and self.hours == settings.shift_hours
+        )
+        if automatic:
+            entries = [w.hours or 0 for item in self.report.work_items
+                       for w in item.workers if w.worker_id == self.worker_id]
+            if entries:
+                return sum(entries)
+        return float(self.hours or 0)
+
+    @effective_hours.expression
+    @classmethod
+    def effective_hours(cls):
+        work_hours = (
+            select(func.sum(ShiftWorkWorker.hours))
+            .join(ShiftWorkItem, ShiftWorkItem.id == ShiftWorkWorker.work_item_id)
+            .where(ShiftWorkItem.report_id == cls.report_id, ShiftWorkWorker.worker_id == cls.worker_id)
+            .correlate(cls)
+            .scalar_subquery()
+        )
+        automatic = or_(cls.hours_manual.is_(False),
+                        and_(cls.hours_manual.is_(None), cls.hours == settings.shift_hours))
+        return case(
+            (cls.present.is_(False), 0.0),
+            (automatic, func.coalesce(work_hours, cls.hours, 0.0)),
+            else_=func.coalesce(cls.hours, 0.0),
+        )
 
 
 class ShiftWorkItem(Base):

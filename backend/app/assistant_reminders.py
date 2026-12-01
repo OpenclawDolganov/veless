@@ -11,7 +11,8 @@ telegram (личный чат через бота, если связан и на
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -22,7 +23,7 @@ from .models import (
     User,
 )
 from .notifications import notify
-from .routers.reports import _deadline_dt
+from .routers.reports import _rollcall_deadline_utc
 
 
 @dataclass
@@ -40,7 +41,7 @@ class Occasion:
 # --------------------------------------------------------------------------- #
 def collect(db: Session, now: datetime) -> list[Occasion]:
     out: list[Occasion] = []
-    today = now.date()
+    today = now.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(settings.rollcall_timezone)).date()
     yesterday = today - timedelta(days=1)
 
     for r in db.scalars(select(ShiftReport).where(
@@ -56,21 +57,22 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
                 "отправьте повторно — отчёт вне сводок, пока в возврате.",
                 f"/reports/{r.id}"))
             continue
-        dl = _deadline_dt(r)
+        dl = _rollcall_deadline_utc(r)
+        local_deadline = settings.rollcall_night_deadline if r.shift == "night" else settings.rollcall_day_deadline
         if r.report_date == today and not r.rollcall_at:
             if now > dl:
                 out.append(Occasion(
                     u.id, "rollcall_late", f"rcl:{r.id}",
                     "Дедлайн переклички прошёл",
                     f"Перекличка за {r.report_date:%d.%m} не выполнена: "
-                    f"дедлайн {dl:%H:%M} прошёл. Отметьте явку — табель и "
+                    f"срок {local_deadline} прошёл. Отметьте явку — табель и "
                     "работы без неё не сходятся.",
                     "/daily-report"))
             elif now >= dl - timedelta(hours=2):
                 out.append(Occasion(
                     u.id, "rollcall_deadline", f"rcd:{r.id}",
                     "До дедлайна переклички меньше 2 часов",
-                    f"Дедлайн дневной переклички {dl:%H:%M} — отметьте явку "
+                    f"Срок переклички {local_deadline} — отметьте явку "
                     "бригады, чтобы отчёт не ушёл с опозданием.",
                     "/daily-report"))
         if r.report_date == yesterday:

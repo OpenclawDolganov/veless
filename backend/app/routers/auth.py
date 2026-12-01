@@ -14,6 +14,7 @@ from ..deps import full_user
 from ..models import Notification, User, utcnow
 from ..schemas import LoginIn, PasswordIn, ProfileIn
 from ..security import (
+    FOREMAN,
     ROLE_TITLES,
     create_token,
     current_user,
@@ -105,6 +106,8 @@ def me(user=Depends(current_user)):
 @router.patch("/me")
 def patch_me(payload: ProfileIn, request: Request, db: DbDep, user=Depends(current_user)):
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if user.role == FOREMAN:
+        data["ui_mode"] = "simple"
     for k, v in data.items():
         setattr(user, k, v)
     db.commit()
