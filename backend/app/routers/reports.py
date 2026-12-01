@@ -634,6 +634,42 @@ def add_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_use
     return report_dict(db, r)
 
 
+@router.post("/reports/{rid}/rollcall/copy-yesterday")
+def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    """Добавить вчерашних вышедших в эту смену, не изменяя существующие строки."""
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r, write=True)
+    previous = db.scalar(select(ShiftReport).where(
+        ShiftReport.foreman_id == r.foreman_id,
+        ShiftReport.report_date == r.report_date - timedelta(days=1),
+        ShiftReport.shift == r.shift,
+    ))
+    existing = {x.worker_id for x in r.rollcall}
+    present = [x for x in (previous.rollcall if previous else []) if x.present]
+    inactive = sum(1 for x in present if not x.worker or not x.worker.is_active)
+    added = 0
+    for old in present:
+        if not old.worker or not old.worker.is_active or old.worker_id in existing:
+            continue
+        rc = ShiftRollcall(report_id=r.id, worker_id=old.worker_id, present=True,
+                           hours=float(settings.shift_hours), inherits_place=True)
+        set_place(rc, place_ids(r))
+        db.add(rc)
+        existing.add(old.worker_id)
+        added += 1
+    if added:
+        if not r.rollcall_at:
+            r.rollcall_at = utcnow()
+        write_audit(db, action="rollcall_copy_yesterday", user=user, request=request,
+                    entity="shift_report", entity_id=rid,
+                    detail={"source_report_id": previous.id, "added": added}, commit=False)
+        db.commit()
+        db.refresh(r)
+    result = report_dict(db, r)
+    result["copy_yesterday"] = {"added": added, "present": len(present), "inactive": inactive}
+    return result
+
+
 @router.delete("/reports/{rid}/rollcall/{rcid}")
 def remove_rollcall(rid: int, rcid: int, request: Request, db: DbDep, user=Depends(current_user)):
     r = get_report_or_404(db, rid)

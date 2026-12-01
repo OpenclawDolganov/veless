@@ -11,7 +11,7 @@ const PAGE = 200;
 
 const GROUPS = {
   вход: ['login', 'login_failed', 'logout'],
-  отчёты: ['rollcall_submit', 'rollcall_add', 'rollcall_update', 'rollcall_remove', 'report_update',
+  отчёты: ['rollcall_submit', 'rollcall_add', 'rollcall_update', 'rollcall_remove', 'rollcall_copy_yesterday', 'report_update',
     'report_work_item_create', 'report_work_item_update', 'report_work_item_delete',
     'report_timesheet_update', 'report_sign', 'report_submit', 'report_verify', 'report_return',
     'report_delete'],

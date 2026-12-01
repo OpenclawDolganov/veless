@@ -615,6 +615,23 @@ export default function DailyReport() {
     } finally { setBusy(false); }
   }, [app, load, toast]);
 
+  const copyYesterday = async () => {
+    if (isOffline()) { toast(t('rollcall.copyOnline'), 'warn'); return; }
+    setBusy(true);
+    try {
+      const result = await post(`/api/reports/${rid}/rollcall/copy-yesterday`, {});
+      const { added, present, inactive } = result.copy_yesterday;
+      await load();
+      const message = added ? t('rollcall.copyAdded', { count: added })
+        : present ? t('rollcall.copyNoneNew') : t('rollcall.copyEmpty');
+      toast(inactive ? `${message} ${t('rollcall.copyInactive', { count: inactive })}` : message,
+        added ? 'ok' : 'warn', 8000);
+    } catch (e) {
+      toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
+      if (e.status === 409) await load();
+    } finally { setBusy(false); }
+  };
+
   if (loading) return <Loading text={t('common.loading')} />;
   if (error) return <Notice kind="err">{errText(error)}</Notice>;
   if (!data) return null;
@@ -824,6 +841,7 @@ export default function DailyReport() {
           right={canEdit && (
             <>
               <Btn kind="primary" icon="+" onClick={() => setPickerOpen(true)}>{t('rollcall.add')}</Btn>
+              <Btn disabled={busy} onClick={copyYesterday}>{t('rollcall.copyYesterday')}</Btn>
               {!!brigade.length && (
                 <Btn onClick={() => send({
                   method: 'PATCH', path: `/api/reports/${rid}/timesheet`,
@@ -834,6 +852,7 @@ export default function DailyReport() {
               )}
             </>
           )}>
+          {canEdit && <p className="muted small">{t('rollcall.copyHint')}</p>}
           <Table compact columns={[
             { key: 'full_name', title: t('rollcall.worker') },
             { key: 'speciality', title: t('rollcall.speciality') },
