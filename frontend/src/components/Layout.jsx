@@ -195,7 +195,7 @@ export default function Layout() {
         <header className="topbar">
           <div className="obj">
             <b>{app.user ? app.user.full_name || app.user.username : ''}</b>
-            <small className="muted"> · {app.user ? (['foreman', 'engineer', 'manager', 'admin'].includes(app.role) ? t(`role.${app.role}`) : app.user.role_title || app.role) : ''}</small>
+            {app.user?.position?.trim() && <small className="muted">{app.user.position}</small>}
           </div>
           <div className="spacer" />
           <span className={cx('offline-dot', offline && 'off')} title={offline ? t('common.offline') : t('common.online')} />
