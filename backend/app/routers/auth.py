@@ -11,12 +11,11 @@ from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
 from ..deps import full_user
-from ..models import Notification, User, utcnow
-from ..page_access import role_title
+from ..models import AccessRole, Notification, User, utcnow
+from ..page_access import landing_for
 from ..schemas import LoginIn, PasswordIn, ProfileIn
 from ..security import (
     FOREMAN,
-    ROLES,
     ROLE_TITLES,
     custom_role_access,
     create_token,
@@ -30,21 +29,15 @@ router = APIRouter(tags=["auth"])
 DbDep = Annotated[Session, Depends(get_db)]
 
 
-def landing_for(user):
-    if user.role == FOREMAN:
-        return "/daily-report"
-    return "/dashboard" if user.role in ROLES else "/profile"
-
-
 def _login_payload(db: Session, user: User) -> dict:
+    role = db.get(AccessRole, user.role)
     return {
         "access_token": create_token(user.id, user.username, user.role, user.token_version or 0),
         "token_type": "bearer",
         "expires_in": settings.access_token_ttl_minutes * 60,
         "user": full_user(user),
-        "role_title": role_title(db, user.role, ROLE_TITLES.get(user.role, user.role)),
-        # рабочее место прораба — без дашборда: вход сразу в «Ежедневный отчёт»
-        "landing": landing_for(user),
+        "role_title": role.title if role else ROLE_TITLES.get(user.role, user.role),
+        "landing": landing_for(db, user.role, role),
         "settings": {
             "languages": ["ru", "sr", "kk", "uz", "tg", "ky"],
             "day_shift_deadline": settings.day_shift_deadline,
@@ -107,9 +100,10 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbDep):
 @router.get("/me")
 @custom_role_access
 def me(db: DbDep, user=Depends(current_user)):
+    role = db.get(AccessRole, user.role)
     d = full_user(user)
-    d["role_title"] = role_title(db, user.role, ROLE_TITLES.get(user.role, user.role))
-    d["landing"] = landing_for(user)
+    d["role_title"] = role.title if role else ROLE_TITLES.get(user.role, user.role)
+    d["landing"] = landing_for(db, user.role, role)
     return d
 
 
