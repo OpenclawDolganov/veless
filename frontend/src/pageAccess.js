@@ -37,3 +37,17 @@ export function rolePageAccess(role, path) {
   if (path.startsWith('custom:') || !role.builtin) return 'closed';
   return canOpenBuiltin(role.code, {}, path) ? 'open' : 'closed';
 }
+
+export function canStartOn(role, path, published) {
+  if (path === '/profile') return true;
+  if (rolePageAccess(role, path) !== 'open') return false;
+  const kinds = published?.[path];
+  const staffing = role.permissions.includes('staffing.summary');
+  const isStaffing = (kind) => kind.startsWith('staffing-');
+  if (path.startsWith('custom:')) {
+    return !!kinds?.length && (staffing || !kinds.some(isStaffing));
+  }
+  const native = canOpenBuiltin(role.code, role.page_modes, path);
+  return kinds ? kinds.some((kind) => (kind !== 'native-screen' || native) && (!isStaffing(kind) || staffing))
+    : native;
+}
