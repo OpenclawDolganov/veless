@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dmy, dt, errText, get } from '../api';
 import { Badge, Btn, Card, DateInput, Field, Kpi, Loading, Notice, PageHeader, Select, Table } from '../components/ui';
+import { objectPeople } from './dailyHeadcountTotals';
 const SHIFT_LABELS = { night: 'Ночь', day: 'День' };
 
 function ShiftCount({ report }) {
@@ -63,6 +64,12 @@ export default function DailyHeadcount() {
         {Object.entries(SHIFT_LABELS).filter(([s]) => !shift || s === shift).map(([s, label]) =>
           <Kpi key={s} label={`${label} · ${dmy(data.shifts[s].date)}`} value={people(onShift(s))}
             sub={`Подано перекличек: ${onShift(s).length}`} />)}
+        {Object.entries(SHIFT_LABELS).filter(([s]) => !shift || s === shift).flatMap(([s]) => [
+          <Kpi key={`${s}-vzis`} label={`Итого рабочих в ${s === 'night' ? 'ночь' : 'день'} на ВЗиС`}
+            value={objectPeople(reports, s, 'vzis')} sub="По поданным перекличкам" />,
+          <Kpi key={`${s}-terminal`} label={`Итого рабочих в ${s === 'night' ? 'ночь' : 'день'} на Аэровокзальный комплекс`}
+            value={objectPeople(reports, s, 'terminal')} sub="По поданным перекличкам" />,
+        ])}
       </div>
       <p className="muted small">Численность — все сотрудники в поданной перекличке. Один сотрудник может учитываться в нескольких отчётах.</p>
       <Card>
