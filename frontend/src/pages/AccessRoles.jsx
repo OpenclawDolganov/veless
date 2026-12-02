@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
@@ -39,8 +38,7 @@ export default function AccessRoles() {
   const togglePermission = (code, allowed) => setForm((old) => ({
     ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
   }));
-  const pages = Object.entries(catalog.data?.pages || {}).filter(([path]) =>
-    form?.builtin || path.startsWith('custom:'));
+  const pages = Object.entries(catalog.data?.pages || {});
   return <>
     <PageHeader title="Роли и доступ" subtitle="Настройте права на данные и доступ к страницам."
       right={<Btn kind="primary" onClick={() => choose(emptyRole())}>Новая роль</Btn>} />
@@ -72,14 +70,11 @@ export default function AccessRoles() {
             onChange={(e) => togglePermission(key, e.target.checked)} />
         ))}
         <h3>Страницы</h3>
-        {form.builtin && <p className="muted small">Для штатных экранов правила меню действуют в пределах существующих прав модуля.</p>}
-        {!pages.length && <p className="muted small">
-          Настраиваемых страниц пока нет. Создайте страницу в <Link to="/admin/pages">конструкторе</Link>, чтобы назначить доступ.
-        </p>}
+        <p className="muted small">Доступ открывает страницу. Для штатного модуля и данных блока действуют отдельные права.</p>
         <div className="grid cols-2">
           {pages.map(([path, title]) => <Field key={path} label={title}>
               <Select value={form.page_modes[path] || ''} onChange={(e) => setMode(path, e.target.value)}>
-                <option value="">{path.startsWith('custom:') ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
+                <option value="">{path.startsWith('custom:') || !form.builtin ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
                 <option value="closed">Закрыта</option>
                 <option value="link">Только по ссылке</option>
                 <option value="menu">По ссылке и в меню</option>
@@ -90,7 +85,7 @@ export default function AccessRoles() {
           <Btn type="submit" kind="primary" busy={busy}>Сохранить роль</Btn>
           {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => choose({
             ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false,
-            page_modes: Object.fromEntries(Object.entries(form.page_modes).filter(([key]) => key.startsWith('custom:'))),
+            page_modes: { ...form.page_modes },
           })}>Копировать роль</Btn>}
           <Btn disabled={busy} onClick={() => choose(null)}>Закрыть редактор</Btn>
         </div>
