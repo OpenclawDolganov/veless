@@ -13,6 +13,7 @@ from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
 from ..models import AccessRole, CustomPage, CustomPageVersion, ReportSchedule, ShiftReport, ShiftRollcall, User
+from ..page_mode_upgrade import normalize_page_modes
 from ..page_access import (
     BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, can_open_module, lock_access,
 )
@@ -115,6 +116,8 @@ def check_revision(row, revision):
 
 def role_settings(db, payload):
     data = payload.model_dump(include={"title", "permissions", "page_modes"})
+    # Accept old clients' link mode as an open page; no link-only access exists.
+    data["page_modes"] = normalize_page_modes(data["page_modes"])
     keys = data["page_modes"].keys()
     custom = {key[7:] for key in keys if key.startswith("custom:") and not key[7:].startswith("@")}
     found = set(db.scalars(select(CustomPage.slug).where(CustomPage.slug.in_(custom)))) if custom else set()
@@ -125,7 +128,7 @@ def role_settings(db, payload):
 
 def role_dict(row):
     return {"code": row.code, "title": row.title, "permissions": row.permissions,
-            "page_modes": row.page_modes, "revision": row.revision, "builtin": row.code in ROLES}
+            "page_modes": normalize_page_modes(row.page_modes), "revision": row.revision, "builtin": row.code in ROLES}
 
 
 @router.get("/admin/access/roles")
@@ -313,7 +316,7 @@ def unpublish_page(slug: ManagedSlug, revision: int, db: Db, admin: AdminDep, re
 
 
 def published_page(db, role, slug):
-    if role is None or role.page_modes.get(f"custom:{slug}") not in ("link", "menu"):
+    if role is None or normalize_page_modes(role.page_modes).get(f"custom:{slug}") != "menu":
         return None
     page = db.get(CustomPage, slug)
     if page is None or page.published is None:
@@ -329,7 +332,7 @@ def published_page(db, role, slug):
 @custom_role_access
 def context(db: Db, user: Viewer):
     role = db.get(AccessRole, user.role)
-    rules = role.page_modes if role else {}
+    rules = normalize_page_modes(role.page_modes) if role else {}
     pages = []
     for key, mode in rules.items():
         if key.startswith("custom:") and mode == "menu":
@@ -341,9 +344,13 @@ def context(db: Db, user: Viewer):
             CustomPage.slug.in_(BUILTIN_LAYOUTS), CustomPage.published.is_not(None)))
         if rules.get(BUILTIN_LAYOUTS[slug]) != "closed" and (
             can_open_module(user.role, BUILTIN_LAYOUTS[slug])
-            or rules.get(BUILTIN_LAYOUTS[slug]) in ("link", "menu"))}
+            or rules.get(BUILTIN_LAYOUTS[slug]) == "menu")}
     return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
-            "layouts": layouts, "labels": {key: BUILTIN_PAGES[key] for key in BUILTIN_PAGES if rules.get(key) == "menu"},
+            "layouts": layouts, "labels": {
+                key: title for key, title in BUILTIN_PAGES.items()
+                if rules.get(key) == "menu" or (rules.get(key) != "closed"
+                                                and can_open_module(user.role, key))
+            },
             "pages": sorted(pages, key=lambda item: item["title"])}
 
 
@@ -388,9 +395,9 @@ def view_builtin_page(key: Slug, db: Db, user: Viewer, on_date: date | None = No
     if path is None:
         raise HTTPException(404, "Неизвестная страница")
     role = db.get(AccessRole, user.role)
-    mode = role.page_modes.get(path) if role else None
+    mode = normalize_page_modes(role.page_modes).get(path) if role else None
     native = can_open_module(user.role, path)
-    if mode == "closed" or (not native and mode not in ("link", "menu")):
+    if mode == "closed" or (not native and mode != "menu"):
         raise HTTPException(403, "Страница недоступна для этой роли")
     page = db.get(CustomPage, slug)
     if page is None or page.published is None:

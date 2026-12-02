@@ -177,7 +177,7 @@ export default function Layout() {
   const rules = app.access?.page_modes;
   const groups = app.builtin ? navFor(app.role, app.user?.code).map((group) => ({
     ...group, items: group.items.filter(({ to }) => to.startsWith('/admin/')
-      || (canOpenPage(app.role, rules, to) && rules?.[to] !== 'link')),
+      || canOpenPage(app.role, rules, to)),
   })).filter((group) => group.items.length) : [];
   const inMenu = new Set(groups.flatMap((group) => group.items.map(({ to }) => to)));
   const added = Object.entries(app.access?.labels || {}).filter(([to]) =>
