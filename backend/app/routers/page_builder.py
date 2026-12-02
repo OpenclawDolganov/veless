@@ -15,8 +15,7 @@ from ..database import get_db
 from ..models import AccessRole, CustomPage, CustomPageVersion, ReportSchedule, ShiftReport, ShiftRollcall, User
 from ..page_mode_upgrade import normalize_page_modes
 from ..page_access import (
-    BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, builtin_block_allowed,
-    can_open_module, can_open_role_page, can_start_on, landing_for, lock_access, published_block_types,
+    BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, can_open_module, lock_access,
 )
 from ..security import ROLES, current_user, custom_role_access
 
@@ -38,7 +37,6 @@ class RoleSettings(BaseModel):
     title: Title
     permissions: list[Literal["staffing.summary"]] = Field(default_factory=list, max_length=1)
     page_modes: dict[str, Literal["closed", "link", "menu"]] = Field(default_factory=dict)
-    start_page: Annotated[str, StringConstraints(max_length=55)] | None = None
 
 
 class RoleCreate(RoleSettings):
@@ -116,7 +114,7 @@ def check_revision(row, revision):
         raise HTTPException(409, "Настройки изменились. Обновите страницу и повторите действие")
 
 
-def role_settings(db, payload, code, current=None):
+def role_settings(db, payload):
     data = payload.model_dump(include={"title", "permissions", "page_modes"})
     # Accept old clients' link mode as an open page; no link-only access exists.
     data["page_modes"] = normalize_page_modes(data["page_modes"])
@@ -125,24 +123,12 @@ def role_settings(db, payload, code, current=None):
     found = set(db.scalars(select(CustomPage.slug).where(CustomPage.slug.in_(custom)))) if custom else set()
     if keys - (BUILTIN_PAGES.keys() | {f"custom:{slug}" for slug in found}):
         raise HTTPException(422, "Неизвестная страница")
-    if "start_page" in payload.model_fields_set:
-        start = payload.start_page
-        if start is not None and (
-            not can_open_role_page(code, data["page_modes"], start)
-            or (start != current and not can_start_on(
-                code, data["page_modes"], data["permissions"], start, published_block_types(db, [start])))
-        ):
-            raise HTTPException(422, "Выберите доступную стартовую страницу с видимым содержимым")
-        data["start_page"] = start
-    elif current and not can_open_role_page(code, data["page_modes"], current):
-        data["start_page"] = None
     return data
 
 
 def role_dict(row):
     return {"code": row.code, "title": row.title, "permissions": row.permissions,
-            "page_modes": normalize_page_modes(row.page_modes), "start_page": row.start_page,
-            "revision": row.revision, "builtin": row.code in ROLES}
+            "page_modes": normalize_page_modes(row.page_modes), "revision": row.revision, "builtin": row.code in ROLES}
 
 
 @router.get("/admin/access/roles")
@@ -152,7 +138,6 @@ def list_roles(db: Db, admin: AdminDep):
         "roles": [{**role_dict(row), "users": counts.get(row.code, 0)}
                   for row in db.scalars(select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))],
         "permissions": PERMISSIONS,
-        "published_blocks": published_block_types(db),
         "pages": {
             **BUILTIN_PAGES,
             **{f"custom:{row.slug}": row.draft["title"] for row in db.scalars(
@@ -166,7 +151,7 @@ def create_role(payload: RoleCreate, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     if db.get(AccessRole, payload.code):
         raise HTTPException(409, "Код роли уже используется")
-    row = AccessRole(code=payload.code, **role_settings(db, payload, payload.code))
+    row = AccessRole(code=payload.code, **role_settings(db, payload))
     db.add(row)
     db.flush()
     write_audit(db, action="access_role_create", user=admin, request=request, entity="access_role",
@@ -183,7 +168,7 @@ def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Re
         raise HTTPException(404, "Роль не найдена")
     check_revision(row, payload.revision)
     old = role_dict(row)
-    for attr, value in role_settings(db, payload, code, row.start_page).items():
+    for attr, value in role_settings(db, payload).items():
         setattr(row, attr, value)
     row.revision += 1
     write_audit(db, action="access_role_update", user=admin, request=request, entity="access_role",
@@ -361,8 +346,10 @@ def context(db: Db, user: Viewer):
             can_open_module(user.role, BUILTIN_LAYOUTS[slug])
             or rules.get(BUILTIN_LAYOUTS[slug]) == "menu")}
     return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
-            "landing": landing_for(db, user.role, role), "layouts": layouts, "labels": {
-                key: title for key, title in BUILTIN_PAGES.items() if can_open_role_page(user.role, rules, key)
+            "layouts": layouts, "labels": {
+                key: title for key, title in BUILTIN_PAGES.items()
+                if rules.get(key) == "menu" or (rules.get(key) != "closed"
+                                                and can_open_module(user.role, key))
             },
             "pages": sorted(pages, key=lambda item: item["title"])}
 
@@ -418,9 +405,9 @@ def view_builtin_page(key: Slug, db: Db, user: Viewer, on_date: date | None = No
     version = db.get(CustomPageVersion, (slug, page.published))
     if version is None:
         raise HTTPException(404, "Опубликованная версия не найдена")
-    staffing = bool(role and STAFFING in role.permissions)
     blocks = [block for block in version.content["blocks"]
-              if builtin_block_allowed(block["type"], native, staffing)]
+              if (block["type"] != "native-screen" or native)
+              and (not block["type"].startswith("staffing-") or (role and STAFFING in role.permissions))]
     data = {"content": {"title": version.content["title"], "blocks": blocks}, "native": native}
     if any(block["type"].startswith("staffing-") for block in blocks):
         day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()

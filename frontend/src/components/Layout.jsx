@@ -183,7 +183,7 @@ export default function Layout() {
   const added = Object.entries(app.access?.labels || {}).filter(([to]) =>
     !inMenu.has(to) && canOpenPage(app.role, rules, to))
     .map(([to, label]) => ({ to, label, ico: ICON.refs }));
-  if (added.length) groups.push({ title: app.builtin ? 'Дополнительные разделы' : 'nav.work', items: added });
+  if (added.length) groups.push({ title: 'Дополнительные разделы', items: added });
   const dynamic = app.access?.pages || [];
   const more = { to: '/pages', label: 'Страницы', ico: ICON.refs };
   const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);

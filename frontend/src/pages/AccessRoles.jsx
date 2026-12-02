@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { del, errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
-import { canStartOn, rolePageAccess } from '../pageAccess';
+import { rolePageAccess } from '../pageAccess';
 
-const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, start_page: null, revision: null });
+const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, revision: null });
 
 export default function AccessRoles() {
   const app = useApp();
@@ -18,8 +18,8 @@ export default function AccessRoles() {
     event.preventDefault();
     setBusy(true);
     setError('');
-    const { code, revision, title, permissions, page_modes, start_page } = form;
-    const settings = { title, permissions, page_modes, start_page };
+    const { code, revision, title, permissions, page_modes } = form;
+    const settings = { title, permissions, page_modes };
     try {
       const saved = revision === null
         ? await post('/api/admin/access/roles', { code, ...settings })
@@ -43,24 +43,14 @@ export default function AccessRoles() {
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
   const setMode = (page, mode) => setForm((old) => {
-    return {
-      ...old,
-      page_modes: { ...old.page_modes, [page]: mode === 'open' ? 'menu' : 'closed' },
-      start_page: mode === 'closed' && old.start_page === page ? null : old.start_page,
-    };
+    const page_modes = { ...old.page_modes };
+    page_modes[page] = mode === 'open' ? 'menu' : 'closed';
+    return { ...old, page_modes };
   });
-  const published = catalog.data?.published_blocks;
-  const togglePermission = (code, allowed) => setForm((old) => {
-    const next = {
-      ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
-    };
-    if (old.start_page && canStartOn(old, old.start_page, published)
-      && !canStartOn(next, old.start_page, published)) next.start_page = null;
-    return next;
-  });
+  const togglePermission = (code, allowed) => setForm((old) => ({
+    ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
+  }));
   const pages = Object.entries(catalog.data?.pages || {});
-  const startPages = form ? [['/profile', 'Профиль'], ...pages].filter(([path]) => canStartOn(form, path, published)) : [];
-  const unavailableStart = form?.start_page && !startPages.some(([path]) => path === form.start_page);
   return <>
     <PageHeader title="Роли и доступ" subtitle="Настройте права на данные и доступ к страницам."
       right={<Btn kind="primary" onClick={() => choose(emptyRole())}>Новая роль</Btn>} />
@@ -93,20 +83,8 @@ export default function AccessRoles() {
         ))}
         <h3>Страницы</h3>
         <p className="muted small">Доступ открывает страницу. Для штатного модуля и данных блока действуют отдельные права.</p>
-        <Field label="Стартовая страница после входа"
-          hint="На выбор доступны открытые страницы, на которых этой роли виден штатный экран или опубликованные блоки.">
-          <Select value={form.start_page || ''} onChange={(e) => setForm({ ...form, start_page: e.target.value || null })}>
-            <option value="">Автоматически</option>
-            {unavailableStart && <option value={form.start_page} disabled>
-              {catalog.data.pages[form.start_page]} (сейчас недоступна)
-            </option>}
-            {startPages.map(([path, title]) => <option key={path} value={path}>{title}</option>)}
-          </Select>
-        </Field>
         <div className="grid cols-2">
-          {pages.map(([path, title]) => <Field key={path} label={title}
-            hint={rolePageAccess(form, path) === 'open' && !canStartOn(form, path, published)
-              ? 'Для этой роли пока нет доступного содержимого.' : undefined}>
+          {pages.map(([path, title]) => <Field key={path} label={title}>
               <Select value={rolePageAccess(form, path)} onChange={(e) => setMode(path, e.target.value)}>
                 <option value="open">Открыта</option>
                 <option value="closed">Закрыта</option>
@@ -115,11 +93,10 @@ export default function AccessRoles() {
         </div>
         <div className="btn-row">
           <Btn type="submit" kind="primary" busy={busy}>Сохранить роль</Btn>
-          {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => {
-            const copy = { ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false };
-            if (copy.start_page && !canStartOn(copy, copy.start_page, published)) copy.start_page = null;
-            choose(copy);
-          }}>Копировать роль</Btn>}
+          {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => choose({
+            ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false,
+            page_modes: { ...form.page_modes },
+          })}>Копировать роль</Btn>}
           {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={remove}>Удалить роль</Btn>}
           <Btn disabled={busy} onClick={() => choose(null)}>Закрыть редактор</Btn>
         </div>

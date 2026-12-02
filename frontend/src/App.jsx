@@ -111,9 +111,9 @@ function Shell() {
   }
   const preferred = app.user?.landing || (app.role === 'foreman' ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;
-  const landing = app.access?.landing || (!app.builtin && hasPages ? '/pages'
+  const landing = !app.builtin && hasPages ? '/pages'
     : canOpenBuiltin(app.role, app.access?.page_modes, preferred) ? preferred
-      : hasPages ? '/pages' : '/profile');
+      : hasPages ? '/pages' : '/profile';
   return (
     <I18nProvider lang={app.lang} onLangChange={app.setLang}>
       <Routes>

@@ -111,9 +111,7 @@ function PublishedPage({ endpoint, revision, nativeScreen }) {
   if (!content && native) return <>{nativeScreen}
     {refreshError && <Notice kind="warn">{errText(refreshError.error)}</Notice>}
   </>;
-  if (!content) return <Notice title="Нет доступных блоков">
-    Штатный экран недоступен для вашей роли. Администратор может опубликовать блоки для этой страницы.
-  </Notice>;
+  if (!content) return <Notice title="Страница доступна">Администратор ещё не опубликовал блоки для этой страницы.</Notice>;
   const currentError = refreshError?.day === day ? refreshError.error : null;
   const pending = result.day !== day;
   return <>

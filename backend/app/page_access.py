@@ -2,8 +2,7 @@
 from sqlalchemy import func, select, update
 from fastapi import HTTPException
 
-from .models import AccessRole, CustomPage, CustomPageVersion, User
-from .page_mode_upgrade import normalize_page_modes
+from .models import AccessRole, User
 
 STAFFING = "staffing.summary"
 PERMISSIONS = {STAFFING: "Сводная численность по сменам"}
@@ -23,7 +22,6 @@ BUILTIN_PAGES = {
 # The @ prefix cannot occur in a user-created slug. Layouts can therefore use
 # the same draft and version storage without changing existing page URLs.
 BUILTIN_LAYOUTS = {f"@{path[1:].replace('/', '-')}": path for path in BUILTIN_PAGES}
-LAYOUT_SLUGS = {path: slug for slug, path in BUILTIN_LAYOUTS.items()}
 MODULE_ROLES = {
     "/shop/my-day": ("foreman", "admin"),
     **dict.fromkeys(("/dashboard", "/progress", "/headcount", "/daily-headcount",
@@ -35,66 +33,6 @@ MODULE_ROLES = {
 
 def can_open_module(code, path):
     return code in (*OFFICE, "foreman") and code in MODULE_ROLES.get(path, (*OFFICE, "foreman"))
-
-
-def can_open_role_page(code, rules, key):
-    if key == "/profile":
-        return True
-    mode = rules.get(key)
-    if key.startswith("custom:"):
-        return mode == "menu"
-    return key in BUILTIN_PAGES and (mode == "menu" or (mode != "closed" and can_open_module(code, key)))
-
-
-def builtin_block_allowed(kind, native, staffing):
-    return (kind != "native-screen" or native) and (not kind.startswith("staffing-") or staffing)
-
-
-def published_block_types(db, keys=None):
-    query = select(CustomPage.slug, CustomPageVersion.content).join(
-        CustomPageVersion, (CustomPageVersion.slug == CustomPage.slug)
-        & (CustomPageVersion.number == CustomPage.published))
-    if keys is not None:
-        slugs = [key[7:] if key.startswith("custom:") else LAYOUT_SLUGS[key] for key in keys if key != "/profile"]
-        if not slugs:
-            return {}
-        query = query.where(CustomPage.slug.in_(slugs))
-    return {BUILTIN_LAYOUTS.get(slug, f"custom:{slug}"): sorted({b["type"] for b in content["blocks"]})
-            for slug, content in db.execute(query)}
-
-
-def can_start_on(code, rules, permissions, key, published):
-    if not can_open_role_page(code, rules, key):
-        return False
-    if key == "/profile":
-        return True
-    kinds = published.get(key)
-    staffing = STAFFING in permissions
-    if key.startswith("custom:"):
-        return bool(kinds) and (staffing or not any(kind.startswith("staffing-") for kind in kinds))
-    native = can_open_module(code, key)
-    if kinds is None:
-        return native
-    return any(builtin_block_allowed(kind, native, staffing) for kind in kinds)
-
-
-def landing_for(db, code, role):
-    rules = normalize_page_modes(role.page_modes) if role else {}
-    permissions = role.permissions if role else []
-    preferred = "/daily-report" if code == "foreman" else "/dashboard"
-    keys = [key for key in BUILTIN_PAGES.keys() | rules.keys() if can_open_role_page(code, rules, key)]
-    published = published_block_types(db, keys)
-
-    def available(key):
-        return can_start_on(code, rules, permissions, key, published)
-
-    if role and role.start_page and available(role.start_page):
-        return f"/pages/{role.start_page[7:]}" if role.start_page.startswith("custom:") else role.start_page
-    if available(preferred):
-        return preferred
-    if any(key.startswith("custom:") and available(key) for key in rules):
-        return "/pages"
-    return next((key for key in BUILTIN_PAGES if available(key)), "/profile")
 
 
 def staff_grants(code):
