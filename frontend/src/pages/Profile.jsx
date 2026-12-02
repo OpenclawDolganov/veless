@@ -24,8 +24,8 @@ export default function Profile() {
   const [installEvt, setInstallEvt] = useState(null);
   const [swState, setSwState] = useState('не зарегистрирован');
   const [remind, setRemind] = useState(true);
-  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), []);
-  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), []);
+  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), [], { skip: !app.builtin });
+  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), [], { skip: !app.builtin });
   useEffect(() => {
     if (prefs.data && prefs.data.assistant_reminders !== undefined) {
       setRemind(!!prefs.data.assistant_reminders);
@@ -92,6 +92,10 @@ export default function Profile() {
           sub="записей ждёт отправки" />
       </div>
 
+      {app.can.admin && <Card title="Администрирование"><div className="btn-row">
+        <Link className="btn" to="/admin/access">Роли и доступ</Link>
+        <Link className="btn" to="/admin/pages">Конструктор страниц</Link>
+      </div></Card>}
       <div className="grid cols-2">
         <Card title="Личные данные">
           <Field label="ФИО"><Input value={f.full_name} onChange={(e) => set('full_name', e.target.value)} /></Field>
@@ -173,7 +177,7 @@ export default function Profile() {
         </Card>
       </div>
 
-      <Card title="Проактивные напоминания помощника">
+      {app.builtin && <Card title="Проактивные напоминания помощника">
         <Check checked={!!remind} onChange={(e) => {
           const v = e.target.checked;
           const prev = remind;
@@ -186,9 +190,9 @@ export default function Profile() {
           напоминания на повод; суточный лимит ограничен. Помощник не отправляет
           и не подписывает отчёты за вас.
         </div>
-      </Card>
+      </Card>}
 
-      <Card title="Уведомления" right={(
+      {app.builtin && <Card title="Уведомления" right={(
         <Btn sm kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); notifs.reload(); }}>
           Прочитаны все
         </Btn>
@@ -213,7 +217,7 @@ export default function Profile() {
             ) },
           ]} />
         )}
-      </Card>
+      </Card>}
 
       <Card title="О системе" flat>
         <div className="pill-list">

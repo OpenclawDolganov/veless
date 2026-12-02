@@ -1,0 +1,95 @@
+import React, { useState } from 'react';
+import { errText, get, post, put } from '../api';
+import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
+import { useApp, useLoad, useToast } from '../store';
+
+const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, revision: null });
+
+export default function AccessRoles() {
+  const app = useApp();
+  const { toast } = useToast();
+  const catalog = useLoad(() => get('/api/admin/access/roles'));
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const choose = (value) => { setForm(value); setError(''); };
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    const { code, revision, title, permissions, page_modes } = form;
+    const settings = { title, permissions, page_modes };
+    try {
+      const saved = revision === null
+        ? await post('/api/admin/access/roles', { code, ...settings })
+        : await put(`/api/admin/access/roles/${code}`, { revision, ...settings });
+      choose(saved);
+      catalog.reload();
+      app.refreshAccess();
+      toast('Роль сохранена', 'ok');
+    } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
+  const setMode = (page, mode) => setForm((old) => {
+    const page_modes = { ...old.page_modes };
+    if (mode) page_modes[page] = mode;
+    else delete page_modes[page];
+    return { ...old, page_modes };
+  });
+  const togglePermission = (code, allowed) => setForm((old) => ({
+    ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
+  }));
+  return <>
+    <PageHeader title="Роли и доступ" subtitle="Настройте права на данные и доступ к страницам."
+      right={<Btn kind="primary" onClick={() => choose(emptyRole())}>Новая роль</Btn>} />
+    {catalog.error && <Notice kind="err">{errText(catalog.error)}</Notice>}
+    {!catalog.data && catalog.loading && <Loading />}
+    {catalog.data && <Card title="Роли" flat>
+      <div className="btn-row">
+        {catalog.data.roles.map((role) => <Btn key={role.code} disabled={busy} onClick={() => choose(role)}>
+          {role.title} ({role.users})
+        </Btn>)}
+      </div>
+    </Card>}
+    {form && catalog.data && <form onSubmit={save}>
+      <Card title={form.revision ? 'Настройки роли' : 'Новая роль'}>
+        {error && <Notice kind="err">{error}</Notice>}
+        <div className="grid cols-2">
+          <Field label="Код роли" hint="Латиница, цифры и дефис, от 2 до 16 знаков">
+            <Input required pattern="[a-z][a-z0-9\-]{1,15}" value={form.code}
+              readOnly={form.revision !== null} onChange={(e) => setForm({ ...form, code: e.target.value })} />
+          </Field>
+          <Field label="Название роли">
+            <Input required maxLength={100} value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          </Field>
+        </div>
+        <h3>Права</h3>
+        {Object.entries(catalog.data.permissions).map(([key, title]) => (
+          <Check key={key} label={title} checked={form.permissions.includes(key)}
+            onChange={(e) => togglePermission(key, e.target.checked)} />
+        ))}
+        <h3>Страницы</h3>
+        {form.builtin && <p className="muted small">Для штатных экранов правила меню действуют в пределах существующих прав модуля.</p>}
+        <div className="grid cols-2">
+          {Object.entries(catalog.data.pages).filter(([path]) => form.builtin || path.startsWith('custom:'))
+            .map(([path, title]) => <Field key={path} label={title}>
+              <Select value={form.page_modes[path] || ''} onChange={(e) => setMode(path, e.target.value)}>
+                <option value="">{path.startsWith('custom:') ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
+                <option value="closed">Закрыта</option>
+                <option value="link">Только по ссылке</option>
+                <option value="menu">По ссылке и в меню</option>
+              </Select>
+            </Field>)}
+        </div>
+        <div className="btn-row">
+          <Btn type="submit" kind="primary" busy={busy}>Сохранить роль</Btn>
+          {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => choose({
+            ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false,
+            page_modes: Object.fromEntries(Object.entries(form.page_modes).filter(([key]) => key.startsWith('custom:'))),
+          })}>Копировать роль</Btn>}
+          <Btn disabled={busy} onClick={() => choose(null)}>Закрыть редактор</Btn>
+        </div>
+      </Card>
+    </form>}
+  </>;
+}

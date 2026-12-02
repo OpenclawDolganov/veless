@@ -11,7 +11,7 @@
  *     IndexedDB на стороне приложения (src/offline/queue.js) и повторяются при связи.
  */
 // veles-v18: единая страница «Древо объекта» + ведомость объёмов работ альбома РД
-const VERSION = 'veles-v20';
+const VERSION = 'veles-v21';
 const SHELL_CACHE = `${VERSION}-shell`;
 const API_CACHE = `${VERSION}-api`;
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/logo.svg', '/logo-mark.svg'];
@@ -41,6 +41,10 @@ self.addEventListener('fetch', (event) => {
 
   // Печатные формы содержат персональные данные и отдаются с Cache-Control: no-store.
   if (/^\/api\/(?:v1\/)?reports\/\d+\/print$/.test(url.pathname)) return;
+
+  // Role settings and dynamic pages are always fetched for the current session.
+  if (/^\/api\/(?:v1\/)?(?:access\/|admin\/|pages\/)/.test(url.pathname)) return;
+  if (url.pathname.startsWith('/api/') && url.searchParams.has('token')) return;
 
   if (url.pathname.startsWith('/api/')) {
     // A daily headcount for another date must never be shown as the selected date.
@@ -91,7 +95,14 @@ async function networkFirst(req, cacheName, exactQuery = false) {
   const cache = await caches.open(cacheName);
   try {
     const res = await fetch(req);
-    if (res.ok) cache.put(req, res.clone());
+    if (res.ok && !/\bno-store\b/i.test(res.headers.get('Cache-Control') || '')) {
+      // A previously authenticated session must never supply another session's response.
+      const copy = res.clone();
+      const headers = new Headers(copy.headers);
+      headers.append('Vary', 'Authorization');
+      const { status, statusText } = copy;
+      await cache.put(req, new Response(copy.body, { headers, status, statusText })).catch(() => {});
+    }
     return res;
   } catch (e) {
     const hit = await cache.match(req, { ignoreSearch: !exactQuery });

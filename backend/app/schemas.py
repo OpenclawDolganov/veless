@@ -7,7 +7,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SHIFT = Literal["day", "night"]
-ROLES = Literal["foreman", "engineer", "manager", "admin"]
 LANGS = Literal["ru", "sr", "kk", "uz", "tg", "ky"]
 
 
@@ -40,7 +39,7 @@ class UserIn(BaseModel):
     username: str = Field(min_length=2, max_length=64)
     password: str = Field(min_length=6, max_length=128)
     full_name: str
-    role: ROLES
+    role: str = Field(min_length=2, max_length=16)
     position: str | None = None
     organization_id: int | None = None
     worker_id: int | None = None
@@ -54,7 +53,7 @@ class UserIn(BaseModel):
 
 class UserPatch(BaseModel):
     full_name: str | None = None
-    role: ROLES | None = None
+    role: str | None = Field(default=None, min_length=2, max_length=16)
     position: str | None = None
     organization_id: int | None = None
     worker_id: int | None = None

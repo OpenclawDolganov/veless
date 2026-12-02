@@ -1,0 +1,309 @@
+"""Manage page drafts, publications and role rules; serve approved page blocks."""
+from datetime import date, datetime, timedelta
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from .users import AdminDep
+from ..audit import write_audit
+from ..config import settings
+from ..database import get_db
+from ..models import AccessRole, CustomPage, CustomPageVersion, ShiftReport, ShiftRollcall, User
+from ..page_access import BUILTIN_PAGES, PERMISSIONS, STAFFING, lock_access
+from ..security import ROLES, current_user, custom_role_access
+
+
+def no_cache(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(tags=["page-builder"], dependencies=[Depends(no_cache)])
+Db = Annotated[Session, Depends(get_db)]
+Viewer = Annotated[User, Depends(current_user)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,47}$")]
+RoleCode = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,15}$")]
+
+
+class RoleSettings(BaseModel):
+    title: Title
+    permissions: list[Literal["staffing.summary"]] = Field(default_factory=list, max_length=1)
+    page_modes: dict[str, Literal["closed", "link", "menu"]] = Field(default_factory=dict)
+
+
+class RoleCreate(RoleSettings):
+    code: RoleCode
+
+
+class RoleEdit(RoleSettings):
+    revision: int = Field(ge=1)
+
+
+class BlockBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title
+
+
+class TextBlock(BlockBase):
+    type: Literal["text"]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class LinkBlock(BlockBase):
+    type: Literal["link"]
+    target: str
+
+
+class StaffingBlock(BlockBase):
+    type: Literal["staffing-kpi", "staffing-table"]
+
+
+Block = Annotated[TextBlock | LinkBlock | StaffingBlock, Field(discriminator="type")]
+
+
+class PageContent(BaseModel):
+    title: Title
+    blocks: list[Block] = Field(max_length=20)
+
+
+class PageCreate(PageContent):
+    slug: Slug
+
+
+class PageEdit(PageContent):
+    revision: int = Field(ge=1)
+
+
+class PageAction(BaseModel):
+    revision: int = Field(ge=1)
+    version: int | None = Field(default=None, ge=1)
+
+
+def get_page(db, slug):
+    row = db.get(CustomPage, slug)
+    if row is None:
+        raise HTTPException(404, "Страница не найдена")
+    return row
+
+
+def check_revision(row, revision):
+    if row.revision != revision:
+        raise HTTPException(409, "Настройки изменились. Обновите страницу и повторите действие")
+
+
+def role_settings(db, payload, code):
+    data = payload.model_dump(include={"title", "permissions", "page_modes"})
+    keys = data["page_modes"].keys()
+    if code not in ROLES and keys & BUILTIN_PAGES.keys():
+        raise HTTPException(422, "Штатные страницы сохраняют существующие ограничения")
+    custom = {key[7:] for key in keys if key.startswith("custom:")}
+    found = set(db.scalars(select(CustomPage.slug).where(CustomPage.slug.in_(custom)))) if custom else set()
+    if keys - (BUILTIN_PAGES.keys() | {f"custom:{slug}" for slug in found}):
+        raise HTTPException(422, "Неизвестная страница")
+    return data
+
+
+def role_dict(row):
+    return {"code": row.code, "title": row.title, "permissions": row.permissions,
+            "page_modes": row.page_modes, "revision": row.revision, "builtin": row.code in ROLES}
+
+
+@router.get("/admin/access/roles")
+def list_roles(db: Db, admin: AdminDep):
+    counts = dict(db.execute(select(User.role, func.count()).group_by(User.role)).all())
+    return {
+        "roles": [{**role_dict(row), "users": counts.get(row.code, 0)}
+                  for row in db.scalars(select(AccessRole).order_by(AccessRole.title))],
+        "permissions": PERMISSIONS,
+        "pages": {
+            **BUILTIN_PAGES,
+            **{f"custom:{row.slug}": row.draft["title"] for row in db.scalars(select(CustomPage))},
+        },
+    }
+
+
+@router.post("/admin/access/roles", status_code=201)
+def create_role(payload: RoleCreate, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    if db.get(AccessRole, payload.code):
+        raise HTTPException(409, "Код роли уже используется")
+    row = AccessRole(code=payload.code, **role_settings(db, payload, payload.code))
+    db.add(row)
+    db.flush()
+    write_audit(db, action="access_role_create", user=admin, request=request, entity="access_role",
+                entity_id=row.code, detail={"new": role_dict(row)}, commit=False)
+    db.commit()
+    return role_dict(row)
+
+
+@router.put("/admin/access/roles/{code}")
+def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    row = db.get(AccessRole, code)
+    if row is None:
+        raise HTTPException(404, "Роль не найдена")
+    check_revision(row, payload.revision)
+    old = role_dict(row)
+    for attr, value in role_settings(db, payload, code).items():
+        setattr(row, attr, value)
+    row.revision += 1
+    write_audit(db, action="access_role_update", user=admin, request=request, entity="access_role",
+                entity_id=row.code, detail={"old": old, "new": role_dict(row)}, commit=False)
+    db.commit()
+    return role_dict(row)
+
+
+def page_content(payload):
+    for block in payload.blocks:
+        if isinstance(block, LinkBlock) and block.target not in BUILTIN_PAGES:
+            raise HTTPException(422, "Ссылка должна вести на штатный экран")
+    return payload.model_dump(include={"title", "blocks"})
+
+
+def draft_dict(row):
+    return {"slug": row.slug, "draft": row.draft, "revision": row.revision,
+            "published": row.published}
+
+
+@router.get("/admin/pages")
+def admin_pages(db: Db, admin: AdminDep):
+    return {"pages": [draft_dict(row) for row in db.scalars(select(CustomPage).order_by(CustomPage.slug))],
+            "links": BUILTIN_PAGES}
+
+
+@router.get("/admin/pages/{slug}/history")
+def history(slug: Slug, db: Db, admin: AdminDep):
+    get_page(db, slug)
+    rows = db.scalars(select(CustomPageVersion).where(CustomPageVersion.slug == slug)
+                      .order_by(CustomPageVersion.number.desc()).limit(50))
+    return [{"number": row.number, "content": row.content, "author_id": row.author_id,
+             "created_at": row.created_at} for row in rows]
+
+
+@router.post("/admin/pages", status_code=201)
+def create_page(payload: PageCreate, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    if db.get(CustomPage, payload.slug):
+        raise HTTPException(409, "Адрес страницы уже используется")
+    row = CustomPage(slug=payload.slug, draft=page_content(payload))
+    db.add(row)
+    write_audit(db, action="page_create", user=admin, request=request, entity="custom_page",
+                entity_id=row.slug, commit=False)
+    db.commit()
+    return draft_dict(row)
+
+
+@router.put("/admin/pages/{slug}")
+def edit_page(slug: Slug, payload: PageEdit, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    row = get_page(db, slug)
+    check_revision(row, payload.revision)
+    row.draft = page_content(payload)
+    row.revision += 1
+    write_audit(db, action="page_draft_update", user=admin, request=request, entity="custom_page",
+                entity_id=slug, detail={"revision": row.revision}, commit=False)
+    db.commit()
+    return draft_dict(row)
+
+
+@router.post("/admin/pages/{slug}/publication")
+def publish_page(slug: Slug, payload: PageAction, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    row = get_page(db, slug)
+    check_revision(row, payload.revision)
+    source = None
+    if payload.version is not None:
+        source = db.get(CustomPageVersion, (slug, payload.version))
+        if source is None:
+            raise HTTPException(404, "Версия не найдена")
+    content = page_content(PageContent.model_validate(source.content if source else row.draft))
+    if not content["blocks"]:
+        raise HTTPException(422, "Добавьте хотя бы один блок")
+    row.revision += 1
+    row.published = row.revision
+    db.add(CustomPageVersion(slug=slug, number=row.published, content=content, author_id=admin.id))
+    write_audit(db, action="page_restore" if source else "page_publish", user=admin, request=request,
+                entity="custom_page", entity_id=slug,
+                detail={"version": row.published, "restored_from": payload.version}, commit=False)
+    db.commit()
+    return draft_dict(row)
+
+
+@router.delete("/admin/pages/{slug}/publication")
+def unpublish_page(slug: Slug, revision: int, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    row = get_page(db, slug)
+    check_revision(row, revision)
+    old = row.published
+    row.published = None
+    row.revision += 1
+    write_audit(db, action="page_unpublish", user=admin, request=request, entity="custom_page",
+                entity_id=slug, detail={"version": old}, commit=False)
+    db.commit()
+    return draft_dict(row)
+
+
+def published_page(db, role, slug):
+    if role is None or role.page_modes.get(f"custom:{slug}") not in ("link", "menu"):
+        return None
+    page = db.get(CustomPage, slug)
+    if page is None or page.published is None:
+        return None
+    version = db.get(CustomPageVersion, (slug, page.published))
+    if version and any(b["type"].startswith("staffing-") for b in version.content["blocks"]):
+        if STAFFING not in role.permissions:
+            return None
+    return version
+
+
+@router.get("/access/context")
+@custom_role_access
+def context(db: Db, user: Viewer):
+    role = db.get(AccessRole, user.role)
+    rules = role.page_modes if role else {}
+    pages = []
+    for key, mode in rules.items():
+        if key.startswith("custom:") and mode == "menu":
+            slug = key[7:]
+            if version := published_page(db, role, slug):
+                pages.append({"slug": slug, "title": version.content["title"]})
+    return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
+            "labels": {key: BUILTIN_PAGES[key] for key in BUILTIN_PAGES if rules.get(key) == "menu"},
+            "pages": sorted(pages, key=lambda item: item["title"])}
+
+
+def staffing_summary(db, day):
+    if day == date.min:
+        raise HTTPException(422, "Для выбранной даты нет предыдущего дня")
+    night = day - timedelta(days=1)
+    rows = db.execute(
+        select(ShiftReport.shift, func.count(func.distinct(ShiftReport.id)), func.count(ShiftRollcall.id))
+        .outerjoin(ShiftRollcall, and_(ShiftRollcall.report_id == ShiftReport.id,
+                                     ShiftRollcall.present.is_(True)))
+        .where(ShiftReport.rollcall_at.is_not(None),
+               or_(and_(ShiftReport.report_date == day, ShiftReport.shift == "day"),
+                   and_(ShiftReport.report_date == night, ShiftReport.shift == "night")))
+        .group_by(ShiftReport.shift)
+    )
+    shifts = {shift: {"date": d.isoformat(), "people": 0, "submitted": 0}
+              for shift, d in (("day", day), ("night", night))}
+    for shift, reports, people in rows:
+        shifts[shift].update(people=people, submitted=reports)
+    return shifts
+
+
+@router.get("/pages/{slug}")
+@custom_role_access
+def view_page(slug: Slug, db: Db, user: Viewer, on_date: date | None = None):
+    version = published_page(db, db.get(AccessRole, user.role), slug)
+    if version is None:
+        raise HTTPException(404, "Страница недоступна или не опубликована")
+    data = {"content": version.content, "version": version.number}
+    if any(b["type"].startswith("staffing-") for b in version.content["blocks"]):
+        day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
+        data["staffing"] = staffing_summary(db, day)
+    return data

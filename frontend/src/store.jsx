@@ -4,6 +4,7 @@ import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
 import { auth, get, patch, post } from './api';
+import { BUILTIN_ROLE_CODES } from './pageAccess';
 import { queueCount, onQueueChange } from './offline/queue';
 
 const SessionCtx = createContext(null);
@@ -22,6 +23,11 @@ export function AppProvider({ children }) {
   const [user, setUser] = useState(() => auth.user);
   const [token, setToken] = useState(() => auth.token);
   const [booting, setBooting] = useState(() => !!auth.token);
+  const [accessState, setAccessState] = useState(null);
+  const [accessRevision, setAccessRevision] = useState(0);
+  const refreshAccess = useCallback(() => setAccessRevision((n) => n + 1), []);
+  const access = accessState?.token === token ? accessState.access : null;
+  const builtin = BUILTIN_ROLE_CODES.includes(user?.role);
   const [toasts, setToasts] = useState([]);
   const [queue, setQueue] = useState(0);
   const [ping, setPing] = useState(null);
@@ -87,9 +93,10 @@ export function AppProvider({ children }) {
   const login = useCallback(async (username, password) => {
     const data = await post('/api/auth/login', { username, password, language: loginLanguage.current || undefined });
     loginLanguage.current = null;
-    auth.save(data.access_token, data.user);
+    const signedIn = { ...data.user, role_title: data.role_title, landing: data.landing };
+    auth.save(data.access_token, signedIn);
     setToken(data.access_token);
-    setUser(data.user);
+    setUser(signedIn);
     if (data.user.language) setLangState(data.user.language);
     if (data.user.theme) setThemeState(data.user.theme);
     if (data.user.ui_mode) setUiModeState(data.user.ui_mode);
@@ -129,6 +136,28 @@ export function AppProvider({ children }) {
     return () => { alive = false; };
   }, [token]);
 
+  useEffect(() => {
+    if (!token || !user || user.must_change_password) return undefined;
+    let alive = true;
+    let inFlight = false;
+    const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const next = await get('/api/access/context');
+        if (alive) setAccessState({ token, access: next });
+      } catch {
+        if (alive) setAccessState((previous) =>
+          previous?.token === token ? { token, access: previous.access && { ...previous.access, pages: [] } }
+            : { token, access: null });
+      } finally { inFlight = false; }
+    };
+    load();
+    const timer = setInterval(load, 15000);
+    window.addEventListener('focus', load);
+    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', load); };
+  }, [token, user?.id, user?.must_change_password, accessRevision]);
+
   const [meta, setMeta] = useState(null);
 
   /* /api/health — без авторизации: что за стенд, есть ли демо-данные */
@@ -138,12 +167,13 @@ export function AppProvider({ children }) {
 
   /* /api/meta — состав объекта после входа */
   useEffect(() => {
-    if (!token) { setMeta(null); return; }
+    if (!token || !builtin) { setMeta(null); return; }
     get('/api/meta').then((m) => setMeta(m)).catch(() => {});
-  }, [token]);
+  }, [token, builtin]);
 
+  const accessLoading = !!(token && user && !user.must_change_password && accessState?.token !== token);
   const session = useMemo(() => ({
-    user, token, booting, ping, meta, role: (user && user.role) || null,
+    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, builtin, role: (user && user.role) || null,
     login, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
@@ -155,7 +185,7 @@ export function AppProvider({ children }) {
       admin: (user && user.role) === 'admin',
       foreman: (user && user.role) === 'foreman',
     },
-  }), [user, token, booting, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 from ..audit import write_audit
 from ..database import get_db
 from ..deps import full_user, get_or_404
-from ..models import AuditLog, User
+from ..models import AccessRole, AuditLog, User
+from ..page_access import ensure_admin_remains, lock_access, role_title, validate_role
 from ..schemas import ResetPasswordIn, UserIn, UserPatch
 from ..security import ADMIN, FOREMAN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
 from ..security import require_roles
@@ -27,9 +28,9 @@ DbDep = Annotated[Session, Depends(get_db)]
 AdminDep = Annotated[User, Depends(require_roles(ADMIN))]
 
 
-def _with_titles(u: User) -> dict:
+def _with_titles(db: Session, u: User) -> dict:
     d = full_user(u)
-    d["role_title"] = ROLE_TITLES.get(u.role, u.role)
+    d["role_title"] = role_title(db, u.role, ROLE_TITLES.get(u.role, u.role))
     return d
 
 
@@ -46,12 +47,14 @@ def list_users(db: DbDep, admin: AdminDep, role: str | None = None, active: bool
         s = search.strip().lower()
         items = [u for u in items
                  if s in u.full_name.lower() or s in u.username.lower() or s in (u.code or "").lower()]
-    return {"items": [_with_titles(u) for u in items], "count": len(items),
-            "roles": [{"id": k, "title": v} for k, v in ROLE_TITLES.items()]}
+    return {"items": [_with_titles(db, u) for u in items], "count": len(items),
+            "roles": [{"id": role.code, "title": role.title}
+                      for role in db.scalars(select(AccessRole).order_by(AccessRole.title))]}
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
 def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
+    validate_role(db, payload.role)
     username = payload.username.strip().lower()
     if db.scalar(select(User).where(User.username == username)):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Логин «{username}» уже занят")
@@ -77,13 +80,19 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
     db.refresh(u)
     write_audit(db, action="user_create", user=admin, request=request, entity="user",
                 entity_id=u.id, detail={"username": u.username, "role": u.role})
-    return _with_titles(u)
+    return _with_titles(db, u)
 
 
 @router.patch("/users/{uid}")
 def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin: AdminDep):
+    lock_access(db, admin)
     u = get_or_404(db, User, uid, "Пользователь")
     data = payload.model_dump(exclude_unset=True)
+    if "role" in data:
+        validate_role(db, data["role"])
+    if "is_active" in data and data["is_active"] is None:
+        raise HTTPException(422, "Укажите состояние учётной записи")
+    ensure_admin_remains(db, u, role=data.get("role", u.role), active=data.get("is_active", u.is_active))
     if (data.get("role") or u.role) == FOREMAN:
         data["ui_mode"] = "simple"
     if data.get("code"):
@@ -95,25 +104,26 @@ def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin:
         if getattr(u, k) != v:
             changed[k] = {"old": getattr(u, k), "new": v}
             setattr(u, k, v)
-    if data.get("is_active") is False:
+    if data.get("is_active") is False or "role" in changed:
         revoke_user_tokens(db, u.id)
-    # отключение учётной записи вместо удаления
-    db.commit()
     write_audit(db, action="user_update", user=admin, request=request, entity="user",
-                entity_id=u.id, detail=changed)
-    return _with_titles(u)
+                entity_id=u.id, detail=changed, commit=False)
+    db.commit()
+    return _with_titles(db, u)
 
 
 @router.post("/users/{uid}/deactivate")
 def deactivate_user(uid: int, request: Request, db: DbDep, admin: AdminDep):
+    lock_access(db, admin)
     u = get_or_404(db, User, uid, "Пользователь")
     if u.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Нельзя отключить собственную учётную запись")
+    ensure_admin_remains(db, u, role=u.role, active=False)
     u.is_active = False
     revoke_user_tokens(db, u.id)
     db.commit()
     write_audit(db, action="user_deactivate", user=admin, request=request, entity="user", entity_id=u.id)
-    return _with_titles(u)
+    return _with_titles(db, u)
 
 
 @router.post("/users/{uid}/activate")
@@ -122,7 +132,7 @@ def activate_user(uid: int, request: Request, db: DbDep, admin: AdminDep):
     u.is_active = True
     db.commit()
     write_audit(db, action="user_activate", user=admin, request=request, entity="user", entity_id=u.id)
-    return _with_titles(u)
+    return _with_titles(db, u)
 
 
 @router.post("/users/{uid}/reset-password")
@@ -133,7 +143,7 @@ def reset_password(uid: int, payload: ResetPasswordIn, request: Request, db: DbD
     revoke_user_tokens(db, u.id)
     db.commit()
     write_audit(db, action="password_reset", user=admin, request=request, entity="user", entity_id=u.id)
-    return {"ok": True, "user": _with_titles(u)}
+    return {"ok": True, "user": _with_titles(db, u)}
 
 
 @router.post("/users/{uid}/auto-code")
@@ -150,7 +160,7 @@ def auto_code(uid: int, request: Request, db: DbDep, admin: AdminDep):
     db.commit()
     write_audit(db, action="user_auto_code", user=admin, request=request, entity="user",
                 entity_id=u.id, detail={"code": code})
-    return _with_titles(u)
+    return _with_titles(db, u)
 
 
 # --------------------------------------------------------------------------- #

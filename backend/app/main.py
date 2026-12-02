@@ -35,7 +35,9 @@ FRONTEND_DIST = Path(settings.frontend_dist)
 def _bootstrap() -> dict:
     """Первый старт: создание схемы и наполнение базы (в т.ч. демо-сид)."""
     init_db()
-    from .models import ShopRecord, User, Worker
+    from .models import AccessRole, ShopRecord, User, Worker
+    from .page_access import staff_grants
+    from .security import ROLE_TITLES
     from .seed import seed_all
 
     with SessionLocal() as db:
@@ -47,6 +49,9 @@ def _bootstrap() -> dict:
         db.commit()
         lock_catalog(db)
         bind_rows(db)
+        for code, title in ROLE_TITLES.items():
+            if db.get(AccessRole, code) is None:
+                db.add(AccessRole(code=code, title=title, permissions=staff_grants(code), page_modes={}))
         db.commit()
         if users == 0 or workers == 0 or shop == 0:
             return seed_all(db)
@@ -173,6 +178,7 @@ from .routers import (  # noqa: E402
     photos,
     rebar,
     refs,
+    page_builder,
     report_center_router,
     reports,
     shop,
@@ -184,6 +190,7 @@ from .routers import (  # noqa: E402
 
 api.include_router(auth.router, prefix="/auth")
 api.include_router(users_router.router)
+api.include_router(page_builder.router)
 api.include_router(dashboard.router)
 api.include_router(structure.router)
 api.include_router(work_places.router)

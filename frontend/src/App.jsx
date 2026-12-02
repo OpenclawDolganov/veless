@@ -34,24 +34,24 @@ import Audit from './pages/Audit';
 import Phase2 from './pages/Phase2';
 import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
+import AccessRoles from './pages/AccessRoles';
+import { CustomPageIndex, CustomPageView, PageBuilder } from './pages/CustomPages';
+import { canOpenBuiltin } from './pageAccess';
 
-export function Require({ roles, children }) {
+export function Require({ admin, configurable, children }) {
   const app = useApp();
   const loc = useLocation();
   if (!app.user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
-  if (roles && !roles.includes(app.role)) {
+  if (admin ? app.role !== "admin"
+    : !configurable && !canOpenBuiltin(app.role, app.access?.page_modes, loc.pathname)) {
     return (
       <Notice kind="err" title="403 · Доступ запрещён">
-        Раздел доступен ролям: {roles.join(', ')}. Ваша роль — {app.user.role_title || app.role}.
+        Раздел недоступен для вашей роли.
       </Notice>
     );
   }
   return children;
 }
-
-const OFFICE = ['engineer', 'manager', 'admin'];
-const ADMIN = ['admin'];
-const EDIT = ['engineer', 'admin'];
 
 /* Принудительная смена пароля при первом входе (bootstrap-админ DEMO_USERS=0):
  * модальное окно нельзя закрыть, пока пароль не изменён. */
@@ -104,7 +104,11 @@ function Shell() {
   if (app.booting) {
     return <div className="boot"><span className="spinner" /> Загрузка профиля…</div>;
   }
-  const landing = (app.user && app.user.landing) || (app.role === 'foreman' ? '/daily-report' : '/dashboard');
+  const preferred = app.user?.landing || (app.role === 'foreman' ? '/daily-report' : '/dashboard');
+  const hasPages = !!app.access?.pages?.length;
+  const landing = !app.builtin && hasPages ? '/pages'
+    : canOpenBuiltin(app.role, app.access?.page_modes, preferred) ? preferred
+      : hasPages ? '/pages' : '/profile';
   return (
     <I18nProvider lang={app.lang} onLangChange={app.setLang}>
       <Routes>
@@ -118,22 +122,26 @@ function Shell() {
           <Route path="/reports/:rid" element={<Require><ReportDetail /></Require>} />
           <Route path="/facts" element={<Require><FactsJournal /></Require>} />
           <Route path="/facts/:fid" element={<Require><FactDetail /></Require>} />
-          <Route path="/shop/my-day" element={<Require roles={['foreman', 'admin']}><ShopMyDay /></Require>} />
-          <Route path="/dashboard" element={<Require roles={OFFICE}><Dashboard /></Require>} />
-          <Route path="/progress" element={<Require roles={OFFICE}><Progress /></Require>} />
-          <Route path="/headcount" element={<Require roles={OFFICE}><Headcount /></Require>} />
-          <Route path="/daily-headcount" element={<Require roles={OFFICE}><DailyHeadcount /></Require>} />
-          <Route path="/timesheet" element={<Require roles={OFFICE}><WorkersTimesheet /></Require>} />
+          <Route path="/shop/my-day" element={<Require><ShopMyDay /></Require>} />
+          <Route path="/dashboard" element={<Require><Dashboard /></Require>} />
+          <Route path="/progress" element={<Require><Progress /></Require>} />
+          <Route path="/headcount" element={<Require><Headcount /></Require>} />
+          <Route path="/daily-headcount" element={<Require><DailyHeadcount /></Require>} />
+          <Route path="/timesheet" element={<Require><WorkersTimesheet /></Require>} />
           <Route path="/structure" element={<Require><Structure /></Require>} />
           <Route path="/work-places" element={<Navigate to="/structure" replace />} />
-          <Route path="/concrete" element={<Require roles={OFFICE}><Concrete /></Require>} />
-          <Route path="/rebar" element={<Require roles={OFFICE}><Rebar /></Require>} />
-          <Route path="/reports-center" element={<Require roles={OFFICE}><ReportsCenter /></Require>} />
-          <Route path="/refs" element={<Require roles={EDIT}><Refs /></Require>} />
-          <Route path="/import" element={<Require roles={EDIT}><ImportExcel /></Require>} />
-          <Route path="/users" element={<Require roles={ADMIN}><Users /></Require>} />
-          <Route path="/audit" element={<Require roles={ADMIN}><Audit /></Require>} />
-          <Route path="/phase2" element={<Require roles={OFFICE}><Phase2 /></Require>} />
+          <Route path="/concrete" element={<Require><Concrete /></Require>} />
+          <Route path="/rebar" element={<Require><Rebar /></Require>} />
+          <Route path="/reports-center" element={<Require><ReportsCenter /></Require>} />
+          <Route path="/refs" element={<Require><Refs /></Require>} />
+          <Route path="/import" element={<Require><ImportExcel /></Require>} />
+          <Route path="/users" element={<Require><Users /></Require>} />
+          <Route path="/audit" element={<Require><Audit /></Require>} />
+          <Route path="/phase2" element={<Require><Phase2 /></Require>} />
+          <Route path="/admin/access" element={<Require admin><AccessRoles /></Require>} />
+          <Route path="/admin/pages" element={<Require admin><PageBuilder /></Require>} />
+          <Route path="/pages" element={<Require configurable><CustomPageIndex /></Require>} />
+          <Route path="/pages/:slug" element={<Require configurable><CustomPageView /></Require>} />
           <Route path="/profile" element={<Require><Profile /></Require>} />
           <Route path="*" element={<NotFound />} />
         </Route>
