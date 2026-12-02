@@ -275,6 +275,24 @@ def body(s: Suite) -> None:
     s.eq("подбор позиций без токена — 401",
          s.client().get("/api/rebar/shop/positions-search").status_code, 401)
 
+    catalog = shop.get("/api/rebar/shop/position-catalog").raise_for_status().json()["albums"]
+    album = next(a for a in catalog if a["id"] == ps["items"][0]["album_id"])
+    s.eq("Место альбома в каталоге совпадает с местом позиции", album["section_id"], ps["items"][0]["section_id"])
+    s.check("Каталог содержит путь места выполнения работ",
+            bool(album["work_place_path"]) and ps["items"][0]["work_place_path"].startswith(album["work_place_path"]))
+    construct = ps["items"][0]["construct"] or ""
+    s.check("Каталог содержит конструкцию выбранного альбома", construct in album["constructs"])
+    scope = {"album_id": album["id"], "limit": 200}
+    scope.update({"construct": construct} if construct else {"without_construct": True})
+    scoped = shop.get("/api/rebar/shop/positions-search", params=scope).raise_for_status().json()["items"]
+    s.check("Подбор не возвращает позиции других альбомов или конструкций",
+            any(x["id"] == pid for x in scoped)
+            and all(x["album_id"] == album["id"] and (x["construct"] or "") == construct for x in scoped))
+    filtered = shop.get("/api/rebar/shop/positions-search",
+                        params={**scope, "q": "несуществующая позиция 999999"}).raise_for_status().json()
+    s.eq("Поиск по позиции учитывает текст внутри конструкции", filtered["items"], [])
+    s.status("Каталог подбора без токена закрыт", s.client().get("/api/rebar/shop/position-catalog"), 401)
+
     # ------------------------------------------------------------------ #
     s.section("ручной ввод выпуска цеха и авто-факт")
     day = today()
@@ -304,6 +322,12 @@ def body(s: Suite) -> None:
     s.eq("запись привязана к позиции", n1["linked"], True)
     s.eq("шифр альбома взят из позиции", n1["album_code"], pos_full["album_code"])
     s.eq("позиция свода в записи", n1["position_id"], pid)
+    s.eq("Место записи соответствует ветке альбома", n1["work_place_path"], pos_full["work_place_path"])
+    for location_param, location_id in (("section_id", album["section_id"]), ("album_id", album["id"])):
+        records = eng.get("/api/rebar/shop/records", params={
+            "date_from": day.isoformat(), "date_to": day.isoformat(), location_param: location_id,
+        }).raise_for_status().json()["items"]
+        s.check(f"Запись находится в журнале по фильтру {location_param}", any(x["id"] == rid for x in records))
     s.eq("автор — мастер цеха", n1["created_by"],
          shop.get("/api/auth/me").json()["full_name"])
     s.check("в записи краткие данные позиции", bool(n1["position"])

@@ -108,6 +108,8 @@ function Shell() {
   if (app.booting) {
     return <div className="boot"><span className="spinner" /> Загрузка профиля…</div>;
   }
+  const shopWorkflow = app.role === 'reinforcement' && app.can.foreman
+    && ['/daily-report', '/shop/my-day'].every((path) => canOpenPage(app.role, app.access?.page_modes, path));
   const preferred = app.user?.landing || (app.can.foreman ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;
   const landing = app.access?.landing || (canOpenPage(app.role, app.access?.page_modes, preferred) ? preferred
@@ -120,12 +122,12 @@ function Shell() {
           : <Login />)} />
         <Route element={app.token ? <Layout /> : <Navigate to="/login" replace />}>
           <Route path="/" element={<Navigate to={landing} replace />} />
-          <Route path="/daily-report" element={<Require><DailyReport /></Require>} />
+          <Route path="/daily-report" element={<Require><DailyReport shopWorkflow={shopWorkflow} /></Require>} />
           <Route path="/reports" element={<Require><ReportsList /></Require>} />
           <Route path="/reports/:rid" element={<Require><ReportDetail /></Require>} />
           <Route path="/facts" element={<Require><FactsJournal /></Require>} />
           <Route path="/facts/:fid" element={<Require><FactDetail /></Require>} />
-          <Route path="/shop/my-day" element={<Require><ShopMyDay /></Require>} />
+          <Route path="/shop/my-day" element={<Require>{shopWorkflow ? <DailyReport shopWorkflow /> : <ShopMyDay />}</Require>} />
           <Route path="/dashboard" element={<Require><Dashboard /></Require>} />
           <Route path="/progress" element={<Require><Progress /></Require>} />
           <Route path="/headcount" element={<Require><Headcount /></Require>} />

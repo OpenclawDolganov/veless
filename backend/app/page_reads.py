@@ -89,7 +89,9 @@ def has_foreman_operation(rules, request, path):
         if method == "GET" and path in FOREMAN_REPORT_SUPPORT:
             return True
     if rules.get("/shop/my-day") == "menu" or rules.get("/rebar") == "menu":
-        if path in FOREMAN_SHOP_EDITS.get(method, ()) or (method == "GET" and path == "/rebar/shop/positions-search"):
+        if path in FOREMAN_SHOP_EDITS.get(method, ()) or (method == "GET" and path in (
+            "/rebar/shop/positions-search", "/rebar/shop/position-catalog",
+        )):
             return True
     if rules.get("/facts") == "menu":
         return (method == "POST" and path == "/facts") or (

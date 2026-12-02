@@ -12,16 +12,21 @@ import {
 } from '../components/ui';
 
 export default function ShopMyDay() {
-  const app = useApp();
-  const { toast } = useToast();
   const [date, setDate] = useState(todayIso());
+  return <ShopDayPanel date={date} setDate={setDate} />;
+}
+
+export function ShopDayPanel({ date, setDate, shift, onChanged }) {
+  const { toast } = useToast();
   const [form, setForm] = useState(null);
-  const { can } = useApp();
+  const { can, role } = useApp();
   const { data, loading, error, reload } = useLoad(() => get('/api/rebar/shop/my-day', { on_date: date }), [date]);
+
+  const afterChange = onChanged || reload;
 
   const remove = async (id) => {
     if (!window.confirm('Удалить запись? Изготовленный вес будет пересчитан.')) return;
-    try { await del(`/api/rebar/shop/records/${id}`); toast('Запись удалена', 'ok'); reload(); }
+    try { await del(`/api/rebar/shop/records/${id}`); toast('Запись удалена', 'ok'); afterChange(); }
     catch (e) { toast(errText(e), 'err', 8000); }
   };
 
@@ -34,14 +39,14 @@ export default function ShopMyDay() {
       <PageHeader title="Цех: мой день" subtitle={`Выпуск арматурных изделий · ${data.date}`}
         right={(
           <>
-            <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
+            {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
             <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
             <Btn kind="ghost" icon="⬇" onClick={() => download('/api/rebar/shop/progress.xlsx', {}, 'progress-ceh.xlsx')
               .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>
               Прогресс цеха (XLSX)
             </Btn>
             {(can.admin || can.foreman) && !data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
-            <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>
+            {setDate && <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>}
           </>
         )} />
 
@@ -61,7 +66,8 @@ export default function ShopMyDay() {
       <Card title={`Записи журнала за ${data.date}`}
         right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
         <Table compact rows={data.records} empty="Записей за этот день нет" columns={[
-          { key: 'album_code', title: 'Альбом' },
+          { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || '—' },
+          { key: 'album_code', title: 'Альбом РД' },
           { key: 'construct', title: 'Конструкция' },
           { key: 'element', title: 'Элемент' },
           { key: 'position_no', title: 'Поз.' },
@@ -89,39 +95,68 @@ export default function ShopMyDay() {
       </Card>
 
       {form && (
-        <RecordForm open item={form.item} date={date} onClose={() => setForm(null)}
-          onSaved={() => { setForm(null); reload(); }} />
+        <RecordForm open item={form.item} date={date} shift={shift} requirePlace={role === 'reinforcement'} onClose={() => setForm(null)}
+          onSaved={() => { setForm(null); afterChange(); }} />
       )}
     </div>
   );
 }
 
-function RecordForm({ open, onClose, onSaved, item, date }) {
+const positionLabel = (p) => [p.position_no, p.element, p.diameter && `Ø${p.diameter}`, p.grade]
+  .filter(Boolean).join(' · ') || 'Позиция без обозначения';
+
+function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace }) {
   const { toast } = useToast();
+  const [placeId, setPlaceId] = useState(String(item?.position?.section_id ?? ''));
+  const [albumId, setAlbumId] = useState(String(item?.position?.album_id ?? ''));
+  const [construct, setConstruct] = useState(item?.position?.album_id ? JSON.stringify(item.position.construct || '') : '');
   const [q, setQ] = useState('');
-  const [found, setFound] = useState([]);
+  const [selected, setSelected] = useState(item?.position || null);
+  const [search, setSearch] = useState({ items: [] });
+  const [saving, setSaving] = useState(false);
+  const catalog = useLoad(() => get('/api/rebar/shop/position-catalog'));
+  const albums = catalog.data?.albums || [];
+  const places = Array.from(new Map(albums.filter((a) => a.section_id && a.work_place_path)
+    .map((a) => [String(a.section_id), a.work_place_path])).entries())
+    .map(([id, title]) => ({ id, title })).sort((a, b) => a.title.localeCompare(b.title, 'ru'));
+  const album = albums.find((a) => String(a.id) === albumId);
+  const placeMatches = !requirePlace || (!!placeId && String(album?.section_id) === placeId);
+  const hasScope = !!album && placeMatches && !!construct;
   const [f, setF] = useState({
-    position_id: (item && item.position_id) || '', record_date: (item && item.record_date) || date,
-    count: (item && item.count) || '', length: item ? (item.length ?? '') : '',
-    weight_per_meter: item ? (item.weight_per_meter ?? '') : '', brigade: (item && item.brigade) || '',
-    shift: (item && item.shift) || 'day', note: (item && item.note) || '',
+    record_date: item?.record_date || date,
+    count: item?.count || '', length: item?.length ?? '',
+    weight_per_meter: item?.weight_per_meter ?? '', brigade: item?.brigade || '',
+    shift: item?.shift || shift || 'day', note: item?.note || '',
   });
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
 
+  const clearPosition = () => {
+    setSelected(null);
+    setSearch({ items: [] });
+    setF((p) => ({ ...p, length: '', weight_per_meter: '' }));
+  };
+
   useEffect(() => {
-    if (q.trim().length < 2) { setFound([]); return undefined; }
+    if (!hasScope || selected) return undefined;
+    let current = true;
+    setSearch({ items: [], loading: true });
     const id = setTimeout(() => {
-      get('/api/rebar/shop/positions-search', { q: q.trim(), limit: 15 })
-        .then((d) => setFound(d.items || [])).catch(() => setFound([]));
-    }, 280);
-    return () => clearTimeout(id);
-  }, [q]);
+      const name = JSON.parse(construct);
+      get('/api/rebar/shop/positions-search', {
+        album_id: albumId, construct: name, without_construct: name ? undefined : true, q: q.trim(), limit: 15,
+      }).then((d) => { if (current) setSearch({ items: d.items }); })
+        .catch((error) => { if (current) setSearch({ items: [], error }); });
+    }, q ? 280 : 0);
+    return () => { current = false; clearTimeout(id); };
+  }, [hasScope, albumId, construct, q, selected]);
 
   const weight = Number(f.count || 0) * Number(f.length || 0) * Number(f.weight_per_meter || 0);
 
   const save = async () => {
+    if (!selected || !placeMatches || saving) return;
+    setSaving(true);
     const body = {
-      record_date: f.record_date, position_id: Number(f.position_id), count: Number(f.count || 0),
+      record_date: f.record_date, position_id: selected.id, count: Number(f.count || 0),
       length: f.length === '' ? null : Number(f.length),
       weight_per_meter: f.weight_per_meter === '' ? null : Number(f.weight_per_meter),
       brigade: f.brigade.trim() || null, shift: f.shift || null, note: f.note.trim() || null,
@@ -131,7 +166,7 @@ function RecordForm({ open, onClose, onSaved, item, date }) {
       else await post('/api/rebar/shop/records', { ...body, client_uid: uid() });
       toast(item ? 'Запись обновлена' : 'Запись добавлена — работа в отчёте обновлена', 'ok');
       onSaved();
-    } catch (e) { toast(errText(e), 'err', 8000); }
+    } catch (e) { toast(errText(e), 'err', 8000); } finally { setSaving(false); }
   };
 
   return (
@@ -139,42 +174,63 @@ function RecordForm({ open, onClose, onSaved, item, date }) {
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!f.position_id || !Number(f.count)} onClick={save}>Сохранить</Btn>
+          <Btn kind="primary" busy={saving} disabled={!selected || !placeMatches || !(Number(f.count) > 0)} onClick={save}>Сохранить</Btn>
         </>
       )}>
-      <Field label="Поиск позиции свода (номер, Ø, шифр альбома)">
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Например: 188 или Ø14 КЖ-15.12" />
+      {catalog.error && <Notice kind="err">{errText(catalog.error)} <Btn sm onClick={catalog.reload}>Повторить</Btn></Notice>}
+      {requirePlace && <Field label="Место выполнения работ *">
+        <Select value={placeId} disabled={catalog.loading || !!catalog.error}
+          placeholder={catalog.loading ? 'Загрузка мест работ…' : 'Выберите место работ'}
+          options={places}
+          onChange={(e) => { setPlaceId(e.target.value); setAlbumId(''); setConstruct(''); setQ(''); clearPosition(); }} />
+      </Field>}
+      {requirePlace && !catalog.loading && !catalog.error && !places.length &&
+        <Notice kind="warn">В доступных позициях свода нет альбомов, привязанных к месту работ.</Notice>}
+      <div className="grid cols-2">
+        <Field label="Альбом РД *">
+          <Select value={albumId} disabled={catalog.loading || !!catalog.error || (requirePlace && !placeId)}
+            placeholder={catalog.loading ? 'Загрузка альбомов…' : 'Выберите альбом РД'}
+            options={albums.filter((a) => !requirePlace || String(a.section_id) === placeId).map((a) => ({ id: a.id, title: [a.code, a.name].filter(Boolean).join(' · ') }))}
+            onChange={(e) => { setAlbumId(e.target.value); setConstruct(''); setQ(''); clearPosition(); }} />
+        </Field>
+        <Field label="Конструкция *">
+          <Select value={construct} disabled={!album} placeholder="Выберите конструкцию"
+            options={(album?.constructs || []).map((name) => ({ id: JSON.stringify(name), title: name || 'Без обозначения' }))}
+            onChange={(e) => { setConstruct(e.target.value); setQ(''); clearPosition(); }} />
+        </Field>
+      </div>
+      <Field label="Позиция свода *">
+        <Input value={selected ? positionLabel(selected) : q} disabled={!hasScope}
+          placeholder={hasScope ? 'Введите номер или наименование позиции' : 'Сначала выберите альбом и конструкцию'}
+          onChange={(e) => { setQ(e.target.value); clearPosition(); }} />
       </Field>
-      {!!found.length && (
-        <Table compact rows={found} columns={[
-          { key: 'album_code', title: 'Альбом' },
-          { key: 'position_no', title: 'Поз.' },
-          { key: 'construct', title: 'Конструкция' },
-          { key: 'element', title: 'Элемент' },
-          { key: 'diameter', title: 'Ø', num: true },
-          { key: 'grade', title: 'Класс' },
-          { key: 'length', title: 'Длина', num: true },
-          { key: 'weight_per_meter', title: 'кг/м', num: true },
-          { key: 'act', title: '', render: (p) => (
-            <Btn sm onClick={() => {
-              setF((s) => ({ ...s, position_id: p.id, length: p.length, weight_per_meter: p.weight_per_meter }));
-              setFound([]); setQ('');
-            }}>Выбрать</Btn>
-          ) },
-        ]} />
+      {hasScope && !selected && (
+        search.loading ? <Loading /> : search.error ? <Notice kind="err">{errText(search.error)}</Notice> : (
+          <Table compact rows={search.items} empty="Позиции не найдены" columns={[
+            { key: 'position_no', title: 'Поз.' },
+            { key: 'element', title: 'Наименование' },
+            { key: 'diameter', title: 'Ø', num: true },
+            { key: 'grade', title: 'Класс' },
+            { key: 'length', title: 'Длина', num: true },
+            { key: 'weight_per_meter', title: 'кг/м', num: true },
+            { key: 'act', title: '', render: (p) => (
+              <Btn sm aria-label={`Выбрать: ${positionLabel(p)}`} onClick={() => {
+                setSelected(p);
+                setF((s) => ({ ...s, length: p.length ?? '', weight_per_meter: p.weight_per_meter ?? '' }));
+              }}>Выбрать</Btn>
+            ) },
+          ]} />
+        )
       )}
       <div className="grid cols-3">
-        <Field label="Позиция свода (ID) *">
-          <Input value={f.position_id} onChange={(e) => set('position_id', e.target.value)} />
-        </Field>
-        <Field label="Дата"><DateInput value={f.record_date} onChange={(e) => set('record_date', e.target.value)} /></Field>
+        <Field label="Дата"><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
         <Field label="Штук *"><Num value={f.count} min="0" onChange={(e) => set('count', e.target.value)} /></Field>
         <Field label="Длина, м"><Num value={f.length} onChange={(e) => set('length', e.target.value)} /></Field>
         <Field label="кг/м"><Num value={f.weight_per_meter} onChange={(e) => set('weight_per_meter', e.target.value)} /></Field>
         <Field label="Вес (расчёт сервера)"><Input value={`${nf(weight, 1)} кг`} disabled /></Field>
         <Field label="Бригада"><Input value={f.brigade} onChange={(e) => set('brigade', e.target.value)} placeholder="Цех-1" /></Field>
         <Field label="Смена">
-          <Select value={f.shift} onChange={(e) => set('shift', e.target.value)}
+          <Select value={f.shift} disabled={!!shift && !item} onChange={(e) => set('shift', e.target.value)}
             options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]} />
         </Field>
         <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>

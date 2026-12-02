@@ -587,16 +587,56 @@ def shop_verify(db: DbDep, admin=Depends(require_roles(ADMIN))):
     return verify_against_progress(db)
 
 
+def _shop_positions(db: Session):
+    return (p for p in rebar_view(db) if isinstance(p.id, int))
+
+
+@router.get("/position-catalog")
+def position_catalog(db: DbDep, user=Depends(current_user)):
+    """Альбомы РД и конструкции с доступными для записи позициями свода."""
+    if not is_foreman(user):
+        ensure_roles(user, OFFICE)
+    albums = {}
+    for p in _shop_positions(db):
+        if not p.album:
+            continue
+        album = albums.setdefault(p.album.id, {
+            "id": p.album.id, "code": p.album.code, "name": p.album.name,
+            "section_id": p.album.section_id, "work_place_path": place_path(p.album.section, None),
+            "constructs": set(),
+        })
+        album["constructs"].add(p.construct or "")
+    return {"albums": [
+        {**album, "constructs": sorted(album["constructs"])}
+        for album in sorted(albums.values(), key=lambda a: (a["code"], a["id"]))
+    ]}
+
+
 @router.get("/positions-search")
 def positions_search(db: DbDep, user=Depends(current_user), q: str = "", album_code: str | None = None,
-                     limit: int = 20):
+                     limit: int = 20, album_id: int | None = None, construct: str | None = None,
+                     without_construct: bool = False):
     """Подбор позиции свода для ручного ввода цеха."""
     if not is_foreman(user):
         ensure_roles(user, OFFICE)
-    s = (q or "").strip().lower()
-    items = [p for p in rebar_view(db) if isinstance(p.id, int) and (not album_code or p.album_code == album_code)]
-    if s:
-        items = [p for p in items if s in " ".join(str(v or "") for v in (
-            p.album_code, p.construct, p.element, p.position_no, p.grade)).lower()]
-    return {"items": [position_brief(p) for p in items[:max(1, min(limit, 200))]],
-            "count": len(items[:max(1, min(limit, 200))])}
+    s = q.strip().lower()
+    scoped = construct is not None or without_construct
+    items = []
+    for p in _shop_positions(db):
+        if album_code and p.album_code != album_code:
+            continue
+        if album_id is not None and p.album_id != album_id:
+            continue
+        if construct is not None and (p.construct or "") != construct:
+            continue
+        if without_construct and p.construct:
+            continue
+        fields = (p.position_no, p.element, p.grade, p.diameter) if scoped else (
+            p.album_code, p.construct, p.element, p.position_no, p.grade,
+        )
+        if s and s not in " ".join(str(v or "") for v in fields).lower():
+            continue
+        items.append(position_brief(p))
+        if len(items) >= max(1, min(limit, 200)):
+            break
+    return {"items": items, "count": len(items)}
