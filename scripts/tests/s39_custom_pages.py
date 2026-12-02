@@ -118,15 +118,15 @@ def body(s):
         blocks = [
             {"type": "text", "title": "Пояснение", "text": "Сводная численность без имён"},
             {"type": "staffing-metric", "title": "Всего вышло", "metric": "total_people"},
-            *builtin_draft["draft"]["blocks"],
+            {"type": "native-screen", "title": "Штатный экран"},
         ]
-        payload = {**builtin_draft["draft"], "blocks": blocks, "revision": 0}
+        payload = {"title": "Численность за сутки", "blocks": blocks, "revision": builtin_draft["revision"]}
         s.status("Штатный экран нельзя вставить в новую страницу",
                  admin.post(pages, json={"slug": uid("external"), "title": "Другая страница", "blocks": blocks}), 422)
         s.status("Штатный экран нельзя продублировать",
                  admin.put(f"{pages}/{builtin_slug}", json={**payload, "blocks": [*blocks, blocks[-1]]}), 422)
         model = admin.put(f"{pages}/{builtin_slug}", json=payload).raise_for_status().json()
-        s.status("Первый черновик нельзя перезаписать устаревшей версией",
+        s.status("Черновик нельзя перезаписать устаревшей версией",
                  admin.put(f"{pages}/{builtin_slug}", json=payload), 409)
         s.eq("Черновик штатной страницы не виден пользователю", engineer.get(builtin_view).json()["content"], None)
         role = admin.put(f"{roles}/{code}", json={"title": role["title"], "revision": role["revision"],

@@ -30,7 +30,7 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
   const isNew = !user;
   const [form, setForm] = useState(() => ({
     username: (user && user.username) || '', password: '', full_name: (user && user.full_name) || '',
-    role: (user && user.role) || 'foreman', position: (user && user.position) || '',
+    role: user?.role || (roles.some((r) => r.id === 'foreman') ? 'foreman' : ''), position: (user && user.position) || '',
     organization_id: (user && user.organization_id) || '', section_id: (user && user.section_id) || '',
     worker_id: (user && user.worker_id) || '', language: (user && user.language) || 'ru',
     ui_mode: (user && user.ui_mode) || 'simple', code: (user && user.code) || '',
@@ -84,10 +84,11 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
             placeholder="Иванов Иван Иванович" />
         </Field>
         <Field label="Роль" required>
-          <Select value={form.role} onChange={(e) => {
+          <Select required value={form.role} onChange={(e) => {
             const role = e.target.value;
             setForm((f) => ({ ...f, role, ui_mode: role === 'foreman' ? 'simple' : f.ui_mode }));
           }}>
+            <option value="" disabled>Выберите роль</option>
             {roles.map((r) => <option key={r.id} value={r.id}>{r.title}</option>)}
           </Select>
         </Field>

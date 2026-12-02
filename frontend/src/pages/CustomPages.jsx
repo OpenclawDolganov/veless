@@ -32,7 +32,7 @@ function PageBlocks({ content, staffing, preview = false, nativeScreen }) {
   };
   return content.blocks.map((block, index) => (
     block.type === 'native-screen' && !preview
-      ? <section key={index} aria-label={block.title}>{nativeScreen}</section>
+      ? <section key="native-screen" aria-label={block.title}>{nativeScreen}</section>
       : <Card key={index} title={block.title}>
       {block.type === 'native-screen' && <p>На этом месте будет штатный экран.</p>}
       {block.type === 'staffing-metric' && metricValues &&
@@ -73,6 +73,8 @@ export function BuiltinPageView({ path, children }) {
 function PublishedPage({ endpoint, revision, nativeScreen }) {
   const [day, setDay] = useState('');
   const [result, setResult] = useState(null);
+  const [refreshError, setRefreshError] = useState(null);
+  const hasNativeScreen = !!nativeScreen;
   useEffect(() => {
     let active = true;
     let inFlight = false;
@@ -81,9 +83,17 @@ function PublishedPage({ endpoint, revision, nativeScreen }) {
       inFlight = true;
       try {
         const data = await get(endpoint, { on_date: day });
-        if (active) setResult({ day, data });
+        if (active) {
+          setResult({ day, data });
+          setRefreshError(null);
+        }
       } catch (error) {
-        if (active) setResult({ day, error });
+        if (active) {
+          const transient = !error.status || error.status >= 500 || error.status === 429;
+          setResult((previous) => transient && previous?.data?.native && hasNativeScreen
+            ? previous : { day, error });
+          setRefreshError({ day, error });
+        }
       } finally {
         inFlight = false;
       }
@@ -93,17 +103,23 @@ function PublishedPage({ endpoint, revision, nativeScreen }) {
     const timer = setInterval(load, 15000);
     window.addEventListener('focus', load);
     return () => { active = false; clearInterval(timer); window.removeEventListener('focus', load); };
-  }, [day, endpoint, revision]);
-  if (!result || result.day !== day) return <Loading />;
+  }, [day, endpoint, revision, hasNativeScreen]);
+  if (!result) return <Loading />;
+  if (result.error && result.day !== day) return <Loading />;
   if (result.error) return <Notice kind="err" title="Страница недоступна">{errText(result.error)}</Notice>;
   const { content, staffing, native } = result.data;
-  if (!content && native) return nativeScreen;
+  if (!content && native) return <>{nativeScreen}
+    {refreshError && <Notice kind="warn">{errText(refreshError.error)}</Notice>}
+  </>;
   if (!content) return <Notice title="Страница доступна">Администратор ещё не опубликовал блоки для этой страницы.</Notice>;
+  const currentError = refreshError?.day === day ? refreshError.error : null;
+  const pending = result.day !== day;
   return <>
     <PageHeader title={content.title} right={staffing && <Field label="Дата сводки">
       <DateInput value={day || staffing.day.date} onChange={(e) => setDay(e.target.value)} />
     </Field>} />
-    {content.blocks.length ? <PageBlocks content={content} staffing={staffing}
+    {currentError ? <Notice kind="warn">{errText(currentError)}</Notice> : pending && <Loading />}
+    {content.blocks.length ? <PageBlocks content={content} staffing={pending || currentError ? null : staffing}
       nativeScreen={native ? nativeScreen : null} /> : <Notice>Для вашей роли нет доступных блоков.</Notice>}
   </>;
 }
