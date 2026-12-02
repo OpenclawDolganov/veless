@@ -50,7 +50,7 @@ from ..security import (
     ADMIN,
     EDIT_REF_ROLES,
     ENGINEER,
-    FOREMAN,
+    is_foreman,
     MANAGER,
     OFFICE_ROLES,
     current_user,
@@ -90,7 +90,7 @@ def ensure_fact_editable(db: Session, user: User, fact: WorkFact) -> None:
     if user.role in (ENGINEER, MANAGER):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Офис не редактирует факты прорабов — только просмотр и возврат отчёта")
-    if user.role == FOREMAN and fact.foreman_id != user.id:
+    if is_foreman(user) and fact.foreman_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя изменять чужой факт")
     if fact.is_auto:
         raise HTTPException(
@@ -192,6 +192,8 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
     if payload.client_uid:
         dup = db.scalar(select(WorkFact).where(WorkFact.client_uid == payload.client_uid))
         if dup:
+            if is_foreman(user) and dup.foreman_id != user.id:
+                raise HTTPException(403, "Чужой факт недоступен")
             return dup          # дедупликация офлайн-очереди
 
     rep = frozen_report(db, user.id, fact_date, payload.shift)
@@ -320,7 +322,7 @@ def list_facts(db: DbDep, user=Depends(current_user),
     d1 = parse_date(date_from) or (_date.today() - timedelta(days=30))
     d2 = parse_date(date_to) or _date.today()
     q = q.where(WorkFact.fact_date.between(d1, d2))
-    if mine or user.role == FOREMAN:
+    if mine or is_foreman(user):
         q = q.where(WorkFact.foreman_id == user.id)
     elif foreman_id:
         q = q.where(WorkFact.foreman_id == foreman_id)
@@ -366,17 +368,17 @@ def list_facts(db: DbDep, user=Depends(current_user),
             "totals": {"volume_by_unit": {k: round(v, 2) for k, v in volumes.items()},
                        "hidden": sum(bool(r.get("is_hidden")) for r in rows),
                        "deviations": sum(bool(r.get("deviation_reason")) for r in rows)},
-            "can_edit": user.role == FOREMAN}
+            "can_edit": is_foreman(user)}
 
 
 @router.get("/facts/{fid}")
 def fact_detail(fid: int, db: DbDep, user=Depends(current_user)):
     f = get_or_404(db, WorkFact, fid, "Факт")
-    if user.role == FOREMAN and f.foreman_id != user.id:
+    if is_foreman(user) and f.foreman_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Чужой факт доступен только офису")
     d = fact_full(f)
     d["frozen"] = bool(frozen_report(db, f.foreman_id, f.fact_date, f.shift))
-    d["can_edit"] = (user.role == ADMIN or (user.role == FOREMAN and f.foreman_id == user.id
+    d["can_edit"] = (user.role == ADMIN or (is_foreman(user) and f.foreman_id == user.id
                                             and not d["frozen"] and not f.is_auto))
     return d
 
@@ -547,7 +549,7 @@ def list_plans(db: DbDep, user=Depends(current_user), date_from: str | None = No
     d1 = parse_date(date_from) or (_date.today() - timedelta(days=7))
     d2 = parse_date(date_to) or (_date.today() + timedelta(days=14))
     q = select(WorkPlan).where(WorkPlan.plan_date.between(d1, d2))
-    if user.role == FOREMAN:
+    if is_foreman(user):
         q = q.where(WorkPlan.foreman_id == user.id)
     elif foreman_id:
         q = q.where(WorkPlan.foreman_id == foreman_id)

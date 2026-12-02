@@ -41,7 +41,8 @@ export function AppProvider({ children }) {
     || localStorage.getItem(LS.theme) || 'light');
   const [savedUiMode, setUiModeState] = useState(() => (auth.user && auth.user.ui_mode)
     || localStorage.getItem(LS.ui) || 'detailed');
-  const uiMode = user?.role === 'foreman' ? 'simple' : savedUiMode;
+  const foreman = user?.role === 'foreman' || (access?.work_mode ?? user?.work_mode) === 'foreman';
+  const uiMode = foreman ? 'simple' : savedUiMode;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -64,9 +65,9 @@ export function AppProvider({ children }) {
   const setTheme = useCallback((v) => { setThemeState(v); saveSetting('theme', v); }, [saveSetting]);
   const toggleTheme = useCallback(() => setTheme(theme === 'dark' ? 'light' : 'dark'), [theme, setTheme]);
   const setUiMode = useCallback((v) => {
-    if (user?.role === 'foreman') return;
+    if (foreman) return;
     setUiModeState(v); saveSetting('ui_mode', v);
-  }, [saveSetting, user?.role]);
+  }, [saveSetting, foreman]);
 
   /* --- тосты --- */
   const toast = useCallback((text, kind = 'info', ttl = 4200) => {
@@ -183,9 +184,9 @@ export function AppProvider({ children }) {
       office: isOffice((user && user.role) || ''),
       editRefs: isEditor((user && user.role) || ''),
       admin: (user && user.role) === 'admin',
-      foreman: (user && user.role) === 'foreman',
+      foreman,
     },
-  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

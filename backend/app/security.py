@@ -115,7 +115,7 @@ def current_user(
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    from .models import User  # локальный импорт против циклов
+    from .models import AccessRole, User  # локальный импорт против циклов
 
     token = creds.credentials if creds else None
     if not token:  # поддержка ?token= для скачивания файлов (Excel/PDF)
@@ -140,10 +140,17 @@ def current_user(
                ("POST", "/api/auth/logout")}
     if user.must_change_password and (request.method, path) not in allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо сменить пароль")
-    from .page_reads import has_page_read
+    from .page_access import role_work_mode
+    from .page_mode_upgrade import normalize_page_modes
+    from .page_reads import has_foreman_operation, has_page_read, request_page_path
 
-    user.page_read_granted = has_page_read(db, user, request)
-    if (user.role not in ROLES and not user.page_read_granted
+    role = db.get(AccessRole, user.role)
+    user.work_mode = role_work_mode(user.role, role)
+    rules = normalize_page_modes(role.page_modes) if role and not role.is_deleted else {}
+    route_path = request_page_path(request)
+    user.page_read_granted = has_page_read(rules, request, route_path)
+    foreman_operation = is_foreman(user) and has_foreman_operation(rules, request, route_path)
+    if (user.role not in ROLES and not user.page_read_granted and not foreman_operation
             and not getattr(request.scope.get("endpoint"), "custom_role_access", False)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Раздел недоступен для этой роли")
     request.state.user = user
@@ -160,6 +167,10 @@ def require_roles(*roles: str, allow_page_read: bool = False):
         return user
 
     return _dep
+
+
+def is_foreman(user) -> bool:
+    return user.role == FOREMAN or (user.role not in ROLES and getattr(user, "work_mode", None) == "foreman")
 
 
 def has_granted_page_read(user) -> bool:

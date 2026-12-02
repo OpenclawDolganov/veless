@@ -219,7 +219,7 @@ export default function Layout() {
           </div>
           <div className="spacer" />
           <span className={cx('offline-dot', offline && 'off')} title={offline ? t('common.offline') : t('common.online')} />
-          {app.builtin && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
+          {(app.builtin || app.can.foreman) && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
             title={t('common.queue')}>
             ⇅ {app.queue > 0 && <Badge kind="warn">{app.queue}</Badge>}
           </button>}
@@ -232,7 +232,7 @@ export default function Layout() {
           </select>
           <button type="button" className="btn sm ghost" onClick={app.toggleTheme}
             title={t('common.theme')}>{app.theme === 'dark' ? '☀' : '☾'}</button>
-          {app.role !== 'foreman' && <button type="button" className="btn sm ghost"
+          {!app.can.foreman && <button type="button" className="btn sm ghost"
             onClick={() => app.setUiMode(app.uiMode === 'simple' ? 'detailed' : 'simple')}
             title={app.uiMode === 'simple' ? t('common.detailed') : t('common.simple')}>
             {app.uiMode === 'simple' ? '▤' : '☰'}

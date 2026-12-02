@@ -65,6 +65,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
   const [pfound, setPfound] = useState([]);
   const [loadedRebar, setLoadedRebar] = useState(null);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const { builtin } = useApp();
   const [devBusy, setDevBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -228,7 +229,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
             <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)}
               placeholder={t('daily.deviationHint')} />
           </div>
-          <Btn kind="ghost" busy={devBusy} onClick={async () => {
+          {builtin && <Btn kind="ghost" busy={devBusy} onClick={async () => {
             setDevBusy(true);
             try {
               const d = await post('/api/assistant/draft', {
@@ -241,7 +242,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
               set('deviation_reason', d.draft);
             } catch { /* помощник деградирует молча */ }
             finally { setDevBusy(false); }
-          }}>✨ {t('daily.draft')}</Btn>
+          }}>✨ {t('daily.draft')}</Btn>}
         </div>
       </Field>
       <Field label={t('daily.description')}>
@@ -560,7 +561,7 @@ export default function DailyReport() {
       setError(null);
       setHoursDraft({});
     } catch (e) { setError(e); } finally { setLoading(false); }
-  }, [date, shift]);
+  }, [date, shift, app.can.foreman]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -774,7 +775,7 @@ export default function DailyReport() {
           {data.return_reason} · вернул: {data.verified_by || 'офис'} {dt(data.returned_at)}
         </Notice>
       )}
-      {data.status === 'returned' && (
+      {app.builtin && data.status === 'returned' && (
         <div style={{ marginBottom: 12 }}>
           <Btn kind="ghost" busy={replyBusy} onClick={async () => {
             setReplyBusy(true);

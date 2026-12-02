@@ -42,6 +42,7 @@ from ..security import (
     ADMIN,
     ENGINEER,
     FOREMAN,
+    is_foreman,
     MANAGER,
     current_user,
     ensure_page_read_roles,
@@ -331,7 +332,7 @@ def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = 
         "selection_totals": {"weight": round(float(sums[0] or 0), 1),
                              "pieces": round(float(sums[1] or 0), 0),
                              "records": len(items)},
-        "can_edit": user.role in OFFICE or user.role == FOREMAN,
+        "can_edit": user.role in OFFICE or is_foreman(user),
         "is_office": user.role in OFFICE,
     }
 
@@ -339,12 +340,12 @@ def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = 
 @router.get("/records/{rid}")
 def shop_record_detail(rid: int, db: DbDep, user=Depends(current_user)):
     r = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
-    if user.role == FOREMAN and r.created_by_id != user.id:
+    if is_foreman(user) and r.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб видит только свои записи цеха")
     d = record_dict(r)
     d["frozen"] = bool(r.created_by_id and day_frozen(db, r.created_by_id, r.record_date))
     d["can_edit"] = (user.role == ADMIN or (user.role in OFFICE and r.source == "manual")
-                     or (user.role == FOREMAN and r.created_by_id == user.id
+                     or (is_foreman(user) and r.created_by_id == user.id
                          and r.source == "manual" and not d["frozen"]))
     return d
 
@@ -362,10 +363,11 @@ def _resolve_position(db: Session, data: ShopRecordIn) -> RebarPosition | None:
 
 
 def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None) -> dict:
-    ensure_roles(user, OFFICE + (FOREMAN,))
+    if not is_foreman(user):
+        ensure_roles(user, OFFICE)
     day = data.record_date or _date.today()
     creator_id = user.id
-    if user.role == FOREMAN:
+    if is_foreman(user):
         # прораб/мастер цеха вносит только свой день
         assert_day_editable(db, user, user.id, day)
         if abs((_date.today() - day).days) > 3:
@@ -374,6 +376,8 @@ def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None
     if data.client_uid:
         dup = db.scalar(select(ShopRecord).where(ShopRecord.client_uid == data.client_uid))
         if dup:
+            if is_foreman(user) and dup.created_by_id != user.id:
+                raise HTTPException(403, "Чужая запись цеха недоступна")
             return record_dict(dup)
 
     pos = _resolve_position(db, data)
@@ -428,10 +432,10 @@ def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: Db
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Импортная запись правится только администратором "
                             "(или заменяется перезагрузкой файла)")
-    if user.role == FOREMAN and rec.created_by_id != user.id:
+    if is_foreman(user) and rec.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя править чужую запись цеха")
     assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
-    if user.role == FOREMAN and rec.source == "import":
+    if is_foreman(user) and rec.source == "import":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб правит только свои ручные записи")
 
     old_weight, old_pos, old_day = rec.weight, rec.position_id, rec.record_date
@@ -478,7 +482,7 @@ def delete_shop_record(rid: int, request: Request, db: DbDep, user=Depends(curre
     if rec.source == "import" and user.role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Импортная запись удаляется только администратором")
-    if user.role == FOREMAN and rec.created_by_id != user.id:
+    if is_foreman(user) and rec.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя удалить чужую запись цеха")
     assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
     pos_id, day, creator = rec.position_id, rec.record_date, rec.created_by_id or user.id
@@ -587,7 +591,8 @@ def shop_verify(db: DbDep, admin=Depends(require_roles(ADMIN))):
 def positions_search(db: DbDep, user=Depends(current_user), q: str = "", album_code: str | None = None,
                      limit: int = 20):
     """Подбор позиции свода для ручного ввода цеха."""
-    ensure_roles(user, OFFICE + (FOREMAN,))
+    if not is_foreman(user):
+        ensure_roles(user, OFFICE)
     s = (q or "").strip().lower()
     items = [p for p in rebar_view(db) if isinstance(p.id, int) and (not album_code or p.album_code == album_code)]
     if s:
