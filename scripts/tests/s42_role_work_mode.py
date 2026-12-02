@@ -1,5 +1,6 @@
 """Configurable foreman role uses the owned shift workflow, with scoped page access."""
 from contextlib import ExitStack, closing
+from datetime import timedelta
 
 from _harness import Suite, today, uid
 
@@ -58,6 +59,29 @@ def main():
         s.status("Управление ролями закрыто", viewer.get(roles), 403)
         s.eq("Цех показывает собственный день", viewer.get("/api/rebar/shop/my-day").json()["foreman_id"], user["id"])
 
+        def reporting_names():
+            return {item["username"] for item in admin.get("/api/dashboard/reporting").raise_for_status().json()["foremen"]}
+
+        def filter_ids():
+            return {item["id"] for item in admin.get("/api/reports-center/list").raise_for_status().json()["filters_meta"]["foremen"]}
+
+        def discipline_names():
+            return {item["Прораб"] for item in admin.post("/api/reports-center/discipline/run",
+                    json={"filters": {}}).raise_for_status().json()["rows"]}
+
+        future = (today() + timedelta(days=20)).isoformat()
+        s.check("Новый прораб включён в отчётность", credentials["username"] in reporting_names())
+        s.check("Новый прораб доступен в фильтре отчётов", user["id"] in filter_ids())
+        s.check("Новый прораб учтён в дисциплине", user["full_name"] in discipline_names())
+        missing = admin.get("/api/headcount", params={"on_date": future}).raise_for_status().json()["missing_rollcall"]
+        s.check("Новый прораб учтён при отсутствии переклички",
+                any(item["foreman_id"] == user["id"] for item in missing))
+        admin.post(f"/api/users/{user['id']}/deactivate").raise_for_status()
+        s.check("Неактивный прораб исключён из активной отчётности",
+                credentials["username"] not in reporting_names())
+        admin.post(f"/api/users/{user['id']}/activate").raise_for_status()
+        s.login(viewer, **credentials)
+
         def edit(**changes):
             return admin.put(f"{roles}/{role['code']}", json={
                 **params, "revision": role["revision"], **changes,
@@ -70,6 +94,11 @@ def main():
         s.status("Закрытие отчёта отзывает право правки", viewer.patch(own_url, json={"note": "нет"}), 403)
         role = edit(work_mode="office")
         s.eq("Режим можно изменить на офис", viewer.get(context).json()["work_mode"], "office")
+        s.check("После смены режима пользователь исключён из отчётности прорабов",
+                credentials["username"] not in reporting_names())
+        s.check("После смены режима пользователь исключён из фильтра прорабов", user["id"] not in filter_ids())
+        s.check("После смены режима пользователь исключён из дисциплины", user["full_name"] not in discipline_names())
+
         s.eq("Офис видит реестр вместо формы", viewer.get(daily, params=query).json()["office_view"], True)
         s.status("Офис не правит отчёт", viewer.patch(own_url, json={"note": "нет"}), 403)
     return s.finish()

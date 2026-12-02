@@ -140,17 +140,20 @@ def current_user(
                ("POST", "/api/auth/logout")}
     if user.must_change_password and (request.method, path) not in allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо сменить пароль")
-    from .page_access import role_work_mode
+    from .page_access import role_base, role_work_mode
     from .page_mode_upgrade import normalize_page_modes
-    from .page_reads import has_foreman_operation, has_page_read, request_page_path
+    from .page_reads import has_base_role_operation, has_foreman_operation, has_page_read, request_page_path
 
     role = db.get(AccessRole, user.role)
+    user.base_role = role_base(user.role, role)
     user.work_mode = role_work_mode(user.role, role)
     rules = normalize_page_modes(role.page_modes) if role and not role.is_deleted else {}
+    user.page_modes = rules
     route_path = request_page_path(request)
     user.page_read_granted = has_page_read(rules, request, route_path)
     foreman_operation = is_foreman(user) and has_foreman_operation(rules, request, route_path)
-    if (user.role not in ROLES and not user.page_read_granted and not foreman_operation
+    base_operation = has_base_role_operation(user.base_role, rules, request, route_path)
+    if (user.role not in ROLES and not user.page_read_granted and not foreman_operation and not base_operation
             and not getattr(request.scope.get("endpoint"), "custom_role_access", False)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Раздел недоступен для этой роли")
     request.state.user = user
@@ -161,7 +164,7 @@ def require_roles(*roles: str, allow_page_read: bool = False):
     """Фабрика зависимостей: доступ только перечисленным ролям."""
 
     def _dep(user=Depends(current_user)):
-        if user.role not in roles and not (allow_page_read and has_granted_page_read(user)):
+        if effective_role(user) not in roles and not (allow_page_read and has_granted_page_read(user)):
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 f"Недостаточно прав (требуется роль: {', '.join(roles)})")
         return user
@@ -169,8 +172,12 @@ def require_roles(*roles: str, allow_page_read: bool = False):
     return _dep
 
 
+def effective_role(user):
+    return getattr(user, "base_role", None) or user.role
+
+
 def is_foreman(user) -> bool:
-    return user.role == FOREMAN or (user.role not in ROLES and getattr(user, "work_mode", None) == "foreman")
+    return effective_role(user) == FOREMAN or (user.role not in ROLES and getattr(user, "work_mode", None) == "foreman")
 
 
 def has_granted_page_read(user) -> bool:
@@ -183,13 +190,13 @@ def ensure_page_read_roles(user, roles: Iterable[str]) -> None:
 
 
 def ensure_roles(user, roles: Iterable[str]) -> None:
-    if user.role not in tuple(roles):
+    if effective_role(user) not in tuple(roles):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав для этой операции")
 
 
 def ensure_owner_or_admin(user, owner_id: int, entity: str = "запись") -> None:
     """Прораб работает только со своими записями; админ — супервайзер."""
-    if user.role == ADMIN:
+    if effective_role(user) == ADMIN:
         return
     if owner_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"Нельзя изменять чужой {entity}")
@@ -197,7 +204,7 @@ def ensure_owner_or_admin(user, owner_id: int, entity: str = "запись") -> 
 
 def deny_office_edit(user) -> None:
     """Инженер/руководитель не редактируют чужие факты и отчёты прорабов."""
-    if user.role in (ENGINEER, MANAGER):
+    if effective_role(user) in (ENGINEER, MANAGER):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Офис может только просмотреть и вернуть отчёт/факт на доработку",

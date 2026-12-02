@@ -95,3 +95,65 @@ def has_foreman_operation(rules, request, path):
         return (method == "POST" and path == "/facts") or (
             method in ("PATCH", "DELETE") and path == "/facts/{fid}")
     return False
+
+
+def has_base_role_operation(base_role, rules, request, path):
+    """Authorize APIs needed by open pages; endpoint role and ownership checks still apply."""
+    if not base_role:
+        return False
+    method = request.method
+    if path.startswith("/auth/notifications"):
+        return True  # Each notification endpoint checks ownership.
+    if path in ("/meta",):
+        return True
+    if path.startswith("/admin/access") or path.startswith("/admin/pages"):
+        return base_role == "admin"
+    if path.startswith("/assistant/"):
+        if path in ("/assistant/prefs", "/assistant/reminders", "/assistant/reminders/{rid}/ack"):
+            return True
+        if path in ("/assistant/briefing", "/assistant/feedback"):
+            return bool(any(mode == "menu" for mode in rules.values()))
+        if path in ("/assistant/draft",):
+            return any(rules.get(p) == "menu" for p in ("/daily-report", "/reports"))
+        # Aggregated Q&A reads project-wide data, so each source must be open.
+        if path in ("/assistant/ask", "/assistant/chat"):
+            return all(rules.get(p) == "menu" for p in ("/dashboard", "/reports", "/rebar"))
+        return base_role == "admin" and path in ("/assistant/reminders/run", "/assistant/reminders/stats")
+    if method == "GET" and has_page_read(rules, request, path):
+        return True
+    if method == "POST" and path == "/reports-center/{code}/run":
+        return rules.get("/reports-center") == "menu"
+    if base_role == "foreman" and has_foreman_operation(rules, request, path):
+        return True
+    if method == "POST" and path == "/facts/sync":
+        return any(rules.get(page) == "menu" for page in ("/facts", "/shop/my-day", "/rebar"))
+    if (path in WORK_LOOKUPS or path == "/object-tree"
+            or (path == "/refs/{resource}" and request.path_params.get("resource") in WORK_REFERENCES)):
+        if method == "GET":
+            return any(rules.get(page) == "menu" for page in
+                       ("/daily-report", "/facts", "/structure", "/refs", "/import", "/users", "/progress"))
+    if path.startswith("/daily-report") or path.startswith("/weather"):
+        return rules.get("/daily-report") == "menu"
+    if path == "/reports" or path.startswith("/reports/"):
+        if base_role == "foreman" and method != "GET":
+            return False  # Foreman edits require the daily report page above.
+        if path == "/reports/{rid}/verify":
+            return any(rules.get(page) == "menu" for page in ("/reports", "/dashboard"))
+        return any(rules.get(page) == "menu" for page in ("/reports", "/daily-report"))
+    families = (
+        (("/facts",), ("/facts",)),
+        (("/plans",), ("/progress",)),
+        (("/work-places", "/object-tree", "/sites", "/zones"), ("/structure",)),
+        (("/refs", "/workers"), ("/refs",)),
+        (("/imports",), ("/import",)),
+        (("/rebar/shop",), ("/shop/my-day", "/rebar")),
+        (("/rebar",), ("/rebar",)),
+        (("/concrete",), ("/concrete",)),
+        (("/reports-center",), ("/reports-center",)),
+        (("/users",), ("/users",)),
+        (("/audit",), ("/audit",)),
+    )
+    for prefixes, pages in families:
+        if any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes):
+            return any(rules.get(page) == "menu" for page in pages)
+    return False

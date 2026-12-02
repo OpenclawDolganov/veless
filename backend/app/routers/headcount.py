@@ -21,6 +21,7 @@ from ..database import get_db
 from ..config import settings
 from ..deps import parse_date
 from ..services.work_location import place_path
+from ..page_access import foreman_role_filter
 from ..models import (
     DrawingAlbum,
     Section,
@@ -30,6 +31,7 @@ from ..models import (
     User,
     Worker,
 )
+from ..security import effective_role
 from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_page_read_roles, has_granted_page_read
 from ..services.xlsx import (
     ALT_FILL,
@@ -51,7 +53,7 @@ SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
 
 def _office(user: User) -> None:
-    if user.role == FOREMAN and not has_granted_page_read(user):
+    if effective_role(user) == FOREMAN and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "«Утренняя численность» — офисный экран (прорабу недоступен)")
     ensure_page_read_roles(user, OFFICE_ROLES)
@@ -62,7 +64,7 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
     if shift:
         q = q.where(ShiftReport.shift == shift)
     reports = list(db.scalars(q.order_by(ShiftReport.foreman_id)).all())
-    foremen = list(db.scalars(select(User).where(User.role == FOREMAN,
+    foremen = list(db.scalars(select(User).where(foreman_role_filter(),
                                                  User.is_active.is_(True))).all())
 
     people: dict[int, dict] = {}

@@ -55,6 +55,7 @@ from ..models import (
     Zone,
 )
 from ..schemas import ImportApplyIn
+from ..security import effective_role
 from ..security import EDIT_REF_ROLES, current_user, has_granted_page_read, require_roles
 from ..services.exports import import_template
 from ..services.work_categories import ensure_work_type_category
@@ -292,7 +293,7 @@ def _to_float(v: Any) -> float | None:
 
 @router.get("/resources")
 def resources(db: DbDep, user=Depends(current_user)):
-    if user.role not in EDIT_REF_ROLES and not has_granted_page_read(user):
+    if effective_role(user) not in EDIT_REF_ROLES and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Импорт доступен инженеру и администратору")
     return {"items": [{
         "key": k, "title": s.title, "columns": list(s.columns.values()),
@@ -304,7 +305,7 @@ def resources(db: DbDep, user=Depends(current_user)):
 
 @router.get("/template")
 def template(resource: str, db: DbDep, user=Depends(current_user)):
-    if user.role not in EDIT_REF_ROLES and not has_granted_page_read(user):
+    if effective_role(user) not in EDIT_REF_ROLES and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Импорт доступен инженеру и администратору")
     spec = SPECS.get(resource)
     if not spec:

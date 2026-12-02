@@ -41,7 +41,8 @@ export function AppProvider({ children }) {
     || localStorage.getItem(LS.theme) || 'light');
   const [savedUiMode, setUiModeState] = useState(() => (auth.user && auth.user.ui_mode)
     || localStorage.getItem(LS.ui) || 'detailed');
-  const foreman = user?.role === 'foreman' || (access?.work_mode ?? user?.work_mode) === 'foreman';
+  const baseRole = access?.base_role ?? user?.base_role ?? (builtin ? user?.role : null);
+  const foreman = baseRole === 'foreman' || (access?.work_mode ?? user?.work_mode) === 'foreman';
   const uiMode = foreman ? 'simple' : savedUiMode;
 
   useEffect(() => {
@@ -174,19 +175,19 @@ export function AppProvider({ children }) {
 
   const accessLoading = !!(token && user && !user.must_change_password && accessState?.token !== token);
   const session = useMemo(() => ({
-    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, builtin, role: (user && user.role) || null,
+    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, builtin, baseRole, role: (user && user.role) || null,
     login, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
     lang, setLang, theme, setTheme, toggleTheme, uiMode, setUiMode,
     queue, refreshQueue,
     can: {
-      office: isOffice((user && user.role) || ''),
-      editRefs: isEditor((user && user.role) || ''),
-      admin: (user && user.role) === 'admin',
+      office: isOffice(baseRole || ''),
+      editRefs: isEditor(baseRole || ''),
+      admin: baseRole === 'admin',
       foreman,
     },
-  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, baseRole, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

@@ -43,6 +43,7 @@ from ..deps import (
     report_deadline,
     work_place,
 )
+from ..page_access import user_role_filter
 from ..models import (
     AlbumConstruction,
     AlbumConstructionMember,
@@ -83,6 +84,7 @@ from ..schemas import (
     SignIn,
     WorkItemIn,
 )
+from ..security import effective_role
 from ..security import (
     ADMIN,
     ENGINEER,
@@ -112,7 +114,7 @@ STATUS_TITLES = {"draft": "черновик", "submitted": "отправлен",
 # доступ и сериализация
 # --------------------------------------------------------------------------- #
 def ensure_report_access(db: Session, user: User, report: ShiftReport, *, write: bool = False) -> None:
-    if user.role == ADMIN:
+    if effective_role(user) == ADMIN:
         return
     if is_foreman(user):
         if report.foreman_id != user.id:
@@ -479,11 +481,11 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r)
     d = report_dict(db, r)
-    d["can_edit"] = user.role == ADMIN or (is_foreman(user) and r.foreman_id == user.id
+    d["can_edit"] = effective_role(user) == ADMIN or (is_foreman(user) and r.foreman_id == user.id
                                            and r.status in ("draft", "returned"))
-    d["can_review_catalog"] = user.role == ENGINEER and r.status in ("submitted", "verified")
-    d["can_verify"] = user.role in OFFICE_ROLES and r.status == "submitted"
-    d["can_return"] = user.role in OFFICE_ROLES and r.status in ("submitted", "verified")
+    d["can_review_catalog"] = effective_role(user) == ENGINEER and r.status in ("submitted", "verified")
+    d["can_verify"] = effective_role(user) in OFFICE_ROLES and r.status == "submitted"
+    d["can_return"] = effective_role(user) in OFFICE_ROLES and r.status in ("submitted", "verified")
     return d
 
 
@@ -1279,7 +1281,7 @@ def submit_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
     db.commit()
     late = r.submitted_at > _deadline_dt(r)
     office_ids = [u.id for u in db.scalars(select(User).where(
-        User.role.in_((ENGINEER, MANAGER)), User.is_active.is_(True))).all()]
+        user_role_filter((ENGINEER, MANAGER)), User.is_active.is_(True))).all()]
     notify(db, office_ids, kind="report_submitted",
            title=f"Отчёт прораба за {r.report_date:%d.%m.%Y} ({r.shift})",
            body=f"{r.foreman.full_name}: работ — {len(r.work_items or [])}, "
@@ -1574,9 +1576,9 @@ def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
 @router.delete("/reports/{rid}")
 def delete_report(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
     r = get_report_or_404(db, rid)
-    if user.role != ADMIN:
+    if effective_role(user) != ADMIN:
         ensure_report_access(db, user, r, write=True)
-    if r.status in ("submitted", "verified") and user.role != ADMIN:
+    if r.status in ("submitted", "verified") and effective_role(user) != ADMIN:
         raise HTTPException(status.HTTP_409_CONFLICT, "Отправленный отчёт удалить нельзя")
     for f in db.scalars(select(WorkFact).where(WorkFact.report_id == rid,
                                                WorkFact.is_auto.is_(False))).all():

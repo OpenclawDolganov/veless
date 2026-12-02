@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .page_access import user_role_filter
 from .models import Notification, User
 
 
@@ -26,7 +27,7 @@ def notify(
 
 
 def notify_roles(db: Session, roles: tuple[str, ...], **kwargs) -> list[Notification]:
-    ids = [u.id for u in db.scalars(select(User).where(User.role.in_(roles), User.is_active.is_(True)))]
+    ids = [u.id for u in db.scalars(select(User).where(user_role_filter(roles), User.is_active.is_(True)))]
     return notify(db, ids, **kwargs)
 
 

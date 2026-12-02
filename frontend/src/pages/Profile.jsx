@@ -24,8 +24,8 @@ export default function Profile() {
   const [installEvt, setInstallEvt] = useState(null);
   const [swState, setSwState] = useState('не зарегистрирован');
   const [remind, setRemind] = useState(true);
-  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), [], { skip: !app.builtin });
-  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), [], { skip: !app.builtin });
+  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), [], { skip: !app.baseRole });
+  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), [], { skip: !app.baseRole });
   useEffect(() => {
     if (prefs.data && prefs.data.assistant_reminders !== undefined) {
       setRemind(!!prefs.data.assistant_reminders);
@@ -177,7 +177,7 @@ export default function Profile() {
         </Card>
       </div>
 
-      {app.builtin && <Card title="Проактивные напоминания помощника">
+      {app.baseRole && <Card title="Проактивные напоминания помощника">
         <Check checked={!!remind} onChange={(e) => {
           const v = e.target.checked;
           const prev = remind;
@@ -192,7 +192,7 @@ export default function Profile() {
         </div>
       </Card>}
 
-      {app.builtin && <Card title="Уведомления" right={(
+      {app.baseRole && <Card title="Уведомления" right={(
         <Btn sm kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); notifs.reload(); }}>
           Прочитаны все
         </Btn>

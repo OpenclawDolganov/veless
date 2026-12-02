@@ -28,6 +28,7 @@ from ..models import (
     AssistantChat, AssistantEvent, AssistantReminder,
     ReportDelivery, ShiftReport, ShiftWorkItem, ShopRecord, User,
 )
+from ..security import effective_role
 from ..security import current_user
 from .reports import (_deadline_dt, ensure_report_access, report_dict,
                     report_deadline)
@@ -46,9 +47,9 @@ MAX_ITEMS = 8
 
 
 def scenario_for(user: User) -> str:
-    if user.role == "foreman":
+    if effective_role(user) == "foreman":
         return "shop" if str(user.code or "").startswith("ЦЕХ") else "foreman"
-    return {"engineer": "engineer", "manager": "manager", "admin": "admin"}.get(user.role, "foreman")
+    return {"engineer": "engineer", "manager": "manager", "admin": "admin"}.get(effective_role(user), "foreman")
 
 
 # --------------------------------------------------------------------------- #
@@ -278,12 +279,23 @@ def briefing(db: DbDep, user=Depends(current_user)):
     """Персональный брифинг помощника: сценарий роли + подсказки по данным."""
     sc = scenario_for(user)
     items = BUILDERS[sc](db, user)[:MAX_ITEMS]
+    if user.role not in ("foreman", "engineer", "manager", "admin"):
+        rules = user.page_modes
+        def visible(item):
+            target = (item.get("action") or {}).get("to", "").split("?")[0]
+            page = "/reports" if target.startswith("/reports/") else target
+            if item["key"] in ("digest.week", "digest.returned") and rules.get("/reports") != "menu":
+                return False
+            return rules.get(page) == "menu"
+        items = [item for item in items if visible(item)]
     return {
         "scenario": sc,
         "title": SCENARIO_TITLES[sc],
         "items": items,
         "ask_available": settings.assistant_llm != "off"
-        and user.role in llm.ASK_ROLES,
+        and effective_role(user) in llm.ASK_ROLES
+        and (user.role in ("foreman", "engineer", "manager", "admin") or all(
+            user.page_modes.get(page) == "menu" for page in ("/dashboard", "/reports", "/rebar"))),
         "generated_at": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -328,7 +340,7 @@ def ask(payload: AskIn, request: Request, db: DbDep, user=Depends(current_user))
     (недоступен → 503 llm_unavailable, неудачная попытка тоже пишется
     в историю и аудит). Помощник не считает и не действует за пользователя.
     """
-    if user.role not in llm.ASK_ROLES:
+    if effective_role(user) not in llm.ASK_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Вопросы к данным доступны ролям engineer и manager")
     mode = settings.assistant_llm
@@ -368,7 +380,7 @@ def ask(payload: AskIn, request: Request, db: DbDep, user=Depends(current_user))
 @router.get("/chat")
 def chat_history(db: DbDep, user=Depends(current_user), limit: int = 10):
     """История вопросов пользователя к данным (свежие первыми)."""
-    if user.role not in llm.ASK_ROLES:
+    if effective_role(user) not in llm.ASK_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Вопросы к данным доступны ролям engineer и manager")
     rows = db.scalars(select(AssistantChat).where(AssistantChat.user_id == user.id)
@@ -410,7 +422,7 @@ def draft(payload: DraftIn, request: Request, db: DbDep, user=Depends(current_us
     roles = DRAFT_ROLES.get(payload.kind)
     if roles is None:
         raise HTTPException(422, "Неизвестный вид черновика")
-    if user.role not in roles:
+    if effective_role(user) not in roles:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             f"Черновик «{payload.kind}» недоступен вашей роли")
     item: ShiftWorkItem | None = None

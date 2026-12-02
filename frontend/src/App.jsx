@@ -44,7 +44,7 @@ export function Require({ admin, configurable, children }) {
   if (!app.user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   const path = normalizePagePath(loc.pathname);
   const rules = app.access?.page_modes;
-  if (admin ? app.role !== "admin" : !configurable && !canOpenPage(app.role, rules, path)) {
+  if (admin ? !app.can.admin : !configurable && !canOpenPage(app.role, rules, path)) {
     return (
       <Notice kind="err" title="403 · Доступ запрещён">
         Раздел недоступен для вашей роли.
