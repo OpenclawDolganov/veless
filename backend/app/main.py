@@ -229,6 +229,7 @@ def health():
 def meta(user=Depends(current_user)):
     """Метаданные интерфейса: роли, языки, дедлайны, состав этапов."""
     from .models import (
+        AccessRole,
         ConcreteStructure,
         DrawingAlbum,
         Machinery,
@@ -243,6 +244,10 @@ def meta(user=Depends(current_user)):
     from .services.report_center import REPORTS, REQUIRED_REPORTS
 
     with SessionLocal() as db:
+        active_codes = set(db.scalars(select(AccessRole.code).where(
+            AccessRole.code.in_(ROLE_TITLES), AccessRole.is_deleted.is_not(True))))
+        role_options = [{"id": code, "title": title} for code, title in ROLE_TITLES.items()
+                        if code in active_codes]
         counts = {
             "workers": db.scalar(select(func.count(Worker.id))) or 0,
             "organizations": db.scalar(select(func.count(Organization.id))) or 0,
@@ -258,7 +263,7 @@ def meta(user=Depends(current_user)):
         "app": settings.app_name,
         "version": settings.app_version,
         "object": "Аэровокзальный комплекс «Аэропорт Горно-Алтайск»",
-        "roles": [{"id": k, "title": v} for k, v in ROLE_TITLES.items()],
+        "roles": role_options,
         "languages": [{"code": c, "title": t} for c, t in [
             ("ru", "Русский"), ("sr", "Српски"), ("kk", "Қазақша"),
             ("uz", "Oʻzbekcha"), ("tg", "Тоҷикӣ"), ("ky", "Кыргызча")]],

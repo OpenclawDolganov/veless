@@ -63,5 +63,15 @@ def ensure_admin_remains(db, user, *, role, active):
 
 
 def validate_role(db, code):
-    if code is None or db.get(AccessRole, code) is None:
-        raise HTTPException(422, "Неизвестная роль")
+    role = db.get(AccessRole, code) if code is not None else None
+    if role is None or role.is_deleted:
+        raise HTTPException(422, "Неизвестная или удалённая роль")
+
+
+def validate_schedule_roles(db, roles):
+    # Preserve existing support for external role codes, while preventing
+    # deleted identities from silently becoming recipients again.
+    for code in roles:
+        role = db.get(AccessRole, code)
+        if role is not None and role.is_deleted:
+            raise HTTPException(422, "Роль получателя удалена")

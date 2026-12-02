@@ -12,7 +12,7 @@ from .users import AdminDep
 from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
-from ..models import AccessRole, CustomPage, CustomPageVersion, ShiftReport, ShiftRollcall, User
+from ..models import AccessRole, CustomPage, CustomPageVersion, ReportSchedule, ShiftReport, ShiftRollcall, User
 from ..page_access import (
     BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, can_open_module, lock_access,
 )
@@ -133,7 +133,7 @@ def list_roles(db: Db, admin: AdminDep):
     counts = dict(db.execute(select(User.role, func.count()).group_by(User.role)).all())
     return {
         "roles": [{**role_dict(row), "users": counts.get(row.code, 0)}
-                  for row in db.scalars(select(AccessRole).order_by(AccessRole.title))],
+                  for row in db.scalars(select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))],
         "permissions": PERMISSIONS,
         "pages": {
             **BUILTIN_PAGES,
@@ -161,7 +161,7 @@ def create_role(payload: RoleCreate, db: Db, admin: AdminDep, request: Request):
 def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     row = db.get(AccessRole, code)
-    if row is None:
+    if row is None or row.is_deleted:
         raise HTTPException(404, "Роль не найдена")
     check_revision(row, payload.revision)
     old = role_dict(row)
@@ -172,6 +172,30 @@ def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Re
                 entity_id=row.code, detail={"old": old, "new": role_dict(row)}, commit=False)
     db.commit()
     return role_dict(row)
+
+
+@router.delete("/admin/access/roles/{code}")
+def delete_role(code: str, revision: int, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    role = db.get(AccessRole, code)
+    if role is None or role.is_deleted:
+        raise HTTPException(404, "Роль не найдена")
+    check_revision(role, revision)
+    if code == "admin":
+        raise HTTPException(409, "Системную роль администратора удалить нельзя")
+    users = db.scalar(select(func.count()).select_from(User).where(User.role == code)) or 0
+    if users:
+        raise HTTPException(409, f"Роль назначена пользователям ({users}). Сначала переназначьте всех, включая отключённых.")
+    schedules = sum(code in (roles or []) for roles in db.scalars(select(ReportSchedule.roles)))
+    if schedules:
+        raise HTTPException(409, f"Роль указана в расписаниях рассылок ({schedules}). Сначала измените получателей.")
+    old = role_dict(role)
+    role.is_deleted = True
+    role.revision += 1
+    write_audit(db, action="access_role_delete", user=admin, request=request, entity="access_role",
+                entity_id=code, detail={"old": old}, commit=False)
+    db.commit()
+    return {"ok": True}
 
 
 def page_content(payload, *, builtin=False):

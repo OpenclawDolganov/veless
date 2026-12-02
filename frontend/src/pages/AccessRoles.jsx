@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { errText, get, post, put } from '../api';
+import { del, errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
 
@@ -27,6 +27,18 @@ export default function AccessRoles() {
       catalog.reload();
       app.refreshAccess();
       toast('Роль сохранена', 'ok');
+    } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Удалить роль «${form.title}»? Код роли нельзя будет использовать повторно.`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await del(`/api/admin/access/roles/${encodeURIComponent(form.code)}?revision=${form.revision}`);
+      choose(null);
+      await catalog.reload();
+      app.refreshAccess();
+      toast('Роль удалена', 'ok');
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
   const setMode = (page, mode) => setForm((old) => {
@@ -87,6 +99,7 @@ export default function AccessRoles() {
             ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false,
             page_modes: { ...form.page_modes },
           })}>Копировать роль</Btn>}
+          {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={remove}>Удалить роль</Btn>}
           <Btn disabled={busy} onClick={() => choose(null)}>Закрыть редактор</Btn>
         </div>
       </Card>
