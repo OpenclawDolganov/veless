@@ -40,8 +40,13 @@ def body(s):
             **role_payload, "page_modes": {"custom:missing": "menu"}}), 422)
         s.status("Произвольное право отклоняется", admin.post(roles, json={
             **role_payload, "permissions": ["reports.update"]}), 422)
-        role = admin.post(roles, json=role_payload).raise_for_status().json()
-        s.status("Повторяющийся код роли отклоняется", admin.post(roles, json=role_payload), 409)
+        role = admin.post(roles, json={**role_payload, "code": code.capitalize()}).raise_for_status().json()
+        s.eq("Код роли сохраняется строчными буквами", role["code"], code)
+        s.status("Кириллица в коде роли по-прежнему отклоняется", admin.post(
+            roles, json={**role_payload, "code": "Мобилизация"}), 422)
+        s.status("Заглавные буквы не обходят защиту встроенной роли", admin.post(
+            roles, json={**role_payload, "code": "ADMIN"}), 409)
+        s.status("Дубликат с другим регистром отклоняется", admin.post(roles, json=role_payload), 409)
         username = uid("viewer")
         credentials = {"username": username, "password": "Viewer12345", "full_name": "Тест наблюдателя"}
         s.status("Несуществующая роль не назначается", admin.post("/api/users", json={

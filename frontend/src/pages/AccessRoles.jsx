@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
@@ -38,6 +39,8 @@ export default function AccessRoles() {
   const togglePermission = (code, allowed) => setForm((old) => ({
     ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
   }));
+  const pages = Object.entries(catalog.data?.pages || {}).filter(([path]) =>
+    form?.builtin || path.startsWith('custom:'));
   return <>
     <PageHeader title="Роли и доступ" subtitle="Настройте права на данные и доступ к страницам."
       right={<Btn kind="primary" onClick={() => choose(emptyRole())}>Новая роль</Btn>} />
@@ -54,8 +57,8 @@ export default function AccessRoles() {
       <Card title={form.revision ? 'Настройки роли' : 'Новая роль'}>
         {error && <Notice kind="err">{error}</Notice>}
         <div className="grid cols-2">
-          <Field label="Код роли" hint="Латиница, цифры и дефис, от 2 до 16 знаков">
-            <Input required pattern="[a-z][a-z0-9\-]{1,15}" value={form.code}
+          <Field label="Код роли" hint="От 2 до 16 знаков: начните с латинской буквы. Можно использовать цифры и дефис. Код сохраняется строчными буквами.">
+            <Input required pattern="[A-Za-z][A-Za-z0-9\-]{1,15}" value={form.code}
               readOnly={form.revision !== null} onChange={(e) => setForm({ ...form, code: e.target.value })} />
           </Field>
           <Field label="Название роли">
@@ -70,9 +73,11 @@ export default function AccessRoles() {
         ))}
         <h3>Страницы</h3>
         {form.builtin && <p className="muted small">Для штатных экранов правила меню действуют в пределах существующих прав модуля.</p>}
+        {!pages.length && <p className="muted small">
+          Настраиваемых страниц пока нет. Создайте страницу в <Link to="/admin/pages">конструкторе</Link>, чтобы назначить доступ.
+        </p>}
         <div className="grid cols-2">
-          {Object.entries(catalog.data.pages).filter(([path]) => form.builtin || path.startsWith('custom:'))
-            .map(([path, title]) => <Field key={path} label={title}>
+          {pages.map(([path, title]) => <Field key={path} label={title}>
               <Select value={form.page_modes[path] || ''} onChange={(e) => setMode(path, e.target.value)}>
                 <option value="">{path.startsWith('custom:') ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
                 <option value="closed">Закрыта</option>

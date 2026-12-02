@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -26,7 +26,7 @@ Db = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[User, Depends(current_user)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,47}$")]
-RoleCode = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,15}$")]
+RoleCode = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9-]{1,15}$")]
 
 
 class RoleSettings(BaseModel):
@@ -37,6 +37,11 @@ class RoleSettings(BaseModel):
 
 class RoleCreate(RoleSettings):
     code: RoleCode
+
+    @field_validator("code")
+    @classmethod
+    def canonical_code(cls, value: str) -> str:
+        return value.lower()
 
 
 class RoleEdit(RoleSettings):
