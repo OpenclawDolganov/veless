@@ -93,6 +93,7 @@ export function PageBuilder() {
   const savedSlug = form?.revision ? form.slug : null;
   const versions = useLoad(() => savedSlug ? get(`/api/admin/pages/${savedSlug}/history`) : [], [savedSlug, form?.published]);
   const choose = (value) => {
+    if (dirty && !window.confirm('Есть несохранённые изменения. Открыть другую страницу?')) return;
     setForm(value); setDirty(false); setPreview(false); setError('');
   };
   const change = (draft) => {
@@ -132,12 +133,17 @@ export function PageBuilder() {
       right={<Btn kind="primary" disabled={busy} onClick={() => choose(newPage())}>Новая страница</Btn>} />
     {catalog.error && <Notice kind="err">{errText(catalog.error)}</Notice>}
     {!catalog.data && catalog.loading && <Loading />}
-    {catalog.data && <Card title="Страницы" flat>
-      <div className="btn-row">{catalog.data.pages.map((page) => (
-        <Btn key={page.slug} disabled={busy} onClick={() => choose(page)}>
-          {page.draft.title}{page.published ? ' · опубликована' : ' · черновик'}
-        </Btn>
-      ))}</div>
+    {catalog.data && <Card title="Созданные страницы" flat
+      subtitle="Выберите страницу, чтобы изменить её черновик и опубликовать изменения.">
+      <Table rowKey="slug" rows={catalog.data.pages} empty="Пока нет созданных страниц" columns={[
+        { key: 'title', title: 'Страница', render: (page) => page.draft.title },
+        { key: 'slug', title: 'Адрес', render: (page) => `/pages/${page.slug}` },
+        { key: 'published', title: 'Статус', render: (page) => page.published ? 'Опубликована' : 'Черновик' },
+        { key: 'actions', title: '', render: (page) => (
+          <Btn sm disabled={busy} aria-label={`Редактировать страницу «${page.draft.title}»`}
+            onClick={() => choose(page)}>Редактировать</Btn>
+        ) },
+      ]} />
     </Card>}
     {form && catalog.data && <>
       <form onSubmit={save}>
@@ -146,7 +152,7 @@ export function PageBuilder() {
           <div className="grid cols-2">
             <Field label="Адрес страницы" hint="Латиница, цифры и дефис">
               <Input required pattern="[a-z][a-z0-9\-]{1,47}" readOnly={!!form.revision} value={form.slug}
-                onChange={(e) => setForm({ ...form, slug: e.target.value })} />
+                onChange={(e) => { setDirty(true); setForm({ ...form, slug: e.target.value }); }} />
             </Field>
             <Field label="Название страницы">
               <Input required maxLength={100} value={form.draft.title}
