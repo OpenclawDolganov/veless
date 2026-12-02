@@ -35,20 +35,25 @@ import Phase2 from './pages/Phase2';
 import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 import AccessRoles from './pages/AccessRoles';
-import { CustomPageIndex, CustomPageView, PageBuilder } from './pages/CustomPages';
-import { canOpenBuiltin } from './pageAccess';
+import { BuiltinPageView, CustomPageIndex, CustomPageView, PageBuilder } from './pages/CustomPages';
+import { canOpenBuiltin, canOpenPage, normalizePagePath } from './pageAccess';
 
 export function Require({ admin, configurable, children }) {
   const app = useApp();
   const loc = useLocation();
   if (!app.user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
-  if (admin ? app.role !== "admin"
-    : !configurable && !canOpenBuiltin(app.role, app.access?.page_modes, loc.pathname)) {
+  const path = normalizePagePath(loc.pathname);
+  const rules = app.access?.page_modes;
+  if (admin ? app.role !== "admin" : !configurable && !canOpenPage(app.role, rules, path)) {
     return (
       <Notice kind="err" title="403 · Доступ запрещён">
         Раздел недоступен для вашей роли.
       </Notice>
     );
+  }
+  if (!admin && !configurable && (app.access?.layouts?.[path]
+    || !canOpenBuiltin(app.role, rules, path))) {
+    return <BuiltinPageView path={path}>{children}</BuiltinPageView>;
   }
   return children;
 }

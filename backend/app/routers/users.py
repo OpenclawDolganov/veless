@@ -49,11 +49,12 @@ def list_users(db: DbDep, admin: AdminDep, role: str | None = None, active: bool
                  if s in u.full_name.lower() or s in u.username.lower() or s in (u.code or "").lower()]
     return {"items": [_with_titles(db, u) for u in items], "count": len(items),
             "roles": [{"id": role.code, "title": role.title}
-                      for role in db.scalars(select(AccessRole).order_by(AccessRole.title))]}
+                      for role in db.scalars(select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))]}
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
 def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
+    lock_access(db, admin)
     validate_role(db, payload.role)
     username = payload.username.strip().lower()
     if db.scalar(select(User).where(User.username == username)):

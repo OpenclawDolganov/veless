@@ -25,6 +25,7 @@ from ..models import (
     User,
     WorkType,
 )
+from ..page_access import lock_access, validate_schedule_roles
 from ..schemas import ReportRunIn, ScheduleIn, TemplateIn
 from ..security import ADMIN, OFFICE_ROLES, current_user, require_roles
 from ..services import report_center as rc
@@ -214,6 +215,8 @@ def list_schedules(db: DbDep, office: OfficeDep):
 @router.post("/schedules", status_code=status.HTTP_201_CREATED)
 def create_schedule(payload: ScheduleIn, request: Request, db: DbDep,
                     admin=Depends(require_roles(ADMIN))):
+    lock_access(db, admin)
+    validate_schedule_roles(db, payload.roles)
     if payload.report_code not in rc.REPORTS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"Отчёт «{payload.report_code}» не найден")
@@ -256,6 +259,8 @@ def _set_next_run(s: ReportSchedule, now: datetime | None = None) -> None:
 @router.patch("/schedules/{sid}")
 def update_schedule(sid: int, payload: ScheduleIn, request: Request, db: DbDep,
                     admin=Depends(require_roles(ADMIN))):
+    lock_access(db, admin)
+    validate_schedule_roles(db, payload.roles)
     s = get_or_404(db, ReportSchedule, sid, "Расписание рассылки")
     s.name = payload.name.strip()
     s.report_code = payload.report_code

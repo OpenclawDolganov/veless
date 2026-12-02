@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -12,8 +12,10 @@ from .users import AdminDep
 from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
-from ..models import AccessRole, CustomPage, CustomPageVersion, ShiftReport, ShiftRollcall, User
-from ..page_access import BUILTIN_PAGES, PERMISSIONS, STAFFING, lock_access
+from ..models import AccessRole, CustomPage, CustomPageVersion, ReportSchedule, ShiftReport, ShiftRollcall, User
+from ..page_access import (
+    BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, can_open_module, lock_access,
+)
 from ..security import ROLES, current_user, custom_role_access
 
 
@@ -26,7 +28,8 @@ Db = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[User, Depends(current_user)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,47}$")]
-RoleCode = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,15}$")]
+ManagedSlug = Annotated[str, StringConstraints(pattern=r"^@?[a-z][a-z0-9-]{1,47}$")]
+RoleCode = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9-]{1,15}$")]
 
 
 class RoleSettings(BaseModel):
@@ -37,6 +40,11 @@ class RoleSettings(BaseModel):
 
 class RoleCreate(RoleSettings):
     code: RoleCode
+
+    @field_validator("code")
+    @classmethod
+    def canonical_code(cls, value: str) -> str:
+        return value.lower()
 
 
 class RoleEdit(RoleSettings):
@@ -62,7 +70,17 @@ class StaffingBlock(BlockBase):
     type: Literal["staffing-kpi", "staffing-table"]
 
 
-Block = Annotated[TextBlock | LinkBlock | StaffingBlock, Field(discriminator="type")]
+class KpiBlock(BlockBase):
+    type: Literal["staffing-metric"]
+    metric: Literal["day_people", "night_people", "total_people", "total_submitted"]
+
+
+class ModuleBlock(BlockBase):
+    type: Literal["native-screen"]
+
+
+Block = Annotated[TextBlock | LinkBlock | StaffingBlock | KpiBlock | ModuleBlock,
+                  Field(discriminator="type")]
 
 
 class PageContent(BaseModel):
@@ -75,7 +93,7 @@ class PageCreate(PageContent):
 
 
 class PageEdit(PageContent):
-    revision: int = Field(ge=1)
+    revision: int = Field(ge=0)
 
 
 class PageAction(BaseModel):
@@ -95,12 +113,10 @@ def check_revision(row, revision):
         raise HTTPException(409, "Настройки изменились. Обновите страницу и повторите действие")
 
 
-def role_settings(db, payload, code):
+def role_settings(db, payload):
     data = payload.model_dump(include={"title", "permissions", "page_modes"})
     keys = data["page_modes"].keys()
-    if code not in ROLES and keys & BUILTIN_PAGES.keys():
-        raise HTTPException(422, "Штатные страницы сохраняют существующие ограничения")
-    custom = {key[7:] for key in keys if key.startswith("custom:")}
+    custom = {key[7:] for key in keys if key.startswith("custom:") and not key[7:].startswith("@")}
     found = set(db.scalars(select(CustomPage.slug).where(CustomPage.slug.in_(custom)))) if custom else set()
     if keys - (BUILTIN_PAGES.keys() | {f"custom:{slug}" for slug in found}):
         raise HTTPException(422, "Неизвестная страница")
@@ -117,11 +133,12 @@ def list_roles(db: Db, admin: AdminDep):
     counts = dict(db.execute(select(User.role, func.count()).group_by(User.role)).all())
     return {
         "roles": [{**role_dict(row), "users": counts.get(row.code, 0)}
-                  for row in db.scalars(select(AccessRole).order_by(AccessRole.title))],
+                  for row in db.scalars(select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))],
         "permissions": PERMISSIONS,
         "pages": {
             **BUILTIN_PAGES,
-            **{f"custom:{row.slug}": row.draft["title"] for row in db.scalars(select(CustomPage))},
+            **{f"custom:{row.slug}": row.draft["title"] for row in db.scalars(
+                select(CustomPage).where(~CustomPage.slug.startswith("@")))},
         },
     }
 
@@ -131,7 +148,7 @@ def create_role(payload: RoleCreate, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     if db.get(AccessRole, payload.code):
         raise HTTPException(409, "Код роли уже используется")
-    row = AccessRole(code=payload.code, **role_settings(db, payload, payload.code))
+    row = AccessRole(code=payload.code, **role_settings(db, payload))
     db.add(row)
     db.flush()
     write_audit(db, action="access_role_create", user=admin, request=request, entity="access_role",
@@ -144,11 +161,11 @@ def create_role(payload: RoleCreate, db: Db, admin: AdminDep, request: Request):
 def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     row = db.get(AccessRole, code)
-    if row is None:
+    if row is None or row.is_deleted:
         raise HTTPException(404, "Роль не найдена")
     check_revision(row, payload.revision)
     old = role_dict(row)
-    for attr, value in role_settings(db, payload, code).items():
+    for attr, value in role_settings(db, payload).items():
         setattr(row, attr, value)
     row.revision += 1
     write_audit(db, action="access_role_update", user=admin, request=request, entity="access_role",
@@ -157,7 +174,34 @@ def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Re
     return role_dict(row)
 
 
-def page_content(payload):
+@router.delete("/admin/access/roles/{code}")
+def delete_role(code: str, revision: int, db: Db, admin: AdminDep, request: Request):
+    lock_access(db, admin)
+    role = db.get(AccessRole, code)
+    if role is None or role.is_deleted:
+        raise HTTPException(404, "Роль не найдена")
+    check_revision(role, revision)
+    if code == "admin":
+        raise HTTPException(409, "Системную роль администратора удалить нельзя")
+    users = db.scalar(select(func.count()).select_from(User).where(User.role == code)) or 0
+    if users:
+        raise HTTPException(409, f"Роль назначена пользователям ({users}). Сначала переназначьте всех, включая отключённых.")
+    schedules = sum(code in (roles or []) for roles in db.scalars(select(ReportSchedule.roles)))
+    if schedules:
+        raise HTTPException(409, f"Роль указана в расписаниях рассылок ({schedules}). Сначала измените получателей.")
+    old = role_dict(role)
+    role.is_deleted = True
+    role.revision += 1
+    write_audit(db, action="access_role_delete", user=admin, request=request, entity="access_role",
+                entity_id=code, detail={"old": old}, commit=False)
+    db.commit()
+    return {"ok": True}
+
+
+def page_content(payload, *, builtin=False):
+    module_count = sum(isinstance(block, ModuleBlock) for block in payload.blocks)
+    if module_count > int(builtin):
+        raise HTTPException(422, "Штатный экран можно добавить один раз только на его страницу")
     for block in payload.blocks:
         if isinstance(block, LinkBlock) and block.target not in BUILTIN_PAGES:
             raise HTTPException(422, "Ссылка должна вести на штатный экран")
@@ -166,17 +210,27 @@ def page_content(payload):
 
 def draft_dict(row):
     return {"slug": row.slug, "draft": row.draft, "revision": row.revision,
-            "published": row.published}
+            "published": row.published, "path": BUILTIN_LAYOUTS.get(row.slug)}
 
 
 @router.get("/admin/pages")
 def admin_pages(db: Db, admin: AdminDep):
-    return {"pages": [draft_dict(row) for row in db.scalars(select(CustomPage).order_by(CustomPage.slug))],
+    rows = {row.slug: row for row in db.scalars(select(CustomPage).order_by(CustomPage.slug))}
+    builtins = []
+    for slug, path in BUILTIN_LAYOUTS.items():
+        if row := rows.pop(slug, None):
+            builtins.append(draft_dict(row))
+        else:
+            builtins.append({"slug": slug, "path": path, "revision": 0, "published": None,
+                             "draft": {"title": BUILTIN_PAGES[path], "blocks": [
+                                 {"type": "native-screen", "title": "Штатный экран"},
+                             ]}})
+    return {"pages": [draft_dict(row) for row in rows.values()], "builtins": builtins,
             "links": BUILTIN_PAGES}
 
 
 @router.get("/admin/pages/{slug}/history")
-def history(slug: Slug, db: Db, admin: AdminDep):
+def history(slug: ManagedSlug, db: Db, admin: AdminDep):
     get_page(db, slug)
     rows = db.scalars(select(CustomPageVersion).where(CustomPageVersion.slug == slug)
                       .order_by(CustomPageVersion.number.desc()).limit(50))
@@ -198,12 +252,22 @@ def create_page(payload: PageCreate, db: Db, admin: AdminDep, request: Request):
 
 
 @router.put("/admin/pages/{slug}")
-def edit_page(slug: Slug, payload: PageEdit, db: Db, admin: AdminDep, request: Request):
+def edit_page(slug: ManagedSlug, payload: PageEdit, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
-    row = get_page(db, slug)
-    check_revision(row, payload.revision)
-    row.draft = page_content(payload)
-    row.revision += 1
+    builtin = slug in BUILTIN_LAYOUTS
+    content = page_content(payload, builtin=builtin)
+    row = db.get(CustomPage, slug)
+    if row is None:
+        if not builtin:
+            raise HTTPException(404, "Страница не найдена")
+        if payload.revision != 0:
+            raise HTTPException(409, "Настройки изменились. Обновите страницу и повторите действие")
+        row = CustomPage(slug=slug, draft=content, revision=1)
+        db.add(row)
+    else:
+        check_revision(row, payload.revision)
+        row.draft = content
+        row.revision += 1
     write_audit(db, action="page_draft_update", user=admin, request=request, entity="custom_page",
                 entity_id=slug, detail={"revision": row.revision}, commit=False)
     db.commit()
@@ -211,7 +275,7 @@ def edit_page(slug: Slug, payload: PageEdit, db: Db, admin: AdminDep, request: R
 
 
 @router.post("/admin/pages/{slug}/publication")
-def publish_page(slug: Slug, payload: PageAction, db: Db, admin: AdminDep, request: Request):
+def publish_page(slug: ManagedSlug, payload: PageAction, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     row = get_page(db, slug)
     check_revision(row, payload.revision)
@@ -220,7 +284,8 @@ def publish_page(slug: Slug, payload: PageAction, db: Db, admin: AdminDep, reque
         source = db.get(CustomPageVersion, (slug, payload.version))
         if source is None:
             raise HTTPException(404, "Версия не найдена")
-    content = page_content(PageContent.model_validate(source.content if source else row.draft))
+    content = page_content(PageContent.model_validate(source.content if source else row.draft),
+                           builtin=slug in BUILTIN_LAYOUTS)
     if not content["blocks"]:
         raise HTTPException(422, "Добавьте хотя бы один блок")
     row.revision += 1
@@ -234,7 +299,7 @@ def publish_page(slug: Slug, payload: PageAction, db: Db, admin: AdminDep, reque
 
 
 @router.delete("/admin/pages/{slug}/publication")
-def unpublish_page(slug: Slug, revision: int, db: Db, admin: AdminDep, request: Request):
+def unpublish_page(slug: ManagedSlug, revision: int, db: Db, admin: AdminDep, request: Request):
     lock_access(db, admin)
     row = get_page(db, slug)
     check_revision(row, revision)
@@ -271,8 +336,14 @@ def context(db: Db, user: Viewer):
             slug = key[7:]
             if version := published_page(db, role, slug):
                 pages.append({"slug": slug, "title": version.content["title"]})
+    layouts = {BUILTIN_LAYOUTS[slug]: number for slug, number in db.execute(
+        select(CustomPage.slug, CustomPage.published).where(
+            CustomPage.slug.in_(BUILTIN_LAYOUTS), CustomPage.published.is_not(None)))
+        if rules.get(BUILTIN_LAYOUTS[slug]) != "closed" and (
+            can_open_module(user.role, BUILTIN_LAYOUTS[slug])
+            or rules.get(BUILTIN_LAYOUTS[slug]) in ("link", "menu"))}
     return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
-            "labels": {key: BUILTIN_PAGES[key] for key in BUILTIN_PAGES if rules.get(key) == "menu"},
+            "layouts": layouts, "labels": {key: BUILTIN_PAGES[key] for key in BUILTIN_PAGES if rules.get(key) == "menu"},
             "pages": sorted(pages, key=lambda item: item["title"])}
 
 
@@ -304,6 +375,34 @@ def view_page(slug: Slug, db: Db, user: Viewer, on_date: date | None = None):
         raise HTTPException(404, "Страница недоступна или не опубликована")
     data = {"content": version.content, "version": version.number}
     if any(b["type"].startswith("staffing-") for b in version.content["blocks"]):
+        day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
+        data["staffing"] = staffing_summary(db, day)
+    return data
+
+
+@router.get("/pages/builtin/{key}")
+@custom_role_access
+def view_builtin_page(key: Slug, db: Db, user: Viewer, on_date: date | None = None):
+    slug = f"@{key}"
+    path = BUILTIN_LAYOUTS.get(slug)
+    if path is None:
+        raise HTTPException(404, "Неизвестная страница")
+    role = db.get(AccessRole, user.role)
+    mode = role.page_modes.get(path) if role else None
+    native = can_open_module(user.role, path)
+    if mode == "closed" or (not native and mode not in ("link", "menu")):
+        raise HTTPException(403, "Страница недоступна для этой роли")
+    page = db.get(CustomPage, slug)
+    if page is None or page.published is None:
+        return {"content": None, "native": native}
+    version = db.get(CustomPageVersion, (slug, page.published))
+    if version is None:
+        raise HTTPException(404, "Опубликованная версия не найдена")
+    blocks = [block for block in version.content["blocks"]
+              if (block["type"] != "native-screen" or native)
+              and (not block["type"].startswith("staffing-") or (role and STAFFING in role.permissions))]
+    data = {"content": {"title": version.content["title"], "blocks": blocks}, "native": native}
+    if any(block["type"].startswith("staffing-") for block in blocks):
         day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
         data["staffing"] = staffing_summary(db, day)
     return data

@@ -1,4 +1,4 @@
-"""Access policy for configurable pages. Legacy modules keep their existing policy."""
+"""Page catalog and the access boundary of the original application modules."""
 from sqlalchemy import func, select, update
 from fastapi import HTTPException
 
@@ -17,6 +17,22 @@ BUILTIN_PAGES = {
     "/reports-center": "Центр отчётов", "/refs": "Справочники", "/import": "Импорт",
     "/users": "Пользователи", "/audit": "Журнал аудита", "/phase2": "Этап 2",
 }
+
+
+# The @ prefix cannot occur in a user-created slug. Layouts can therefore use
+# the same draft and version storage without changing existing page URLs.
+BUILTIN_LAYOUTS = {f"@{path[1:].replace('/', '-')}": path for path in BUILTIN_PAGES}
+MODULE_ROLES = {
+    "/shop/my-day": ("foreman", "admin"),
+    **dict.fromkeys(("/dashboard", "/progress", "/headcount", "/daily-headcount",
+                     "/timesheet", "/concrete", "/rebar", "/reports-center", "/phase2"), OFFICE),
+    "/refs": ("engineer", "admin"), "/import": ("engineer", "admin"),
+    "/users": ("admin",), "/audit": ("admin",),
+}
+
+
+def can_open_module(code, path):
+    return code in (*OFFICE, "foreman") and code in MODULE_ROLES.get(path, (*OFFICE, "foreman"))
 
 
 def staff_grants(code):
@@ -47,5 +63,15 @@ def ensure_admin_remains(db, user, *, role, active):
 
 
 def validate_role(db, code):
-    if code is None or db.get(AccessRole, code) is None:
-        raise HTTPException(422, "Неизвестная роль")
+    role = db.get(AccessRole, code) if code is not None else None
+    if role is None or role.is_deleted:
+        raise HTTPException(422, "Неизвестная или удалённая роль")
+
+
+def validate_schedule_roles(db, roles):
+    # Preserve existing support for external role codes, while preventing
+    # deleted identities from silently becoming recipients again.
+    for code in roles:
+        role = db.get(AccessRole, code)
+        if role is not None and role.is_deleted:
+            raise HTTPException(422, "Роль получателя удалена")

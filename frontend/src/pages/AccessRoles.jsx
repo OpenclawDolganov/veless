@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { errText, get, post, put } from '../api';
+import { del, errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
 
@@ -29,6 +29,18 @@ export default function AccessRoles() {
       toast('Роль сохранена', 'ok');
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
+  const remove = async () => {
+    if (!window.confirm(`Удалить роль «${form.title}»? Код роли нельзя будет использовать повторно.`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await del(`/api/admin/access/roles/${encodeURIComponent(form.code)}?revision=${form.revision}`);
+      choose(null);
+      await catalog.reload();
+      app.refreshAccess();
+      toast('Роль удалена', 'ok');
+    } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
   const setMode = (page, mode) => setForm((old) => {
     const page_modes = { ...old.page_modes };
     if (mode) page_modes[page] = mode;
@@ -38,6 +50,7 @@ export default function AccessRoles() {
   const togglePermission = (code, allowed) => setForm((old) => ({
     ...old, permissions: allowed ? [...old.permissions, code] : old.permissions.filter((p) => p !== code),
   }));
+  const pages = Object.entries(catalog.data?.pages || {});
   return <>
     <PageHeader title="Роли и доступ" subtitle="Настройте права на данные и доступ к страницам."
       right={<Btn kind="primary" onClick={() => choose(emptyRole())}>Новая роль</Btn>} />
@@ -54,8 +67,8 @@ export default function AccessRoles() {
       <Card title={form.revision ? 'Настройки роли' : 'Новая роль'}>
         {error && <Notice kind="err">{error}</Notice>}
         <div className="grid cols-2">
-          <Field label="Код роли" hint="Латиница, цифры и дефис, от 2 до 16 знаков">
-            <Input required pattern="[a-z][a-z0-9\-]{1,15}" value={form.code}
+          <Field label="Код роли" hint="От 2 до 16 знаков: начните с латинской буквы. Можно использовать цифры и дефис. Код сохраняется строчными буквами.">
+            <Input required pattern="[A-Za-z][A-Za-z0-9\-]{1,15}" value={form.code}
               readOnly={form.revision !== null} onChange={(e) => setForm({ ...form, code: e.target.value })} />
           </Field>
           <Field label="Название роли">
@@ -69,12 +82,11 @@ export default function AccessRoles() {
             onChange={(e) => togglePermission(key, e.target.checked)} />
         ))}
         <h3>Страницы</h3>
-        {form.builtin && <p className="muted small">Для штатных экранов правила меню действуют в пределах существующих прав модуля.</p>}
+        <p className="muted small">Доступ открывает страницу. Для штатного модуля и данных блока действуют отдельные права.</p>
         <div className="grid cols-2">
-          {Object.entries(catalog.data.pages).filter(([path]) => form.builtin || path.startsWith('custom:'))
-            .map(([path, title]) => <Field key={path} label={title}>
+          {pages.map(([path, title]) => <Field key={path} label={title}>
               <Select value={form.page_modes[path] || ''} onChange={(e) => setMode(path, e.target.value)}>
-                <option value="">{path.startsWith('custom:') ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
+                <option value="">{path.startsWith('custom:') || !form.builtin ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
                 <option value="closed">Закрыта</option>
                 <option value="link">Только по ссылке</option>
                 <option value="menu">По ссылке и в меню</option>
@@ -85,8 +97,9 @@ export default function AccessRoles() {
           <Btn type="submit" kind="primary" busy={busy}>Сохранить роль</Btn>
           {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => choose({
             ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false,
-            page_modes: Object.fromEntries(Object.entries(form.page_modes).filter(([key]) => key.startsWith('custom:'))),
+            page_modes: { ...form.page_modes },
           })}>Копировать роль</Btn>}
+          {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={remove}>Удалить роль</Btn>}
           <Btn disabled={busy} onClick={() => choose(null)}>Закрыть редактор</Btn>
         </div>
       </Card>
