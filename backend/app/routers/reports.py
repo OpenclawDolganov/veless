@@ -98,7 +98,7 @@ from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
 from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
-from ..services.shop_autofact import day_frozen, sync_auto_fact
+from ..services.shop_autofact import day_frozen, is_shop_work, report_shop_records, sync_auto_fact
 from ..services.shift_xlsx import shift_report_bytes
 
 router = APIRouter(tags=["reports"])
@@ -212,6 +212,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     } for x in (r.rollcall or [])]
 
     items = []
+    shop_records = report_shop_records(db, r)
     for no, it in enumerate(sorted(r.work_items or [], key=lambda x: (x.sort_order or 0, x.id)), 1):
         items.append({
             "no": no, "id": it.id, "sort_order": it.sort_order,
@@ -236,6 +237,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "volume": it.volume, "planned_volume": it.planned_volume, "percent": it.percent,
             "status": it.status, "hours": it.hours,
             "deviation_reason": it.deviation_reason, "description": it.description,
+            "shop_records": shop_records if is_shop_work(it) else [],
             "rebar_items": [rebar_item_brief(x) for x in (it.rebar_items or [])],
             "rebar_total_kg": round(sum(float(x.weight or 0) for x in (it.rebar_items or [])), 1),
             "workers": [{

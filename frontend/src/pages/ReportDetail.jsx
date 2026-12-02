@@ -1,3 +1,4 @@
+import ShopProductionDetails from '../components/ShopProductionDetails';
 /* Карточка отчёта за смену: просмотр всеми блоками, проверка/возврат офисом,
  * выгрузки в Excel и печать A4. */
 import React, { useState } from 'react';
@@ -203,7 +204,7 @@ export default function ReportDetail() {
           { key: 'no', title: '№', num: true },
           { key: 'work_type', title: 'Вид работ', render: (r) => (
             <>{r.work_type} <CatalogReviewBadge item={r} />
-              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}</>
+              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}<ShopProductionDetails records={r.shop_records} /></>
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
