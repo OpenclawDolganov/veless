@@ -6,7 +6,7 @@
  * После отправки данные за дату заморожены (409) до возврата офисом.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link , useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { del, download, get, isOffline, nf, openPrint, patch, post, errText, dt } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { STATUS_KEYS, useI18n } from '../i18n';
@@ -16,6 +16,8 @@ import { constructionLabel, ConstructionSelect } from "../components/AlbumConstr
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, ReportWorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue, listQueue } from '../offline/queue';
+import { ShopDayPanel } from './ShopMyDay';
+import { normalizePagePath } from '../pageAccess';
 import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
@@ -504,13 +506,26 @@ function MaterialModal({ open, onClose, onSave, refs, items, entries, reportAlbu
 }
 
 /* ---------------------------------------------------------------- страница */
-export default function DailyReport() {
+export default function DailyReport({ shopWorkflow = false }) {
   const app = useApp();
+  const isReinforcement = app.role === 'reinforcement';
   const { toast } = useToast();
   const { t, lang } = useI18n();
   const { refs: refsRaw, loading: refsLoading } = useRefs();
-  const [date, setDate] = useState('');
-  const [shift, setShift] = useState('day');
+  const [sp, setSp] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const [localDate, setLocalDate] = useState('');
+  const [localShift, setLocalShift] = useState('day');
+  const requestedDate = sp.get('date') || '';
+  const date = shopWorkflow ? (/^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : '') : localDate;
+  const shift = shopWorkflow ? (sp.get('shift') === 'night' ? 'night' : 'day') : localShift;
+  const setPeriod = (field, value) => {
+    const params = new URLSearchParams(sp);
+    if (value) params.set(field, value);
+    else params.delete(field);
+    setSp(params);
+  };
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -526,14 +541,22 @@ export default function DailyReport() {
   const [signNote, setSignNote] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const [returnOpen, setReturnOpen] = useState(false);
-  const [sp] = useSearchParams();
   /* Вкладка «Смена и погода» убрана из системы: прямые ссылки tab=weather
    * ведут на «Перекличку», вкладка по умолчанию — тоже она. */
   const TABS = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'sign'];
   const requested = sp.get('tab');
-  const initialTab = (requested && requested !== 'weather' && TABS.includes(requested))
+  const initialTab = (requested && requested !== 'weather' && !(isReinforcement && requested === 'materials') && TABS.includes(requested))
     ? requested : 'rollcall';
-  const [tab, setTab] = useState(initialTab);
+  const [localTab, setLocalTab] = useState(initialTab);
+  const tab = shopWorkflow ? (normalizePagePath(pathname) === '/shop/my-day' ? 'works' : initialTab) : localTab;
+  const shopTitle = t('nav.shopday');
+  const worksTitle = shopWorkflow ? shopTitle : t('report.works');
+  const setTab = (next) => {
+    if (!shopWorkflow) { setLocalTab(next); return; }
+    const params = new URLSearchParams({ date: date || data.report_date, shift });
+    if (next !== 'works') params.set('tab', next);
+    navigate({ pathname: next === 'works' ? '/shop/my-day' : '/daily-report', search: params.toString() });
+  };
   const [hoursDraft, setHoursDraft] = useState({});
   const [weatherBusy, setWeatherBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -557,11 +580,11 @@ export default function DailyReport() {
     try {
       const d = await get('/api/daily-report', { on_date: date, shift });
       setData(d);
-      if (!date && d.report_date) setDate(d.report_date);
+      if (!shopWorkflow && !date && d.report_date) setLocalDate(d.report_date);
       setError(null);
       setHoursDraft({});
     } catch (e) { setError(e); } finally { setLoading(false); }
-  }, [date, shift, app.can.foreman]);
+  }, [date, shift, app.can.foreman, shopWorkflow]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -651,6 +674,7 @@ export default function DailyReport() {
     try {
       await post(`/api/reports/${rid}/rollcall/confirm`, { front: frontDraft });
       await load();
+      if (shopWorkflow) setTab('works');
       toast(t('rollcall.confirmed'), 'ok');
     } catch (e) {
       toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
@@ -689,7 +713,8 @@ export default function DailyReport() {
   const editedHours = brigade.filter((r) => hoursDraft[r.id] !== undefined && hoursDraft[r.id] !== '');
   const next = data.next_actions || [];
 
-  const stageList = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'signed', 'submitted'];
+  const stageList = ['rollcall', 'works', 'machinery', 'materials', 'timesheet', 'signed', 'submitted']
+    .filter((stage) => !isReinforcement || stage !== 'materials');
 
   const exportFile = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
     .then((n) => toast(`Файл сохранён: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
@@ -702,8 +727,8 @@ export default function DailyReport() {
         subtitle={`${localize('site', data.site_id, data.site) || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
         right={(
           <>
-            <DateInput value={date} max={new Intl.DateTimeFormat('en-CA', { timeZone: data.rollcall_timezone || 'Asia/Barnaul' }).format(new Date())} onChange={(e) => setDate(e.target.value)} />
-            <Select value={shift} onChange={(e) => setShift(e.target.value)} style={{ width: 110 }}
+            <DateInput value={date || data.report_date} max={new Intl.DateTimeFormat('en-CA', { timeZone: data.rollcall_timezone || 'Asia/Barnaul' }).format(new Date())} onChange={(e) => (shopWorkflow ? setPeriod('date', e.target.value) : setLocalDate(e.target.value))} />
+            <Select value={shift} onChange={(e) => (shopWorkflow ? setPeriod('shift', e.target.value) : setLocalShift(e.target.value))} style={{ width: 110 }}
               options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
             <ReportWorkLocation key={data.id} value={data} tree={locationTree}
               disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 45ch)' }}
@@ -735,7 +760,7 @@ export default function DailyReport() {
                 onClick={async () => {
                   setWeatherBusy(true);
                   try {
-                    const w = await get('/api/weather/auto', { day: date, shift });
+                    const w = await get('/api/weather/auto', { day: data.report_date, shift });
                     if (w && w.ok && w.weather) {
                       await send({
                         method: 'PATCH', path: `/api/reports/${rid}`, silent: true,
@@ -835,7 +860,7 @@ export default function DailyReport() {
 
       {!frozen && (
         <div style={{ marginTop: 12 }}>
-          <ReportAssistant data={data} st={st}
+          <ReportAssistant data={data} st={st} worksTitle={worksTitle} isReinforcement={isReinforcement}
             gotoTab={(tb) => { setTab(tb); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
             openSign={() => {
               setTab('sign');
@@ -848,9 +873,9 @@ export default function DailyReport() {
       <div className="tabs" style={{ marginTop: 12 }}>
         {[
           { id: 'rollcall', title: `${t('report.rollcall')} (${data.totals.brigade_present})` },
-          { id: 'works', title: `${t('report.works')} (${data.totals.works})` },
+          { id: 'works', title: `${worksTitle} (${data.totals.works})` },
           { id: 'machinery', title: `${t('report.machinery')} (${data.machinery_items.length})` },
-          { id: 'materials', title: `${t('report.materials')} (${data.material_items.length})` },
+          ...(!isReinforcement ? [{ id: 'materials', title: `${t('report.materials')} (${data.material_items.length})` }] : []),
           { id: 'timesheet', title: t('report.timesheet') },
           { id: 'sign', title: t('report.sign') },
         ].map((x) => (
@@ -948,6 +973,10 @@ export default function DailyReport() {
         </Card>
       )}
 
+      {tab === 'works' && shopWorkflow && (
+        <ShopDayPanel key={data.id} date={data.report_date} shift={shift} onChanged={load} />
+      )}
+
       {tab === 'works' && (
         <Card title={t('report.works')}
           subtitle={t('daily.worksHint')}
@@ -1021,7 +1050,7 @@ export default function DailyReport() {
         </Card>
       )}
 
-      {tab === 'materials' && (
+      {tab === 'materials' && !isReinforcement && (
         <Card title={t('report.materials')}
           subtitle="Расход за смену (включая арматурные позиции в кг)"
           right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMatModal(true)}>Добавить материал</Btn>}>
@@ -1295,19 +1324,19 @@ export default function DailyReport() {
 
 /* Помощник прораба (этап D): живой чек-лист шагов отчёта с подсказками.
  * Строится из stages/totals — тем же контрактом, что и чипы этапов. */
-function ReportAssistant({ data, st, gotoTab, openSign }) {
+function ReportAssistant({ data, st, worksTitle, isReinforcement, gotoTab, openSign }) {
   /* Этап D: живой чек-лист шагов отчёта. Показываем только следующий шаг —
    * короткий ответ «что делать сейчас», остальные — счётчиком справа. */
   const { t } = useI18n();
   const steps = [];
   if (!st.rollcall) steps.push({ tab: 'rollcall', title: t('report.rollcall'), hint: t('assistant.rollcall') });
   /* Вкладка «Смена и погода» убрана из системы: подсказка без перехода на вкладку. */
-  if (!st.works) steps.push({ tab: 'works', title: t('report.works'), hint: t('assistant.works') });
+  if (!st.works) steps.push({ tab: 'works', title: worksTitle, hint: t('assistant.works') });
   if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: t('assistant.idleTitle'), hint: t('assistant.idle', { hours: nf(data.totals.idle_hours, 1) }) });
   if (data.totals.deviations > 0) steps.push({ tab: 'works', title: t('assistant.deviations'), hint: t('assistant.deviationsHint', { count: data.totals.deviations }) });
   if (!st.timesheet) steps.push({ tab: 'timesheet', title: t('report.timesheet'), hint: t('assistant.timesheet') });
   if (!st.machinery) steps.push({ tab: 'machinery', title: t('report.machinery'), hint: t('assistant.machinery'), optional: true });
-  if (!st.materials) steps.push({ tab: 'materials', title: t('report.materials'), hint: t('assistant.materials'), optional: true });
+  if (!isReinforcement && !st.materials) steps.push({ tab: 'materials', title: t('report.materials'), hint: t('assistant.materials'), optional: true });
   if (!st.signed) steps.push({ tab: 'sign', title: t('assistant.signature'), hint: t('assistant.signHint'), act: openSign, actTitle: t('assistant.sign') });
   if (!st.submitted) steps.push({ tab: 'sign', title: t('assistant.submit'), hint: t('assistant.submitHint'), primary: true });
   const next = steps[0];

@@ -57,6 +57,7 @@ def main():
         s.status("Закрытая страница не добавляется режимом", viewer.get("/api/dashboard"), 403)
         s.status("Управление ролями закрыто", viewer.get(roles), 403)
         s.eq("Цех показывает собственный день", viewer.get("/api/rebar/shop/my-day").json()["foreman_id"], user["id"])
+        s.status("Для открытого цеха доступен каталог позиций", viewer.get("/api/rebar/shop/position-catalog"), 200)
 
         def edit(**changes):
             return admin.put(f"{roles}/{role['code']}", json={
@@ -68,6 +69,8 @@ def main():
         role = edit(page_modes={**modes, "/daily-report": "closed"}, start_page=None)
         s.status("Закрытый отчёт недоступен в той же сессии", viewer.get(daily, params=query), 403)
         s.status("Закрытие отчёта отзывает право правки", viewer.patch(own_url, json={"note": "нет"}), 403)
+        role = edit(page_modes={**modes, "/shop/my-day": "closed"})
+        s.status("Без доступа к цеху каталог подбора закрыт", viewer.get("/api/rebar/shop/position-catalog"), 403)
         role = edit(work_mode="office")
         s.eq("Режим можно изменить на офис", viewer.get(context).json()["work_mode"], "office")
         s.eq("Офис видит реестр вместо формы", viewer.get(daily, params=query).json()["office_view"], True)
