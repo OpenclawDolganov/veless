@@ -74,7 +74,7 @@ def reports_list(db: DbDep, office: OfficeReadDep):
 def _filters_meta(db: Session) -> dict:
     return {
         "foremen": [{"id": u.id, "name": u.full_name, "code": u.code}
-                    for u in db.scalars(select(User).where(User.role == "foreman")
+                    for u in db.scalars(select(User).where(User.effective_role == "foreman")
                                         .order_by(User.full_name)).all()],
         "work_types": [{"id": w.id, "name": w.name}
                        for w in db.scalars(select(WorkType).order_by(WorkType.name)).all()],
@@ -138,7 +138,7 @@ def _tpl(t: ReportTemplate) -> dict:
 def list_templates(db: DbDep, office: OfficeReadDep, report_code: str | None = None):
     q = select(ReportTemplate)
     items = list(db.scalars(q.order_by(ReportTemplate.name)).all())
-    items = [t for t in items if t.is_shared or t.owner_id == office.id or office.role == ADMIN]
+    items = [t for t in items if t.is_shared or t.owner_id == office.id or office.effective_role == ADMIN]
     if report_code:
         items = [t for t in items if t.report_code == report_code]
     return {"items": [_tpl(t) for t in items], "count": len(items)}
@@ -149,7 +149,7 @@ def create_template(payload: TemplateIn, request: Request, db: DbDep, office: Of
     if payload.report_code not in rc.REPORTS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"Отчёт «{payload.report_code}» не найден")
-    if payload.is_shared and office.role != ADMIN:
+    if payload.is_shared and office.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Общий шаблон может создать только администратор")
     t = ReportTemplate(name=payload.name.strip(), report_code=payload.report_code,
@@ -166,9 +166,9 @@ def create_template(payload: TemplateIn, request: Request, db: DbDep, office: Of
 @router.patch("/templates/{tid}")
 def update_template(tid: int, payload: TemplateIn, request: Request, db: DbDep, office: OfficeDep):
     t = get_or_404(db, ReportTemplate, tid, "Шаблон отчёта")
-    if t.owner_id != office.id and office.role != ADMIN and not t.is_shared:
+    if t.owner_id != office.id and office.effective_role != ADMIN and not t.is_shared:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Чужой личный шаблон недоступен")
-    if (t.is_shared or payload.is_shared) and office.role != ADMIN:
+    if (t.is_shared or payload.is_shared) and office.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Общие шаблоны меняет только администратор")
     t.name = payload.name.strip()
     t.config = payload.config
@@ -182,7 +182,7 @@ def update_template(tid: int, payload: TemplateIn, request: Request, db: DbDep, 
 @router.delete("/templates/{tid}")
 def delete_template(tid: int, request: Request, db: DbDep, office: OfficeDep):
     t = get_or_404(db, ReportTemplate, tid, "Шаблон отчёта")
-    if t.owner_id != office.id and office.role != ADMIN:
+    if t.owner_id != office.id and office.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя удалить чужой шаблон")
     db.delete(t)
     db.commit()

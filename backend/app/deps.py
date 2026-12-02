@@ -60,9 +60,9 @@ def brief_user(u: User | None) -> dict | None:
     if not u:
         return None
     return {
-        "id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role,
+        "id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "base_role": u.effective_role,
         "position": u.position, "code": u.code, "language": u.language,
-        "ui_mode": "simple" if u.role == "foreman" else u.ui_mode,
+        "ui_mode": "simple" if u.effective_role == "foreman" else u.ui_mode,
         "theme": u.theme, "is_active": u.is_active,
         "organization": u.organization.name if u.organization else None,
         "section": u.section.name if getattr(u, "section", None) else None,

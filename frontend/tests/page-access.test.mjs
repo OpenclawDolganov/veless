@@ -1,25 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canOpenBuiltin, canOpenPage, rolePageAccess } from '../src/pageAccess.js';
+import { canOpenPage, rolePageAccess } from '../src/pageAccess.js';
 
-test('page rules restrict existing routes and cannot grant access above legacy limits', () => {
-  assert.equal(canOpenBuiltin('manager', { '/daily-report': 'link' }, '/daily-report'), true);
-  assert.equal(canOpenBuiltin('manager', { '/reports': 'closed' }, '/Reports/123/'), false);
-  assert.equal(canOpenBuiltin('engineer', { '/facts': 'closed' }, '/facts/321'), false);
-  assert.equal(canOpenBuiltin('foreman', { '/headcount': 'menu' }, '/headcount'), false);
-  assert.equal(canOpenBuiltin('observer', { '/structure': 'menu' }, '/structure'), false);
-  assert.equal(canOpenBuiltin('observer', {}, '/profile'), true);
-});
-
-
-test('page grants do not grant the original module or its detail routes', () => {
+test('open pages show native screens and closed rules cover detail URLs', () => {
+  for (const role of ['manager', 'observer']) {
+    assert.equal(canOpenPage(role, { '/headcount': 'menu' }, '/Headcount/'), true);
+    assert.equal(canOpenPage(role, { '/reports': 'link' }, '/reports/123'), true);
+    assert.equal(canOpenPage(role, { '/reports': 'closed' }, '/Reports/123/'), false);
+    assert.equal(canOpenPage(role, {}, '/profile'), true);
+  }
   assert.equal(canOpenPage('observer', {}, '/headcount'), false);
-  assert.equal(canOpenPage('observer', { '/headcount': 'menu' }, '/Headcount/'), true);
-  assert.equal(canOpenBuiltin('observer', { '/headcount': 'menu' }, '/headcount'), false);
-  assert.equal(canOpenPage('observer', { '/reports': 'link' }, '/reports/123'), false);
-  assert.equal(canOpenPage('engineer', { '/reports': 'closed' }, '/reports/123'), false);
+  assert.equal(canOpenPage('foreman', {}, '/headcount'), false);
 });
-
 
 test('role editor shows the effective access for defaults and existing rules', () => {
   const foreman = { code: 'foreman', builtin: true, page_modes: {} };

@@ -51,7 +51,7 @@ SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
 
 def _office(user: User) -> None:
-    if user.role == FOREMAN and not has_granted_page_read(user):
+    if user.effective_role == FOREMAN and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "«Утренняя численность» — офисный экран (прорабу недоступен)")
     ensure_page_read_roles(user, OFFICE_ROLES)
@@ -62,7 +62,7 @@ def _collect(db: Session, day: _date, shift: str | None) -> dict:
     if shift:
         q = q.where(ShiftReport.shift == shift)
     reports = list(db.scalars(q.order_by(ShiftReport.foreman_id)).all())
-    foremen = list(db.scalars(select(User).where(User.role == FOREMAN,
+    foremen = list(db.scalars(select(User).where(User.effective_role == FOREMAN,
                                                  User.is_active.is_(True))).all())
 
     people: dict[int, dict] = {}

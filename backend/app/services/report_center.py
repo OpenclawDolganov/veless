@@ -540,7 +540,7 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
 def r_discipline(db: Session, f: dict) -> list[dict]:
     """15. Дисциплина отчётности по прорабам."""
     d1, d2 = period(f)
-    foremen = db.scalars(select(User).where(User.role == "foreman", User.is_active.is_(True))).all()
+    foremen = db.scalars(select(User).where(User.effective_role == "foreman", User.is_active.is_(True))).all()
     days = max((d2 - d1).days + 1, 1)
     out = []
     for u in foremen:

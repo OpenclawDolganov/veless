@@ -4,7 +4,7 @@ import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } f
 import { useApp, useLoad, useToast } from '../store';
 import { canStartOn, rolePageAccess } from '../pageAccess';
 
-const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, work_mode: 'office', start_page: null, revision: null });
+const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, base_role: null, work_mode: 'office', start_page: null, revision: null });
 
 export default function AccessRoles() {
   const app = useApp();
@@ -18,8 +18,8 @@ export default function AccessRoles() {
     event.preventDefault();
     setBusy(true);
     setError('');
-    const { code, revision, title, permissions, page_modes, start_page, work_mode } = form;
-    const settings = { title, permissions, page_modes, start_page, work_mode };
+    const { code, revision, title, permissions, page_modes, start_page, work_mode, base_role } = form;
+    const settings = { title, permissions, page_modes, start_page, work_mode, base_role };
     try {
       const saved = revision === null
         ? await post('/api/admin/access/roles', { code, ...settings })
@@ -90,9 +90,21 @@ export default function AccessRoles() {
           hint={form.builtin ? 'У встроенной роли режим задан системой.'
             : 'Прораб работает со своими сменными отчётами. Офис просматривает отчёты в открытых разделах.'}>
           <Select disabled={form.builtin} value={form.work_mode || 'office'}
-            onChange={(e) => setForm({ ...form, work_mode: e.target.value })}>
+            onChange={(e) => setForm({ ...form, work_mode: e.target.value,
+              base_role: e.target.value === 'foreman' ? 'foreman' : 'manager' })}>
             <option value="foreman">Прораб</option>
             <option value="office">Офис</option>
+          </Select>
+        </Field>
+        <Field label="Базовая роль" hint="Определяет права на действия, сценарий помощника и уведомления. Список страниц задаёт меню; действия в API разрешены в полном объёме выбранной базы.">
+          <Select required={form.revision === null} disabled={form.builtin} value={form.base_role || ''}
+            onChange={(e) => setForm({ ...form, base_role: e.target.value || null,
+              work_mode: e.target.value === 'foreman' ? 'foreman' : 'office' })}>
+            <option value="" disabled={form.revision === null}>
+              {form.revision === null ? 'Выберите базовую роль' : 'Только настроенные страницы'}
+            </option>
+            {Object.entries({ foreman: 'Прораб', engineer: 'Инженер', manager: 'Руководитель проекта', admin: 'Администратор' })
+              .map(([code, title]) => <option key={code} value={code}>{title}</option>)}
           </Select>
         </Field>
         <h3>Права</h3>
@@ -126,6 +138,7 @@ export default function AccessRoles() {
           <Btn type="submit" kind="primary" busy={busy}>Сохранить роль</Btn>
           {form.revision && form.code !== 'admin' && <Btn disabled={busy} onClick={() => {
             const copy = { ...form, code: '', title: `${form.title} (копия)`, revision: null, builtin: false };
+            copy.page_modes = Object.fromEntries(pages.map(([path]) => [path, rolePageAccess(form, path) === 'open' ? 'menu' : 'closed']));
             if (copy.start_page && !canStartOn(copy, copy.start_page, published)) copy.start_page = null;
             choose(copy);
           }}>Копировать роль</Btn>}

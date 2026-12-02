@@ -52,7 +52,7 @@ def user_by_telegram(db: Session, telegram_id: int) -> User | None:
 
 def can_attach(db: Session, user: User, fact: WorkFact) -> bool:
     """Только свои факты: автор (прораб) отчёта факта или администратор."""
-    if user.role == "admin":
+    if user.effective_role == "admin":
         return True
     if fact.foreman_id == user.id:
         return True

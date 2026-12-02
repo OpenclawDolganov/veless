@@ -24,8 +24,8 @@ export default function Profile() {
   const [installEvt, setInstallEvt] = useState(null);
   const [swState, setSwState] = useState('не зарегистрирован');
   const [remind, setRemind] = useState(true);
-  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), [], { skip: !app.builtin });
-  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), [], { skip: !app.builtin });
+  const notifs = useLoad(() => get('/api/auth/notifications', { limit: 50 }), [], { skip: !app.hasActionRole });
+  const prefs = useLoad(() => get('/api/assistant/prefs').catch(() => ({ assistant_reminders: true })), [], { skip: !app.hasActionRole });
   useEffect(() => {
     if (prefs.data && prefs.data.assistant_reminders !== undefined) {
       setRemind(!!prefs.data.assistant_reminders);
@@ -116,7 +116,7 @@ export default function Profile() {
               {LANGS.map((l) => <option key={l.code} value={l.code}>{l.title} ({l.code})</option>)}
             </Select>
           </Field>
-          {u.role !== 'foreman' && <Field label="Режим интерфейса">
+          {!app.can.foreman && <Field label="Режим интерфейса">
             <Select value={f.ui_mode} onChange={(e) => set('ui_mode', e.target.value)}
               options={[{ id: 'simple', title: 'Простой (минимум полей)' }, { id: 'detailed', title: 'Подробный (все поля)' }]} />
           </Field>}
@@ -177,7 +177,7 @@ export default function Profile() {
         </Card>
       </div>
 
-      {app.builtin && <Card title="Проактивные напоминания помощника">
+      {app.hasActionRole && <Card title="Проактивные напоминания помощника">
         <Check checked={!!remind} onChange={(e) => {
           const v = e.target.checked;
           const prev = remind;
@@ -192,7 +192,7 @@ export default function Profile() {
         </div>
       </Card>}
 
-      {app.builtin && <Card title="Уведомления" right={(
+      {app.hasActionRole && <Card title="Уведомления" right={(
         <Btn sm kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); notifs.reload(); }}>
           Прочитаны все
         </Btn>

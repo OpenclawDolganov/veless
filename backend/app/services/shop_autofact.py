@@ -40,7 +40,7 @@ def day_frozen(db: Session, foreman_id: int, day: _date) -> ShiftReport | None:
 
 
 def assert_day_editable(db: Session, user: User, foreman_id: int, day: _date) -> None:
-    if user.role == ADMIN:
+    if user.effective_role == ADMIN:
         return
     rep = day_frozen(db, foreman_id, day)
     if rep:

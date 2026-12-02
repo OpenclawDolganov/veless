@@ -38,6 +38,7 @@ class RoleSettings(BaseModel):
     title: Title
     permissions: list[Literal["staffing.summary"]] = Field(default_factory=list, max_length=1)
     page_modes: dict[str, Literal["closed", "link", "menu"]] = Field(default_factory=dict)
+    base_role: Literal["foreman", "engineer", "manager", "admin"] | None = None
     work_mode: Literal["foreman", "office"] = "office"
     start_page: Annotated[str, StringConstraints(max_length=55)] | None = None
 
@@ -124,6 +125,18 @@ def role_settings(db, payload, code, current=None):
             raise HTTPException(422, "Рабочий режим встроенной роли изменить нельзя")
         if code not in ROLES:
             data["work_mode"] = payload.work_mode
+    row = db.get(AccessRole, code)
+    base = payload.base_role if "base_role" in payload.model_fields_set else (row.base_role if row else None)
+    if code in ROLES:
+        if base not in (None, code):
+            raise HTTPException(422, "Базовую роль системного профиля изменить нельзя")
+    elif base:
+        mode = role_work_mode(base)
+        if "work_mode" in payload.model_fields_set and payload.work_mode != mode:
+            raise HTTPException(422, "Рабочий режим должен соответствовать базовой роли")
+        data.update(base_role=base, work_mode=mode)
+    elif "base_role" in payload.model_fields_set:
+        data["base_role"] = None
     # Accept old clients' link mode as an open page; no link-only access exists.
     data["page_modes"] = normalize_page_modes(data["page_modes"])
     keys = data["page_modes"].keys()
@@ -148,7 +161,8 @@ def role_settings(db, payload, code, current=None):
 def role_dict(row):
     return {"code": row.code, "title": row.title, "permissions": row.permissions,
             "page_modes": normalize_page_modes(row.page_modes), "start_page": row.start_page,
-            "revision": row.revision, "builtin": row.code in ROLES, "work_mode": role_work_mode(row.code, row)}
+            "revision": row.revision, "base_role": row.code if row.code in ROLES else row.base_role,
+            "builtin": row.code in ROLES, "work_mode": role_work_mode(row.code, row)}
 
 
 @router.get("/admin/access/roles")
@@ -366,7 +380,7 @@ def context(db: Db, user: Viewer):
         if rules.get(BUILTIN_LAYOUTS[slug]) != "closed" and (
             can_open_module(user.role, BUILTIN_LAYOUTS[slug])
             or rules.get(BUILTIN_LAYOUTS[slug]) == "menu")}
-    return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
+    return {"base_role": user.effective_role, "builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
             "work_mode": role_work_mode(user.role, role), "landing": landing_for(db, user.role, role), "layouts": layouts, "labels": {
                 key: title for key, title in BUILTIN_PAGES.items() if can_open_role_page(user.role, rules, key)
             },

@@ -27,7 +27,8 @@ export function AppProvider({ children }) {
   const [accessRevision, setAccessRevision] = useState(0);
   const refreshAccess = useCallback(() => setAccessRevision((n) => n + 1), []);
   const access = accessState?.token === token ? accessState.access : null;
-  const builtin = BUILTIN_ROLE_CODES.includes(user?.role);
+  const actionRole = access?.base_role ?? user?.base_role ?? user?.role;
+  const hasActionRole = BUILTIN_ROLE_CODES.includes(actionRole);
   const [toasts, setToasts] = useState([]);
   const [queue, setQueue] = useState(0);
   const [ping, setPing] = useState(null);
@@ -168,25 +169,25 @@ export function AppProvider({ children }) {
 
   /* /api/meta — состав объекта после входа */
   useEffect(() => {
-    if (!token || !builtin) { setMeta(null); return; }
+    if (!token || !hasActionRole) { setMeta(null); return; }
     get('/api/meta').then((m) => setMeta(m)).catch(() => {});
-  }, [token, builtin]);
+  }, [token, hasActionRole]);
 
   const accessLoading = !!(token && user && !user.must_change_password && accessState?.token !== token);
   const session = useMemo(() => ({
-    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, builtin, role: (user && user.role) || null,
+    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, hasActionRole, actionRole, role: (user && user.role) || null,
     login, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
     lang, setLang, theme, setTheme, toggleTheme, uiMode, setUiMode,
     queue, refreshQueue,
     can: {
-      office: isOffice((user && user.role) || ''),
-      editRefs: isEditor((user && user.role) || ''),
-      admin: (user && user.role) === 'admin',
+      office: isOffice(actionRole),
+      editRefs: isEditor(actionRole),
+      admin: actionRole === 'admin',
       foreman,
     },
-  }), [user, token, booting, accessLoading, access, refreshAccess, builtin, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, hasActionRole, actionRole, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

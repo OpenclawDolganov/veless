@@ -87,7 +87,7 @@ def frozen_report(db: Session, foreman_id: int, fact_date: _date, shift: str,
 
 
 def ensure_fact_editable(db: Session, user: User, fact: WorkFact) -> None:
-    if user.role in (ENGINEER, MANAGER):
+    if user.effective_role in (ENGINEER, MANAGER):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Офис не редактирует факты прорабов — только просмотр и возврат отчёта")
     if is_foreman(user) and fact.foreman_id != user.id:
@@ -98,7 +98,7 @@ def ensure_fact_editable(db: Session, user: User, fact: WorkFact) -> None:
             "Авто-факт цеховой работы: объём формируется только из журнала цеха",
         )
     rep = frozen_report(db, fact.foreman_id, fact.fact_date, fact.shift)
-    if rep and user.role != ADMIN:
+    if rep and user.effective_role != ADMIN:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Отчёт за {fact.fact_date:%d.%m.%Y} ({rep.shift}) отправлен — день заморожен "
@@ -197,7 +197,7 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
             return dup          # дедупликация офлайн-очереди
 
     rep = frozen_report(db, user.id, fact_date, payload.shift)
-    if rep and user.role != ADMIN:
+    if rep and user.effective_role != ADMIN:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"Отчёт за {fact_date:%d.%m.%Y} отправлен — факты заморожены (409)")
 
@@ -258,7 +258,7 @@ def my_today(db: DbDep, user=Depends(current_user), on_date: str | None = None,
     """Работы прораба на сегодня: план (сменное задание) + внесённые факты."""
     d = parse_date(on_date) or _date.today()
     today = _date.today()
-    if user.role in OFFICE_ROLES:
+    if user.effective_role in OFFICE_ROLES:
         return {"date": d.isoformat(), "is_office_view": True,
                 "message": "Офис видит сводку на дашборде и в журнале фактов",
                 "plans": [], "facts": [], "weather": None}
@@ -340,7 +340,7 @@ def list_facts(db: DbDep, user=Depends(current_user),
         q = q.where(WorkFact.deviation_reason.is_not(None))
     from ..services.excel_history import dated_work
     history = []
-    if user.role in OFFICE_ROLES and not (mine or foreman_id or status_ or with_deviation or hidden is True):
+    if user.effective_role in OFFICE_ROLES and not (mine or foreman_id or status_ or with_deviation or hidden is True):
         history = [r for r in dated_work(db, d1, d2, album_id=album_id, section_id=section_id)
                    if not work_type_id or r["work_type_id"] == work_type_id]
     q = q.order_by(WorkFact.fact_date.desc(), WorkFact.id.desc())
@@ -378,14 +378,14 @@ def fact_detail(fid: int, db: DbDep, user=Depends(current_user)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Чужой факт доступен только офису")
     d = fact_full(f)
     d["frozen"] = bool(frozen_report(db, f.foreman_id, f.fact_date, f.shift))
-    d["can_edit"] = (user.role == ADMIN or (is_foreman(user) and f.foreman_id == user.id
+    d["can_edit"] = (user.effective_role == ADMIN or (is_foreman(user) and f.foreman_id == user.id
                                             and not d["frozen"] and not f.is_auto))
     return d
 
 
 @router.post("/facts", status_code=status.HTTP_201_CREATED)
 def create_fact(payload: FactIn, request: Request, db: DbDep, user=Depends(current_user)):
-    if user.role in (ENGINEER, MANAGER):
+    if user.effective_role in (ENGINEER, MANAGER):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Офис не создаёт факты за прораба")
     fact = _create_fact(db, payload, user, request)
@@ -497,7 +497,7 @@ def delete_fact(fid: int, request: Request, db: DbDep, user=Depends(current_user
 @router.post("/facts/sync")
 def sync_facts(payload: SyncIn, request: Request, db: DbDep, user=Depends(current_user)):
     """Пакет из офлайн-очереди: дедупликация по client_uid, отчёт по каждой записи."""
-    if user.role in (ENGINEER, MANAGER):
+    if user.effective_role in (ENGINEER, MANAGER):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Офис не создаёт факты за прораба — в том числе пакетом")
     results = []

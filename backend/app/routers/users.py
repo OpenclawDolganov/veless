@@ -18,7 +18,7 @@ from ..audit import write_audit
 from ..database import get_db
 from ..deps import full_user, get_or_404
 from ..models import AccessRole, AuditLog, User
-from ..page_access import ensure_admin_remains, lock_access, role_title, validate_role
+from ..page_access import role_work_mode, ensure_admin_remains, lock_access, role_title, validate_role
 from ..schemas import ResetPasswordIn, UserIn, UserPatch
 from ..security import ADMIN, FOREMAN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
 from ..security import require_roles
@@ -49,7 +49,7 @@ def list_users(db: DbDep, admin: AdminReadDep, role: str | None = None, active: 
         items = [u for u in items
                  if s in u.full_name.lower() or s in u.username.lower() or s in (u.code or "").lower()]
     return {"items": [_with_titles(db, u) for u in items], "count": len(items),
-            "roles": [{"id": role.code, "title": role.title}
+            "roles": [{"id": role.code, "title": role.title, "work_mode": role_work_mode(role.code, role)}
                       for role in db.scalars(select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))]}
 
 
@@ -72,7 +72,7 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
         worker_id=payload.worker_id,
         section_id=payload.section_id,
         language=payload.language,
-        ui_mode="simple" if payload.role == FOREMAN else payload.ui_mode,
+        ui_mode="simple" if role_work_mode(payload.role, db.get(AccessRole, payload.role)) == FOREMAN else payload.ui_mode,
         code=payload.code,
         phone=payload.phone,
         email=payload.email,
@@ -95,7 +95,8 @@ def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin:
     if "is_active" in data and data["is_active"] is None:
         raise HTTPException(422, "Укажите состояние учётной записи")
     ensure_admin_remains(db, u, role=data.get("role", u.role), active=data.get("is_active", u.is_active))
-    if (data.get("role") or u.role) == FOREMAN:
+    assigned_role = data.get("role") or u.role
+    if role_work_mode(assigned_role, db.get(AccessRole, assigned_role)) == FOREMAN:
         data["ui_mode"] = "simple"
     if data.get("code"):
         other = db.scalar(select(User).where(User.code == data["code"], User.id != uid))
@@ -153,7 +154,7 @@ def auto_code(uid: int, request: Request, db: DbDep, admin: AdminDep):
     """Авто-шифр прораба (для колонки «шифр прораба» в форме «Отчёт за смену»)."""
     u = get_or_404(db, User, uid, "Пользователь")
     n = (db.scalar(select(func.count(User.id)).where(User.code.is_not(None))) or 0) + 1
-    prefix = {"foreman": "ПС", "engineer": "ИТР", "manager": "РП", "admin": "АДМ"}.get(u.role, "ПО")
+    prefix = {"foreman": "ПС", "engineer": "ИТР", "manager": "РП", "admin": "АДМ"}.get(u.effective_role, "ПО")
     code = f"{prefix}-{n:03d}"
     while db.scalar(select(User).where(User.code == code, User.id != u.id)):
         n += 1

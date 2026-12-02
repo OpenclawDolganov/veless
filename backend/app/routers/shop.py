@@ -332,8 +332,8 @@ def shop_records(db: DbDep, user=Depends(current_user), date_from: str | None = 
         "selection_totals": {"weight": round(float(sums[0] or 0), 1),
                              "pieces": round(float(sums[1] or 0), 0),
                              "records": len(items)},
-        "can_edit": user.role in OFFICE or is_foreman(user),
-        "is_office": user.role in OFFICE,
+        "can_edit": user.effective_role in OFFICE or is_foreman(user),
+        "is_office": user.effective_role in OFFICE,
     }
 
 
@@ -344,7 +344,7 @@ def shop_record_detail(rid: int, db: DbDep, user=Depends(current_user)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб видит только свои записи цеха")
     d = record_dict(r)
     d["frozen"] = bool(r.created_by_id and day_frozen(db, r.created_by_id, r.record_date))
-    d["can_edit"] = (user.role == ADMIN or (user.role in OFFICE and r.source == "manual")
+    d["can_edit"] = (user.effective_role == ADMIN or (user.effective_role in OFFICE and r.source == "manual")
                      or (is_foreman(user) and r.created_by_id == user.id
                          and r.source == "manual" and not d["frozen"]))
     return d
@@ -428,7 +428,7 @@ def create_shop_record(payload: ShopRecordIn, request: Request, db: DbDep,
 def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: DbDep,
                        user=Depends(current_user)):
     rec = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
-    if rec.source == "import" and user.role != ADMIN:
+    if rec.source == "import" and user.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Импортная запись правится только администратором "
                             "(или заменяется перезагрузкой файла)")
@@ -479,7 +479,7 @@ def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: Db
 @router.delete("/records/{rid}")
 def delete_shop_record(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
     rec = get_or_404(db, ShopRecord, rid, "Запись журнала цеха")
-    if rec.source == "import" and user.role != ADMIN:
+    if rec.source == "import" and user.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Импортная запись удаляется только администратором")
     if is_foreman(user) and rec.created_by_id != user.id:
@@ -502,8 +502,8 @@ def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
     ensure_page_read_roles(user, (FOREMAN, ADMIN))
     day = parse_date(on_date) or _date.today()
     target_id = user.id
-    if user.role == ADMIN:
-        foremen = list(db.scalars(select(User).where(User.role == FOREMAN)).all())
+    if user.effective_role == ADMIN:
+        foremen = list(db.scalars(select(User).where(User.effective_role == FOREMAN)).all())
         target_id = foremen[0].id if foremen else user.id
     total, count = day_weight(db, target_id, day)
     records = list(db.scalars(select(ShopRecord).where(

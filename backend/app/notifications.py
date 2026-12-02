@@ -26,7 +26,7 @@ def notify(
 
 
 def notify_roles(db: Session, roles: tuple[str, ...], **kwargs) -> list[Notification]:
-    ids = [u.id for u in db.scalars(select(User).where(User.role.in_(roles), User.is_active.is_(True)))]
+    ids = [u.id for u in db.scalars(select(User).where(User.effective_role.in_(roles), User.is_active.is_(True)))]
     return notify(db, ids, **kwargs)
 
 

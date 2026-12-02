@@ -292,7 +292,7 @@ def _to_float(v: Any) -> float | None:
 
 @router.get("/resources")
 def resources(db: DbDep, user=Depends(current_user)):
-    if user.role not in EDIT_REF_ROLES and not has_granted_page_read(user):
+    if user.effective_role not in EDIT_REF_ROLES and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Импорт доступен инженеру и администратору")
     return {"items": [{
         "key": k, "title": s.title, "columns": list(s.columns.values()),
@@ -304,7 +304,7 @@ def resources(db: DbDep, user=Depends(current_user)):
 
 @router.get("/template")
 def template(resource: str, db: DbDep, user=Depends(current_user)):
-    if user.role not in EDIT_REF_ROLES and not has_granted_page_read(user):
+    if user.effective_role not in EDIT_REF_ROLES and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Импорт доступен инженеру и администратору")
     spec = SPECS.get(resource)
     if not spec:

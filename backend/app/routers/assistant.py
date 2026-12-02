@@ -46,9 +46,9 @@ MAX_ITEMS = 8
 
 
 def scenario_for(user: User) -> str:
-    if user.role == "foreman":
+    if user.effective_role == "foreman":
         return "shop" if str(user.code or "").startswith("ЦЕХ") else "foreman"
-    return {"engineer": "engineer", "manager": "manager", "admin": "admin"}.get(user.role, "foreman")
+    return {"engineer": "engineer", "manager": "manager", "admin": "admin"}.get(user.effective_role, "foreman")
 
 
 # --------------------------------------------------------------------------- #
@@ -283,7 +283,7 @@ def briefing(db: DbDep, user=Depends(current_user)):
         "title": SCENARIO_TITLES[sc],
         "items": items,
         "ask_available": settings.assistant_llm != "off"
-        and user.role in llm.ASK_ROLES,
+        and user.effective_role in llm.ASK_ROLES,
         "generated_at": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -328,7 +328,7 @@ def ask(payload: AskIn, request: Request, db: DbDep, user=Depends(current_user))
     (недоступен → 503 llm_unavailable, неудачная попытка тоже пишется
     в историю и аудит). Помощник не считает и не действует за пользователя.
     """
-    if user.role not in llm.ASK_ROLES:
+    if user.effective_role not in llm.ASK_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Вопросы к данным доступны ролям engineer и manager")
     mode = settings.assistant_llm
@@ -368,7 +368,7 @@ def ask(payload: AskIn, request: Request, db: DbDep, user=Depends(current_user))
 @router.get("/chat")
 def chat_history(db: DbDep, user=Depends(current_user), limit: int = 10):
     """История вопросов пользователя к данным (свежие первыми)."""
-    if user.role not in llm.ASK_ROLES:
+    if user.effective_role not in llm.ASK_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Вопросы к данным доступны ролям engineer и manager")
     rows = db.scalars(select(AssistantChat).where(AssistantChat.user_id == user.id)
@@ -410,7 +410,7 @@ def draft(payload: DraftIn, request: Request, db: DbDep, user=Depends(current_us
     roles = DRAFT_ROLES.get(payload.kind)
     if roles is None:
         raise HTTPException(422, "Неизвестный вид черновика")
-    if user.role not in roles:
+    if user.effective_role not in roles:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             f"Черновик «{payload.kind}» недоступен вашей роли")
     item: ShiftWorkItem | None = None

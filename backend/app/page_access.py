@@ -114,7 +114,7 @@ def lock_access(db, actor=None):
                .values(revision=AccessRole.revision))
     if actor is not None:
         db.refresh(actor)
-        if actor.role != "admin" or not actor.is_active:
+        if actor.effective_role != "admin" or not actor.is_active:
             raise HTTPException(403, "Требуется роль администратора")
 
 

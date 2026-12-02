@@ -31,7 +31,7 @@ export default function AssistantCard() {
       .then((d) => { setData(d); setErr(null); })
       .catch(() => setData(null));   // помощник деградирует молча
     // eslint-disable-next-line
-  }, [app.user && app.user.id]);
+  }, [app.user && app.user.id, app.actionRole]);
 
   useEffect(() => { load(); }, [load, loc.pathname]);
 

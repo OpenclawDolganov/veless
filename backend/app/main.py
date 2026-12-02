@@ -240,14 +240,11 @@ def meta(user=Depends(current_user)):
         Worker,
         WorkType,
     )
-    from .security import ROLE_TITLES
     from .services.report_center import REPORTS, REQUIRED_REPORTS
 
     with SessionLocal() as db:
-        active_codes = set(db.scalars(select(AccessRole.code).where(
-            AccessRole.code.in_(ROLE_TITLES), AccessRole.is_deleted.is_not(True))))
-        role_options = [{"id": code, "title": title} for code, title in ROLE_TITLES.items()
-                        if code in active_codes]
+        role_options = [{"id": role.code, "title": role.title} for role in db.scalars(
+            select(AccessRole).where(AccessRole.is_deleted.is_not(True)).order_by(AccessRole.title))]
         counts = {
             "workers": db.scalar(select(func.count(Worker.id))) or 0,
             "organizations": db.scalar(select(func.count(Organization.id))) or 0,
@@ -273,7 +270,7 @@ def meta(user=Depends(current_user)):
         "reports_center": {"required": len(REQUIRED_REPORTS), "total": len(REPORTS)},
         "counts": counts,
         "role": user.role,
-        "foreman_no_dashboard": user.role == "foreman",
+        "foreman_no_dashboard": user.effective_role == "foreman",
     }
 
 

@@ -5,7 +5,7 @@ import { useApp } from '../store';
 
 export default function NotFound() {
   const app = useApp();
-  const home = app.role === 'foreman' ? '/daily-report' : '/dashboard';
+  const home = app.access?.landing || '/profile';
   return (
     <div>
       <PageHeader title="Страница не найдена" subtitle="404" />
