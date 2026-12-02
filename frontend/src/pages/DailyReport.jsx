@@ -17,6 +17,7 @@ import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, ReportWorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue, listQueue } from '../offline/queue';
 import { ShopDayPanel } from './ShopMyDay';
+import ShopProductionDetails from '../components/ShopProductionDetails';
 import { normalizePagePath } from '../pageAccess';
 import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
@@ -989,6 +990,7 @@ export default function DailyReport({ shopWorkflow = false }) {
                 {r.construction && <div className="tiny muted">{constructionLabel(r.construction, t('daily.group'))}</div>}
                 {r.is_hidden && <Badge kind="info">{t('daily.hidden')}</Badge>}
                 {r.is_auto && <Badge kind="brand">{t('daily.shop')}</Badge>}
+                <ShopProductionDetails records={r.shop_records} />
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
               </>
             ) },

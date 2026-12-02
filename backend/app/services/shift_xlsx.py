@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import ShiftReport, User
+from .shop_autofact import is_shop_work, report_shop_records
 from .xlsx import (
     BODY_BOLD,
     BODY_FONT,
@@ -219,6 +220,21 @@ def _detail_text(ri) -> str:
     return f"{head} = {fmt_num(ri.weight, 1)} кг ({', '.join(bits)}, {fmt_num(ri.count, 0)} шт)"
 
 
+
+def _shop_detail_text(record: dict) -> str:
+    parts = [
+        f"альбом РД {record['album_code'] or '—'}",
+        record["construct"] or "",
+        record["element"] or "",
+        f"поз. {record['position_no'] or '—'}",
+        f"Ø{fmt_num(record['diameter'], 2)}" if record["diameter"] else "",
+        record["grade"] or "",
+        f"{fmt_num(record['count'], 3)} шт",
+        f"{fmt_num(record['weight'], 3)} кг",
+    ]
+    return " · ".join(p for p in parts if p)
+
+
 def _material_text(mi) -> str:
     """Материал, привязанный к работе: «Материал — 25.0 шт · примечание»."""
     name = (mi.manual_name or (mi.material.name if mi.material else None)
@@ -251,6 +267,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     set_landscape_a4(ws)
 
     items = list(report.work_items)
+    shop_records = report_shop_records(db, report)
     present = [rc for rc in (report.rollcall or []) if rc.present]
     # Работы A:E, рабочие F:G, справа — номера работ и итог.
     total_col = 8 + len(items)
@@ -353,6 +370,10 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         for k, entry in enumerate(details, start=1):
             detail(r, f"{no}.{k}", _detail_text(entry))
             r += 1
+        if is_shop_work(item):
+            for k, record in enumerate(shop_records, start=1):
+                detail(r, f"{no}.{len(details) + k}", _shop_detail_text(record))
+                r += 1
         for k, material in enumerate(_materials_of(item), start=1):
             detail(r, f"м.{no}.{k}", "Материал: " + _material_text(material))
             r += 1

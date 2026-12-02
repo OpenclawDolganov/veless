@@ -28,6 +28,7 @@ from ..models import (
     WorkType,
 )
 from ..security import ADMIN, FOREMAN
+from .work_location import place_path
 
 
 def day_frozen(db: Session, foreman_id: int, day: _date) -> ShiftReport | None:
@@ -58,6 +59,35 @@ def day_weight(db: Session, foreman_id: int, day: _date) -> tuple[float, int]:
         .where(ShopRecord.created_by_id == foreman_id, ShopRecord.record_date == day)
     ).one()
     return round(float(row[0] or 0), 1), int(row[1] or 0)
+
+
+
+def is_shop_work(item: ShiftWorkItem) -> bool:
+    return bool(item.is_auto and item.work_type and item.work_type.name == SHOP_WORK_TYPE)
+
+
+def report_shop_records(db: Session, report: ShiftReport) -> list[dict]:
+    """Детали того же дневного выпуска, что формирует авто-факт отчёта."""
+    if report.shift != "day" or not any(is_shop_work(item) for item in report.work_items):
+        return []
+    records = db.scalars(select(ShopRecord).where(
+        ShopRecord.created_by_id == report.foreman_id,
+        ShopRecord.record_date == report.report_date,
+    ).order_by(ShopRecord.id)).all()
+    result = []
+    for record in records:
+        album = record.position.album if record.position else None
+        result.append({
+            "id": record.id, "position_id": record.position_id,
+            "album_code": album.code if album else record.album_code,
+            "work_place_path": place_path(album.section, album) if album else "",
+            "construct": record.construct, "element": record.element,
+            "position_no": record.position_no, "diameter": record.diameter,
+            "grade": record.grade, "count": record.count, "length": record.length,
+            "weight_per_meter": record.weight_per_meter, "weight": record.weight,
+            "shift": record.shift,
+        })
+    return result
 
 
 def sync_auto_fact(db: Session, foreman_id: int, day: _date, *, commit: bool = True) -> WorkFact | None:
