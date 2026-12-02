@@ -208,7 +208,7 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
                 "rollcall_at": row.rollcall_at.isoformat() if submitted else None,
                 "rollcall_updated_at": row.rollcall_updated_at.isoformat() if row.rollcall_updated_at else None,
                 "front": ((row.rollcall_front or "").strip() or None) if submitted else None,
-                "absence_reasons": Counter(), "places": Counter(),
+                "absence_reasons": Counter(), "places": Counter(), "albums": Counter(),
             }
         rollcall = row.ShiftRollcall
         if rollcall is None:
@@ -219,6 +219,8 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
             report["people"] += 1
             shifts[row.shift]["people"] += 1
             report["places"][place_path(rollcall.section, rollcall.album, rollcall.zone) or None] += 1
+            album = rollcall.album
+            report["albums"][(rollcall.album_id, album.code if album else None)] += 1
         else:
             reason = (rollcall.absence_reason or "").strip().lower()
             report["absence_reasons"][None if reason in ("", "не вышел", "неизвестно") else reason] += 1
@@ -227,6 +229,9 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
         for key, label in (("absence_reasons", "reason"), ("places", "path")):
             report[key] = [{label: name, "count": count}
                            for name, count in sorted(report[key].items(), key=lambda item: item[0] or "")]
+        report["albums"] = [{"album_id": album_id, "code": code, "count": count}
+                            for (album_id, code), count in sorted(
+                                report["albums"].items(), key=lambda item: (item[0][0] is None, item[0][0] or 0))]
     return {"date": day.isoformat(), "shifts": shifts,
             "total_people": shifts["night"]["people"] + shifts["day"]["people"], "reports": reports}
 

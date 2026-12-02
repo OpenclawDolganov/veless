@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dmy, dt, errText, get } from '../api';
 import { Badge, Btn, Card, DateInput, Field, Kpi, Loading, Notice, PageHeader, Select, Table } from '../components/ui';
-import { objectPeople } from './dailyHeadcountTotals';
+import { albumPeople, objectPeople } from './dailyHeadcountTotals';
 const SHIFT_LABELS = { night: 'Ночь', day: 'День' };
 
 function ShiftCount({ report }) {
@@ -37,6 +37,7 @@ export default function DailyHeadcount() {
   const people = (rows) => rows.length ? rows.reduce((sum, r) => sum + r.people, 0) : '—';
   const absences = submitted.flatMap((r) => r.absence_reasons || []);
   const absenceCount = absences.reduce((sum, r) => sum + r.count, 0);
+  const albums = albumPeople(reports);
   return <div>
     <PageHeader title="Численность за сутки"
       subtitle="Поданные данные на начало смены: ночь предыдущего дня + день выбранной даты"
@@ -72,6 +73,13 @@ export default function DailyHeadcount() {
         ])}
       </div>
       <p className="muted small">Численность — все сотрудники в поданной перекличке. Один сотрудник может учитываться в нескольких отчётах.</p>
+      <h2>Численность по альбомам РД</h2>
+      {albums === null ? <p className="muted small">Данные по альбомам недоступны. Обновите данные при подключении к сети.</p> :
+        albums.length ? <div className="grid cols-2" style={{ marginBottom: 12 }}>
+          {albums.map((album) => <Kpi key={album.album_id ?? 'unassigned'}
+            label={album.album_id == null ? 'Альбом РД не указан' : `Альбом РД · ${album.code || `#${album.album_id}`}`}
+            value={album.count} sub="По поданным перекличкам" />)}
+        </div> : <p className="muted small">Нет явок по выбранным фильтрам.</p>}
       <Card>
         <Table compact rows={reports} rowKey="report_id" empty="Отчётов за выбранный период нет" columns={[
           { key: 'shift', title: 'Смена', render: (r) => <>{SHIFT_LABELS[r.shift]}<br /><span className="muted">{dmy(r.date)}</span></> },

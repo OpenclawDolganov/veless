@@ -23,20 +23,20 @@ def body(s):
         album = next(a for a in albums if a['type'] == 'album' and a['code'] == 'КЖ-15.4')
         night = submit(previous, 'night', [
             {'worker_id': ids[0], 'present': True, 'album_id': album['id']},
-            {'worker_id': ids[1], 'present': False, 'absence_reason': 'выходной'},
+            {'worker_id': ids[1], 'present': False, 'absence_reason': 'выходной', 'album_id': album['id']},
             {'worker_id': ids[2], 'present': False, 'absence_reason': ' Выходной '},
             {'worker_id': ids[3], 'present': False, 'absence_reason': 'болеет'},
         ])
         pro.post(f"/api/reports/{night['id']}/rollcall/confirm", json={
             'front': 'Армирование плиты',
         }).raise_for_status()
-        daytime = submit(day, 'day', [{'worker_id': ids[0], 'present': True},
+        daytime = submit(day, 'day', [{'worker_id': ids[0], 'present': True, 'album_id': album['id']},
                                       {'worker_id': ids[2], 'present': True}])
         submit(previous, 'day', [{'worker_id': ids[3], 'present': True}])
         submit(day, 'night', [{'worker_id': ids[3], 'present': True}])
         draft = other.get('/api/daily-report', params={'on_date': day, 'shift': 'day'}).raise_for_status().json()
         other.post(f"/api/reports/{draft['id']}/rollcall", json={
-            'worker_id': ids[3], 'draft_only': True,
+            'worker_id': ids[3], 'draft_only': True, 'album_id': album['id'],
         }).raise_for_status()
         empty = shop.get('/api/daily-report', params={'on_date': previous, 'shift': 'night'}).raise_for_status().json()
         shop.post(f"/api/reports/{empty['id']}/rollcall/confirm", json={'front': ''}).raise_for_status()
@@ -58,6 +58,13 @@ def body(s):
         s.eq('полный путь места явки и фронт работ', (night_row['places'], night_row['front']),
              ([{'path': next(x['work_place_path'] for x in night['rollcall'] if x['present']), 'count': 1}],
               'Армирование плиты'))
+        s.eq('альбомы учитывают только явки, а не отсутствующих', night_row['albums'],
+             [{'album_id': album['id'], 'code': album['code'], 'count': 1}])
+        s.eq('альбом и явка без альбома в дневной смене',
+             {x['album_id']: (x['code'], x['count']) for x in reports[daytime['id']]['albums']},
+             {album['id']: (album['code'], 1), None: (None, 1)})
+        s.eq('альбомы не поданной и пустой перекличек',
+             (reports[draft['id']]['albums'], reports[empty['id']]['albums']), ([], []))
         s.eq('детали черновика не раскрываются',
              [reports[draft['id']][key] for key in ('brigade_size', 'absence_reasons', 'places', 'front')],
              [None, [], [], None])
@@ -70,6 +77,8 @@ def body(s):
         s.eq('явка меняется, состав сохраняется, причина без значения учтена',
              (edited['people'], edited['brigade_size'], edited['absence_reasons']),
              (1, 2, [{'reason': None, 'count': 1}]))
+        s.eq('удалена явка без альбома после изменения', edited['albums'],
+             [{'album_id': album['id'], 'code': album['code'], 'count': 1}])
         for client, status in [(pro, 403), (anon, 401), (manager, 200), (admin, 200)]:
             s.status('доступ по роли', client.get(url, params={'on_date': day}), status)
         s.status('некорректная дата отклонена', engineer.get(url, params={'on_date': 'bad'}), 422)

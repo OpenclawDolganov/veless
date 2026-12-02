@@ -19,3 +19,22 @@ export function objectPeople(reports, shift, object) {
   return submitted.reduce((total, report) => total + (report.places || []).reduce(
     (sum, place) => sum + (objectForPath(place.path) === object ? place.count : 0), 0), 0);
 }
+
+export function albumPeople(reports) {
+  const submitted = reports.filter((report) => report.people != null);
+  // Older cached responses may not contain album totals.
+  if (submitted.some((report) => !Array.isArray(report.albums))) return null;
+  const totals = new Map();
+  for (const report of submitted) {
+    for (const album of report.albums) {
+      const existing = totals.get(album.album_id);
+      if (existing) existing.count += album.count;
+      else totals.set(album.album_id, { ...album });
+    }
+  }
+  return [...totals.values()].sort((a, b) => {
+    if (a.album_id == null) return 1;
+    if (b.album_id == null) return -1;
+    return (a.code || '').localeCompare(b.code || '', 'ru', { numeric: true }) || a.album_id - b.album_id;
+  });
+}
