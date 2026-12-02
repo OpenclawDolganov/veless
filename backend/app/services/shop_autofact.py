@@ -27,7 +27,7 @@ from ..models import (
     WorkFact,
     WorkType,
 )
-from ..security import ADMIN, FOREMAN
+from ..security import ADMIN, FOREMAN, effective_role
 
 
 def day_frozen(db: Session, foreman_id: int, day: _date) -> ShiftReport | None:
@@ -40,7 +40,7 @@ def day_frozen(db: Session, foreman_id: int, day: _date) -> ShiftReport | None:
 
 
 def assert_day_editable(db: Session, user: User, foreman_id: int, day: _date) -> None:
-    if user.role == ADMIN:
+    if effective_role(user) == ADMIN:
         return
     rep = day_frozen(db, foreman_id, day)
     if rep:

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import SessionLocal
+from ..page_access import user_role_filter
 from ..models import Notification, ReportDelivery, ReportSchedule, User
 from . import report_center as rc
 
@@ -165,7 +166,7 @@ def _recipients(db: Session, sched: ReportSchedule) -> list[dict]:
     for e in (sched.recipients or []):
         out.append({"email": e, "name": e})
     if sched.roles:
-        users = db.scalars(select(User).where(User.role.in_(sched.roles),
+        users = db.scalars(select(User).where(user_role_filter(sched.roles),
                                               User.is_active.is_(True))).all()
         for u in users:
             if u.email and not any(x["email"] == u.email for x in out):
@@ -252,7 +253,7 @@ def _deliver(db: Session, sched: ReportSchedule, title: str, files: dict[str, by
             sent_by_smtp = 0
 
     user_ids = [u.id for u in db.scalars(select(User).where(
-        User.role.in_(sched.roles or ["manager", "engineer", "admin"]),
+        user_role_filter(sched.roles or ["manager", "engineer", "admin"]),
         User.is_active.is_(True))).all()]
     for uid in user_ids:
         db.add(Notification(

@@ -12,7 +12,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import full_user
 from ..models import AccessRole, Notification, User, utcnow
-from ..page_access import landing_for, role_work_mode
+from ..page_access import landing_for, role_base, role_work_mode
 from ..schemas import LoginIn, PasswordIn, ProfileIn
 from ..security import (
     is_foreman,
@@ -35,7 +35,7 @@ def _login_payload(db: Session, user: User) -> dict:
         "access_token": create_token(user.id, user.username, user.role, user.token_version or 0),
         "token_type": "bearer",
         "expires_in": settings.access_token_ttl_minutes * 60,
-        "user": {**full_user(user), "work_mode": role_work_mode(user.role, role)},
+        "user": {**full_user(user), "work_mode": role_work_mode(user.role, role), "base_role": role_base(user.role, role)},
         "role_title": role.title if role else ROLE_TITLES.get(user.role, user.role),
         "landing": landing_for(db, user.role, role),
         "settings": {
@@ -103,6 +103,7 @@ def me(db: DbDep, user=Depends(current_user)):
     role = db.get(AccessRole, user.role)
     d = full_user(user)
     d["role_title"] = role.title if role else ROLE_TITLES.get(user.role, user.role)
+    d["base_role"] = role_base(user.role, role)
     d["work_mode"] = role_work_mode(user.role, role)
     d["landing"] = landing_for(db, user.role, role)
     return d
@@ -119,7 +120,7 @@ def patch_me(payload: ProfileIn, request: Request, db: DbDep, user=Depends(curre
     db.commit()
     write_audit(db, action="profile_update", user=user, request=request,
                 entity="user", entity_id=user.id, detail=data)
-    return {**full_user(user), "work_mode": user.work_mode}
+    return {**full_user(user), "work_mode": user.work_mode, "base_role": user.base_role}
 
 
 @router.post("/change-password")
@@ -156,6 +157,7 @@ def _notif(n: Notification) -> dict:
 
 
 @router.get("/notifications")
+@custom_role_access
 def list_notifications(db: DbDep, user=Depends(current_user), unread_only: bool = False,
                        limit: int = 100):
     q = select(Notification).where(Notification.user_id == user.id)
@@ -170,6 +172,7 @@ def list_notifications(db: DbDep, user=Depends(current_user), unread_only: bool 
 
 
 @router.post("/notifications/{nid}/read")
+@custom_role_access
 def read_notification(nid: int, db: DbDep, user=Depends(current_user)):
     n = db.get(Notification, nid)
     if not n or n.user_id != user.id:
@@ -180,6 +183,7 @@ def read_notification(nid: int, db: DbDep, user=Depends(current_user)):
 
 
 @router.post("/notifications/read-all")
+@custom_role_access
 def read_all(db: DbDep, user=Depends(current_user)):
     db.execute(update(Notification)
                .where(Notification.user_id == user.id, Notification.is_read.is_(False))
@@ -189,6 +193,7 @@ def read_all(db: DbDep, user=Depends(current_user)):
 
 
 @router.delete("/notifications/{nid}")
+@custom_role_access
 def delete_notification(nid: int, db: DbDep, user=Depends(current_user)):
     n = db.get(Notification, nid)
     if not n or n.user_id != user.id:

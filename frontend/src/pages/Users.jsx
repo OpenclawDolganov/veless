@@ -40,11 +40,13 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
   const [busy, setBusy] = useState(false);
   const ws = useWorkerSearch();
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const isForemanRole = (role) => (roles.find((r) => r.id === role)?.work_mode ||
+    (role === 'foreman' ? 'foreman' : 'office')) === 'foreman';
 
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setError('');
-    const body = { ...form, ui_mode: form.role === 'foreman' ? 'simple' : form.ui_mode };
+    const body = { ...form, ui_mode: isForemanRole(form.role) ? 'simple' : form.ui_mode };
     ['organization_id', 'section_id', 'worker_id'].forEach((k) => {
       body[k] = body[k] === '' || body[k] == null ? null : Number(body[k]);
     });
@@ -86,7 +88,7 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
         <Field label="Роль" required>
           <Select required value={form.role} onChange={(e) => {
             const role = e.target.value;
-            setForm((f) => ({ ...f, role, ui_mode: role === 'foreman' ? 'simple' : f.ui_mode }));
+            setForm((f) => ({ ...f, role, ui_mode: isForemanRole(role) ? 'simple' : f.ui_mode }));
           }}>
             <option value="" disabled>Выберите роль</option>
             {roles.map((r) => <option key={r.id} value={r.id}>{r.title}</option>)}
@@ -132,10 +134,10 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
           </Select>
         </Field>
         <Field label="Режим интерфейса">
-          <Select value={form.role === 'foreman' ? 'simple' : form.ui_mode}
-            disabled={form.role === 'foreman'} onChange={(e) => set('ui_mode', e.target.value)}>
+          <Select value={isForemanRole(form.role) ? 'simple' : form.ui_mode}
+            disabled={isForemanRole(form.role)} onChange={(e) => set('ui_mode', e.target.value)}>
             <option value="simple">Простой</option>
-            {form.role !== 'foreman' && <option value="detailed">Детальный</option>}
+            {!isForemanRole(form.role) && <option value="detailed">Детальный</option>}
           </Select>
         </Field>
         <Field label="Телефон"><Input value={form.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
@@ -214,7 +216,7 @@ export default function Users() {
         <Kpi label="Всего" value={data ? data.count : '—'} />
         <Kpi label="Активных" value={items.filter((u) => u.is_active).length} sub="в выборке" />
         <Kpi label="Отключено" value={items.filter((u) => !u.is_active).length} sub="в выборке" />
-        <Kpi label="Прорабов" value={items.filter((u) => u.role === 'foreman').length} sub="в выборке" />
+        <Kpi label="Прорабов" value={items.filter((u) => u.base_role === 'foreman' || u.role === 'foreman').length} sub="в выборке" />
       </div>
 
       <Card title="Отбор" flat>

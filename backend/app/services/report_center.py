@@ -16,6 +16,7 @@ from typing import Any, Callable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..page_access import foreman_role_filter
 from ..models import (
     Contract,
     DrawingAlbum,
@@ -540,7 +541,7 @@ def r_site_summary(db: Session, f: dict) -> list[dict]:
 def r_discipline(db: Session, f: dict) -> list[dict]:
     """15. Дисциплина отчётности по прорабам."""
     d1, d2 = period(f)
-    foremen = db.scalars(select(User).where(User.role == "foreman", User.is_active.is_(True))).all()
+    foremen = db.scalars(select(User).where(foreman_role_filter(), User.is_active.is_(True))).all()
     days = max((d2 - d1).days + 1, 1)
     out = []
     for u in foremen:

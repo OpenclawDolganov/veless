@@ -49,6 +49,7 @@ from ..models import (
     WorkTypeCategory,
 )
 from ..schemas import WorkerQuickIn
+from ..security import effective_role
 from ..security import (
     ADMIN,
     EDIT_REF_ROLES,
@@ -375,7 +376,7 @@ def ci_search(obj, fields: list[str], needle: str) -> bool:
 # --------------------------------------------------------------------------- #
 @router.get("/refs/catalog")
 def catalog(db: DbDep, user=Depends(current_user)):
-    can_edit = user.role in EDIT_REF_ROLES
+    can_edit = effective_role(user) in EDIT_REF_ROLES
     items = []
     for key, spec in RESOURCES.items():
         items.append({
@@ -429,7 +430,7 @@ def list_ref(resource: str, db: DbDep, user=Depends(current_user),
         items = [_serialize(spec, x) for x in db.scalars(q.limit(limit).offset(offset)).all()]
     return {"items": items, "total": int(total), "limit": limit, "offset": offset,
             "resource": resource, "title": spec.title,
-            "can_edit": user.role in EDIT_REF_ROLES,
+            "can_edit": effective_role(user) in EDIT_REF_ROLES,
             # delta-синхронизация (этап C): метку server_time клиент сохраняет
             # и передаёт следующим запросом в `since`
             "server_time": utcnow().isoformat(), "delta": bool(since)}
@@ -553,7 +554,7 @@ def list_workers(db: Session, user, *, active: bool | None = True, search: str |
         items = db.scalars(q.limit(min(limit, 500)).offset(offset)).all()
     return {"items": [full_worker(w) for w in items], "total": int(total),
             "limit": limit, "offset": offset, "resource": resource,
-            "can_edit": user.role in EDIT_REF_ROLES,
+            "can_edit": effective_role(user) in EDIT_REF_ROLES,
             "title": ITR_TITLE if resource == "itr" else STAFF_SPEC.title}
 
 
@@ -587,7 +588,7 @@ def quick_worker(payload: WorkerQuickIn, request: Request, db: DbDep, user=Depen
     org = ensure_organization(db, payload.organization) if payload.organization else None
     w = Worker(full_name=name, position_id=pos.id if pos else None,
                speciality_id=spec.id if spec else None,
-               organization_id=org.id if org else (user.organization_id if user.role == FOREMAN else None),
+               organization_id=org.id if org else (user.organization_id if effective_role(user) == FOREMAN else None),
                personnel_number=payload.personnel_number, phone=payload.phone, source="manual")
     db.add(w)
     db.commit()

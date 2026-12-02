@@ -27,7 +27,7 @@ from .logging_conf import configure_logging, request_id_var
 
 # LOG_JSON=1 — структурированные JSON-логи со сквозным request_id (этап B)
 configure_logging(settings.log_json)
-from .security import current_user
+from .security import current_user, is_foreman
 
 FRONTEND_DIST = Path(settings.frontend_dist)
 
@@ -273,7 +273,7 @@ def meta(user=Depends(current_user)):
         "reports_center": {"required": len(REQUIRED_REPORTS), "total": len(REPORTS)},
         "counts": counts,
         "role": user.role,
-        "foreman_no_dashboard": user.role == "foreman",
+        "foreman_no_dashboard": is_foreman(user),
     }
 
 

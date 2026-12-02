@@ -16,7 +16,7 @@ from ..models import AccessRole, CustomPage, CustomPageVersion, ReportSchedule, 
 from ..page_mode_upgrade import normalize_page_modes
 from ..page_access import (
     BUILTIN_LAYOUTS, BUILTIN_PAGES, PERMISSIONS, STAFFING, builtin_block_allowed,
-    can_open_module, can_open_role_page, can_start_on, landing_for, lock_access, published_block_types, role_work_mode,
+    can_open_module, can_open_role_page, can_start_on, landing_for, lock_access, published_block_types, role_base, role_work_mode,
 )
 from ..security import ROLES, current_user, custom_role_access
 
@@ -39,6 +39,7 @@ class RoleSettings(BaseModel):
     permissions: list[Literal["staffing.summary"]] = Field(default_factory=list, max_length=1)
     page_modes: dict[str, Literal["closed", "link", "menu"]] = Field(default_factory=dict)
     work_mode: Literal["foreman", "office"] = "office"
+    base_role: Literal["foreman", "engineer", "manager", "admin"] | None = None
     start_page: Annotated[str, StringConstraints(max_length=55)] | None = None
 
 
@@ -117,13 +118,22 @@ def check_revision(row, revision):
         raise HTTPException(409, "Настройки изменились. Обновите страницу и повторите действие")
 
 
-def role_settings(db, payload, code, current=None):
+def role_settings(db, payload, code, current=None, existing=None):
     data = payload.model_dump(include={"title", "permissions", "page_modes"})
-    if "work_mode" in payload.model_fields_set:
+    if "base_role" in payload.model_fields_set:
+        if code in ROLES and payload.base_role != code:
+            raise HTTPException(422, "Базовую роль встроенной роли изменить нельзя")
+        if code not in ROLES:
+            data["base_role"] = payload.base_role
+            if payload.base_role:
+                data["work_mode"] = "foreman" if payload.base_role == "foreman" else "office"
+    if "work_mode" in payload.model_fields_set and "base_role" not in payload.model_fields_set:
         if code in ROLES and payload.work_mode != role_work_mode(code):
             raise HTTPException(422, "Рабочий режим встроенной роли изменить нельзя")
         if code not in ROLES:
             data["work_mode"] = payload.work_mode
+            if existing and existing.base_role and payload.work_mode != role_work_mode(code, existing):
+                data["base_role"] = "foreman" if payload.work_mode == "foreman" else None
     # Accept old clients' link mode as an open page; no link-only access exists.
     data["page_modes"] = normalize_page_modes(data["page_modes"])
     keys = data["page_modes"].keys()
@@ -148,7 +158,8 @@ def role_settings(db, payload, code, current=None):
 def role_dict(row):
     return {"code": row.code, "title": row.title, "permissions": row.permissions,
             "page_modes": normalize_page_modes(row.page_modes), "start_page": row.start_page,
-            "revision": row.revision, "builtin": row.code in ROLES, "work_mode": role_work_mode(row.code, row)}
+            "revision": row.revision, "builtin": row.code in ROLES, "work_mode": role_work_mode(row.code, row),
+            "base_role": role_base(row.code, row)}
 
 
 @router.get("/admin/access/roles")
@@ -189,7 +200,7 @@ def edit_role(code: str, payload: RoleEdit, db: Db, admin: AdminDep, request: Re
         raise HTTPException(404, "Роль не найдена")
     check_revision(row, payload.revision)
     old = role_dict(row)
-    for attr, value in role_settings(db, payload, code, row.start_page).items():
+    for attr, value in role_settings(db, payload, code, row.start_page, row).items():
         setattr(row, attr, value)
     row.revision += 1
     write_audit(db, action="access_role_update", user=admin, request=request, entity="access_role",
@@ -367,7 +378,7 @@ def context(db: Db, user: Viewer):
             can_open_module(user.role, BUILTIN_LAYOUTS[slug])
             or rules.get(BUILTIN_LAYOUTS[slug]) == "menu")}
     return {"builtin": user.role in ROLES, "page_modes": {key: rules[key] for key in BUILTIN_PAGES if key in rules},
-            "work_mode": role_work_mode(user.role, role), "landing": landing_for(db, user.role, role), "layouts": layouts, "labels": {
+            "base_role": role_base(user.role, role), "work_mode": role_work_mode(user.role, role), "landing": landing_for(db, user.role, role), "layouts": layouts, "labels": {
                 key: title for key, title in BUILTIN_PAGES.items() if can_open_role_page(user.role, rules, key)
             },
             "pages": sorted(pages, key=lambda item: item["title"])}

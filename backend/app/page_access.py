@@ -75,9 +75,38 @@ def can_start_on(code, rules, permissions, key, published):
     return kinds is None or any(builtin_block_allowed(kind, staffing) for kind in kinds)
 
 
+def role_base(code, role=None):
+    if code in (*OFFICE, "foreman"):
+        return code
+    if role and not role.is_deleted:
+        if role.base_role in (*OFFICE, "foreman"):
+            return role.base_role
+        if role.work_mode == "foreman":
+            return "foreman"
+    return None
+
+
 def role_work_mode(code, role=None):
-    return "foreman" if code == "foreman" or (
-        code not in OFFICE and role and not role.is_deleted and role.work_mode == "foreman") else "office"
+    return "foreman" if role_base(code, role) == "foreman" else "office"
+
+
+def user_role_filter(roles):
+    """Match identity codes and custom roles inheriting any selected base role."""
+    codes = tuple(roles)
+    custom = select(AccessRole.code).where(
+        AccessRole.base_role.in_(codes), AccessRole.is_deleted.is_not(True))
+    result = User.role.in_(codes) | User.role.in_(custom)
+    if "foreman" in codes:
+        legacy = select(AccessRole.code).where(
+            AccessRole.base_role.is_(None), AccessRole.work_mode == "foreman",
+            AccessRole.is_deleted.is_not(True), AccessRole.code.not_in(OFFICE))
+        result = result | User.role.in_(legacy)
+    return result
+
+
+def foreman_role_filter():
+    """Match built-in foremen and active custom roles in foreman mode."""
+    return user_role_filter(("foreman",))
 
 
 def landing_for(db, code, role):
@@ -114,7 +143,7 @@ def lock_access(db, actor=None):
                .values(revision=AccessRole.revision))
     if actor is not None:
         db.refresh(actor)
-        if actor.role != "admin" or not actor.is_active:
+        if role_base(actor.role, db.get(AccessRole, actor.role)) != "admin" or not actor.is_active:
             raise HTTPException(403, "Требуется роль администратора")
 
 

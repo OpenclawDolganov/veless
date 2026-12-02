@@ -4,58 +4,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { get, post, isOffline, onOfflineChange, dt } from '../api';
 import { useApp } from '../store';
-import { canOpenPage } from '../pageAccess';
+import { ICON, navigationGroups } from '../navigation';
 import { useI18n } from '../i18n';
 import { Btn, Modal, Badge, cx } from './ui';
 import { flushQueue, listQueue, removeItem, retryItem, clearQueue } from '../offline/queue';
 
-const ICON = {
-  daily: '📝', today: '🗓', facts: '🧾', shop: '🏭', headcount: '👷', reports: '📚',
-  dash: '📊', progress: '📈', structure: '🗂', places: '📍', concrete: '🧱', rebar: '🔩',
-  center: '🖨', refs: '📖', import: '⬆️', users: '👤', audit: '🛡', phase: '🚧', profile: '⚙️',
-  bell: '🔔', timesheet: '🕒',
-};
-
-function navFor(role, code) {
-  const work = [];
-  const office = [];
-  const modules = [];
-  const admin = [];
-  modules.push({ to: '/structure', t: 'nav.structure', ico: ICON.structure });
-  if (role === 'foreman') {
-    work.push({ to: '/daily-report', t: 'nav.daily', ico: ICON.daily });
-    // Вкладка «Работы сегодня» (/today) скрыта из меню прораба по требованию.
-    work.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
-    if (String(code || '').startsWith('ЦЕХ')) work.push({ to: '/shop/my-day', t: 'nav.shopday', ico: ICON.shop });
-    work.push({ to: '/reports', t: 'nav.reports', ico: ICON.reports });
-  } else {
-    office.push({ to: '/dashboard', t: 'nav.dashboard', ico: ICON.dash });
-    office.push({ to: '/reports', t: 'nav.reports', ico: ICON.reports });
-    office.push({ to: '/progress', t: 'nav.progress', ico: ICON.progress });
-    office.push({ to: '/headcount', t: 'nav.headcount', ico: ICON.headcount });
-    office.push({ to: '/daily-headcount', t: 'nav.dailyHeadcount', ico: ICON.headcount });
-    office.push({ to: '/timesheet', t: 'nav.timesheet', ico: ICON.timesheet });
-    office.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
-    modules.push({ to: '/concrete', t: 'nav.concrete', ico: ICON.concrete });
-    modules.push({ to: '/rebar', t: 'nav.rebar', ico: ICON.rebar });
-    modules.push({ to: '/reports-center', t: 'nav.reportscenter', ico: ICON.center });
-    admin.push({ to: '/refs', t: 'nav.refs', ico: ICON.refs });
-    admin.push({ to: '/import', t: 'nav.import', ico: ICON.import });
-    if (role === 'admin') {
-      admin.push({ to: '/users', t: 'nav.users', ico: ICON.users });
-      admin.push({ to: '/audit', t: 'nav.audit', ico: ICON.audit });
-      admin.push({ to: '/admin/access', label: 'Роли и доступ', ico: ICON.audit });
-      admin.push({ to: '/admin/pages', label: 'Конструктор страниц', ico: ICON.refs });
-    }
-    admin.push({ to: '/phase2', t: 'nav.phase2', ico: ICON.phase });
-  }
-  return [
-    { title: 'nav.work', items: work },
-    { title: 'nav.office', items: office },
-    { title: 'nav.modules', items: modules },
-    { title: 'nav.admin', items: admin },
-  ].filter((g) => g.items.length);
-}
 
 import AssistantCard from './AssistantCard.jsx';
 
@@ -165,25 +118,19 @@ export default function Layout() {
 
   useEffect(() => onOfflineChange(setOffline), []);
   useEffect(() => {
-    if (!app.builtin) return undefined;
+    if (!app.baseRole) return undefined;
     let alive = true;
     const load = () => get('/api/auth/notifications', { unread_only: true, limit: 1 })
       .then((d) => { if (alive) setUnread(d.unread || 0); }).catch(() => {});
     load();
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, [loc.pathname, app.builtin]);
+  }, [loc.pathname, app.baseRole]);
 
-  const rules = app.access?.page_modes;
-  const groups = app.builtin ? navFor(app.role, app.user?.code).map((group) => ({
-    ...group, items: group.items.filter(({ to }) => to.startsWith('/admin/')
-      || canOpenPage(app.role, rules, to)),
-  })).filter((group) => group.items.length) : [];
-  const inMenu = new Set(groups.flatMap((group) => group.items.map(({ to }) => to)));
-  const added = Object.entries(app.access?.labels || {}).filter(([to]) =>
-    !inMenu.has(to) && canOpenPage(app.role, rules, to))
-    .map(([to, label]) => ({ to, label, ico: ICON.refs }));
-  if (added.length) groups.push({ title: app.builtin ? 'Дополнительные разделы' : 'nav.work', items: added });
+  const groups = navigationGroups({
+    role: app.role, baseRole: app.baseRole, code: app.user?.code, builtin: app.builtin, foreman: app.can.foreman,
+    rules: app.access?.page_modes, labels: app.access?.labels,
+  });
   const dynamic = app.access?.pages || [];
   const more = { to: '/pages', label: 'Страницы', ico: ICON.refs };
   const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);
@@ -219,11 +166,11 @@ export default function Layout() {
           </div>
           <div className="spacer" />
           <span className={cx('offline-dot', offline && 'off')} title={offline ? t('common.offline') : t('common.online')} />
-          {(app.builtin || app.can.foreman) && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
+          {app.baseRole && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
             title={t('common.queue')}>
             ⇅ {app.queue > 0 && <Badge kind="warn">{app.queue}</Badge>}
           </button>}
-          {app.builtin && <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
+          {app.baseRole && <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
             {ICON.bell}{unread > 0 && <Badge kind="err">{unread}</Badge>}
           </button>}
           <select value={lang} onChange={(e) => setLang(e.target.value)} className="sm"
@@ -247,9 +194,9 @@ export default function Layout() {
         )}
 
         <main className="content">
-          {app.builtin && loc.pathname !== '/daily-headcount' && <AssistantCard />}
+          {app.baseRole && loc.pathname !== '/daily-headcount' && <AssistantCard />}
           <Outlet />
-          {app.builtin && loc.pathname === '/daily-headcount' && <AssistantCard />}
+          {app.baseRole && loc.pathname === '/daily-headcount' && <AssistantCard />}
         </main>
       </div>
 

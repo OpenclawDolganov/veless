@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .page_access import foreman_role_filter, user_role_filter
 from .models import (
     AssistantReminder, ReportDelivery, ShiftReport, ShopRecord, TelegramLink,
     User,
@@ -89,7 +90,7 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
         ShopRecord.linked.is_(False), ShopRecord.record_date >= since)) or 0
     if unlinked:
         for u in db.scalars(select(User).where(
-                User.role == "foreman", User.is_active.is_(True),
+                foreman_role_filter(), User.is_active.is_(True),
                 User.code.like("ЦЕХ%"))).all():
             out.append(Occasion(
                 u.id, "shop_mismatch", f"shop:{today.isoformat()}",
@@ -104,7 +105,7 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
         ShiftReport.submitted_at < now - timedelta(days=1))).all()
     if stale:
         for u in db.scalars(select(User).where(
-                User.role == "engineer", User.is_active.is_(True))).all():
+                user_role_filter(("engineer",)), User.is_active.is_(True))).all():
             out.append(Occasion(
                 u.id, "queue_stale", f"queue:{today.isoformat()}",
                 f"В очереди проверки отчёты старше суток: {len(stale)}",
@@ -121,7 +122,7 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
             ShiftReport.report_date >= today - timedelta(days=today.weekday()),
             ShiftReport.status == "returned")) or 0
         for u in db.scalars(select(User).where(
-                User.role == "manager", User.is_active.is_(True))).all():
+                user_role_filter(("manager",)), User.is_active.is_(True))).all():
             out.append(Occasion(
                 u.id, "week_digest", f"dig:{today.isoformat()}",
                 "Утренний дайджест недели",
@@ -135,7 +136,7 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
         ReportDelivery.ran_at >= day_ago, ReportDelivery.status == "error")) or 0
     if failed:
         for u in db.scalars(select(User).where(
-                User.role == "admin", User.is_active.is_(True))).all():
+                user_role_filter(("admin",)), User.is_active.is_(True))).all():
             out.append(Occasion(
                 u.id, "delivery_failure", f"del:{today.isoformat()}",
                 f"Недоставленных рассылок за сутки: {failed}",

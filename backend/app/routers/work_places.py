@@ -39,6 +39,7 @@ from ..models import (
     Zone,
 )
 from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
+from ..security import effective_role
 from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services import album_import, album_constructions
 from ..services.site_catalog import lock_catalog, new_reference, normalize
@@ -117,7 +118,7 @@ def work_places(db: DbDep, user=Depends(current_user), site_id: int | None = Non
         "sections": [section_dict(s, db if with_stats else None, volumes) for s in sections],
         "albums": [album_dict(a) | {k: v for k, v in stats.get(a.id, {}).items()
                                   if k in ("concrete_volume", "rebar_positions", "rebar_planned")} for a in albums],
-        "can_edit": user.role in EDIT_REF_ROLES,
+        "can_edit": effective_role(user) in EDIT_REF_ROLES,
     }
 
 
@@ -348,7 +349,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
     число позиций ведомости). Секции и альбомы без привязки попадают в `unattached`.
     """
     site = find_work_site(db, site_id)
-    can_edit = user.role in EDIT_REF_ROLES
+    can_edit = effective_role(user) in EDIT_REF_ROLES
     if not site:
         return {"site": None, "tree": [], "unattached": [], "can_edit": can_edit}
 
@@ -494,7 +495,7 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     if history:
         d["excel_history"] = history
         d["excel_constructions"] = workbook_constructions
-    d["can_edit"] = user.role in EDIT_REF_ROLES
+    d["can_edit"] = effective_role(user) in EDIT_REF_ROLES
     return d
 
 
