@@ -24,18 +24,17 @@ test('object totals use submitted places within each shift and respect filtered 
   assert.equal(objectPeople(reports.slice(1, 2), 'night', 'vzis'), '—');
 });
 
-test('album totals combine selected submitted reports by id and keep unassigned people separate', () => {
+test('album totals combine terminal albums from selected submitted reports', () => {
   const reports = [
-    { people: 3, albums: [{ album_id: 1, code: 'КЖ-2', count: 2 }, { album_id: null, code: null, count: 1 }] },
-    { people: 3, albums: [{ album_id: 1, code: 'КЖ-2', count: 1 }, { album_id: 2, code: 'КЖ-10', count: 2 }] },
-    { people: null, albums: [{ album_id: 1, code: 'КЖ-2', count: 99 }] },
+    { people: 3, albums: [{ album_id: null, code: null, count: 1 }], terminal_albums: [{ album_id: 1, code: 'КЖ-2', count: 2 }] },
+    { people: 3, terminal_albums: [{ album_id: 1, code: 'КЖ-2', count: 1 }, { album_id: 2, code: 'КЖ-10', count: 2 }] },
+    { people: null, terminal_albums: [{ album_id: 1, code: 'КЖ-2', count: 99 }] },
   ];
   assert.deepEqual(albumPeople(reports), [
     { album_id: 1, code: 'КЖ-2', count: 3 },
     { album_id: 2, code: 'КЖ-10', count: 2 },
-    { album_id: null, code: null, count: 1 },
   ]);
   assert.equal(albumPeople(reports.slice(0, 1))[0].count, 2);
-  assert.deepEqual(albumPeople([{ people: 0, albums: [] }]), []);
-  assert.equal(albumPeople([{ people: 1 }]), null);
+  assert.deepEqual(albumPeople([{ people: 1, terminal_albums: [] }]), []);
+  assert.equal(albumPeople([{ people: 1, albums: [{ album_id: null, count: 1 }] }]), null);
 });

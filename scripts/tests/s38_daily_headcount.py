@@ -65,6 +65,9 @@ def body(s):
              {album['id']: (album['code'], 1), None: (None, 1)})
         s.eq('альбомы не поданной и пустой перекличек',
              (reports[draft['id']]['albums'], reports[empty['id']]['albums']), ([], []))
+        s.eq('данные комплекса не раскрывают черновик', reports[draft['id']]['terminal_albums'], [])
+        s.eq('альбом комплекса включён в отдельную сводку', night_row['terminal_albums'],
+             [{'album_id': album['id'], 'code': album['code'], 'count': 1}])
         s.eq('детали черновика не раскрываются',
              [reports[draft['id']][key] for key in ('brigade_size', 'absence_reasons', 'places', 'front')],
              [None, [], [], None])
@@ -79,6 +82,30 @@ def body(s):
              (1, 2, [{'reason': None, 'count': 1}]))
         s.eq('удалена явка без альбома после изменения', edited['albums'],
              [{'album_id': album['id'], 'code': album['code'], 'count': 1}])
+
+        # Synthetic albums under other branches verify that classification uses
+        # the nearest object, including a ВЗиС branch nested under the terminal.
+        root = engineer.get('/api/object-tree', params={'with_stats': False}).raise_for_status().json()['tree'][0]
+        vzis = engineer.post('/api/zones', json={'name': 'ВЗиС', 'parent_id': root['id']}).raise_for_status().json()
+        vzis_child = engineer.post('/api/zones', json={'name': 'Участок ВЗиС', 'parent_id': vzis['id']}).raise_for_status().json()
+        section = engineer.post('/api/work-places/sections', json={'name': 'Тест ВЗиС', 'zone_id': vzis_child['id']}).raise_for_status().json()
+        vzis_album = engineer.post('/api/work-places/albums', json={'code': 'ТЕСТ-ВЗИС', 'section_id': section['id']}).raise_for_status().json()
+        other_zone = engineer.post('/api/zones', json={'name': 'Другой объект'}).raise_for_status().json()
+        other_section = engineer.post('/api/work-places/sections', json={'name': 'Тест другой объект', 'zone_id': other_zone['id']}).raise_for_status().json()
+        other_album = engineer.post('/api/work-places/albums', json={'code': 'ТЕСТ-ДРУГОЙ', 'section_id': other_section['id']}).raise_for_status().json()
+        mixed_day = '2025-02-10'
+        mixed = submit(mixed_day, 'day', [
+            {'worker_id': ids[0], 'present': True, 'album_id': album['id']},
+            {'worker_id': ids[1], 'present': True, 'zone_id': vzis_child['id']},
+            {'worker_id': ids[2], 'present': True, 'album_id': vzis_album['id']},
+            {'worker_id': ids[3], 'present': True, 'album_id': other_album['id']},
+        ])
+        mixed_row = next(r for r in engineer.get(url, params={'on_date': mixed_day}).raise_for_status().json()['reports']
+                         if r['report_id'] == mixed['id'])
+        s.eq('сводка альбомов комплекса исключает ВЗиС, другие объекты и явки без альбома',
+             mixed_row['terminal_albums'], [{'album_id': album['id'], 'code': album['code'], 'count': 1}])
+        s.eq('общая численность и прежнее поле альбомов сохраняются',
+             (mixed_row['people'], sum(item['count'] for item in mixed_row['albums'])), (4, 4))
         for client, status in [(pro, 403), (anon, 401), (manager, 200), (admin, 200)]:
             s.status('доступ по роли', client.get(url, params={'on_date': day}), status)
         s.status('некорректная дата отклонена', engineer.get(url, params={'on_date': 'bad'}), 422)
