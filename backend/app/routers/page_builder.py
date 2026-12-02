@@ -409,19 +409,18 @@ def view_builtin_page(key: Slug, db: Db, user: Viewer, on_date: date | None = No
         raise HTTPException(404, "Неизвестная страница")
     role = db.get(AccessRole, user.role)
     mode = normalize_page_modes(role.page_modes).get(path) if role else None
-    native = can_open_module(user.role, path)
-    if mode == "closed" or (not native and mode != "menu"):
+    if not can_open_role_page(user.role, {path: mode}, path):
         raise HTTPException(403, "Страница недоступна для этой роли")
     page = db.get(CustomPage, slug)
     if page is None or page.published is None:
-        return {"content": None, "native": native}
+        return {"content": None, "native": True}
     version = db.get(CustomPageVersion, (slug, page.published))
     if version is None:
         raise HTTPException(404, "Опубликованная версия не найдена")
     staffing = bool(role and STAFFING in role.permissions)
     blocks = [block for block in version.content["blocks"]
-              if builtin_block_allowed(block["type"], native, staffing)]
-    data = {"content": {"title": version.content["title"], "blocks": blocks}, "native": native}
+              if builtin_block_allowed(block["type"], staffing)]
+    data = {"content": {"title": version.content["title"], "blocks": blocks}, "native": True}
     if any(block["type"].startswith("staffing-") for block in blocks):
         day = on_date or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
         data["staffing"] = staffing_summary(db, day)

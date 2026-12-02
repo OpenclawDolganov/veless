@@ -145,7 +145,7 @@ export default function ReportsCenter() {
                   <Btn onClick={() => exportFmt('xlsx')}>XLSX</Btn>
                   <Btn kind="ghost" onClick={() => exportFmt('csv')}>CSV</Btn>
                   <Btn kind="ghost" onClick={() => exportFmt('pdf')}>PDF</Btn>
-                  <Btn kind="ghost" onClick={() => setTplForm({})}>Сохранить шаблон</Btn>
+                  {app.can.office && <Btn kind="ghost" onClick={() => setTplForm({})}>Сохранить шаблон</Btn>}
                 </>
               )}>
               <div className="filters">
@@ -239,7 +239,7 @@ export default function ReportsCenter() {
 
       {tab === 'templates' && (
         <Card title="Шаблоны отчётов" subtitle="Личные видны только вам, общие — всему офису (создаёт администратор)"
-          right={<Btn kind="primary" icon="+" onClick={() => setTplForm({})}>Новый шаблон</Btn>}>
+          right={app.can.office && <Btn kind="primary" icon="+" onClick={() => setTplForm({})}>Новый шаблон</Btn>}>
           {templates.loading ? <Loading /> : (
             <Table rows={(templates.data && templates.data.items) || []} empty="Шаблонов нет" columns={[
               { key: 'name', title: 'Название' },
@@ -257,11 +257,11 @@ export default function ReportsCenter() {
               { key: 'act', title: '', render: (r) => (
                 <span className="btn-row">
                   <Btn sm onClick={() => { setCode(r.report_code); applyTemplate(r); setTab('constructor'); }}>Применить</Btn>
-                  <Btn sm kind="ghost" onClick={async () => {
+                  {app.can.office && <Btn sm kind="ghost" onClick={async () => {
                     if (!window.confirm(`Удалить шаблон «${r.name}»?`)) return;
                     try { await del(`/api/reports-center/templates/${r.id}`); toast('Шаблон удалён', 'ok'); templates.reload(); }
                     catch (e) { toast(errText(e), 'err', 8000); }
-                  }}>✕</Btn>
+                  }}>✕</Btn>}
                 </span>
               ) },
             ]} />

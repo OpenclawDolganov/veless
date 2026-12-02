@@ -23,7 +23,7 @@ def main():
         s.eq("Прораб сохраняет штатную стартовую страницу", foreman.get(context).json()["landing"], "/daily-report")
         s.eq("Администратор сохраняет штатную стартовую страницу", admin.get(context).json()["landing"], "/dashboard")
         args = {"code": uid("role"), "title": "Стартовая роль", "page_modes": {path: "menu"}}
-        for invalid in (path, "/dashboard", "/admin/access", "//other.example"):
+        for invalid in ("/dashboard", "/admin/access", "//other.example"):
             s.status(f"Нельзя назначить {invalid} без доступного содержимого",
                      admin.post(roles, json={**args, "start_page": invalid}), 422)
         role = admin.post(roles, json=args).raise_for_status().json()
@@ -36,10 +36,10 @@ def main():
                 "permissions": role["permissions"], **changes,
             })
 
-        s.eq("Без видимого содержимого вход ведёт в профиль",
-             s.login(viewer, **credentials)["landing"], "/profile")
-        s.eq("Открытая страница не включает штатный экран для новой роли",
-             viewer.get(builtin_page).json(), {"content": None, "native": False})
+        s.eq("Без публикации вход ведёт на открытую штатную страницу",
+             s.login(viewer, **credentials)["landing"], path)
+        s.eq("Открытая страница включает штатный экран для новой роли",
+             viewer.get(builtin_page).json(), {"content": None, "native": True})
         s.eq("Штатный экран доступен прорабу",
              foreman.get(builtin_page).json(), {"content": None, "native": True})
 
@@ -59,9 +59,14 @@ def main():
         s.eq("Стартовая страница сохраняется при редактировании", role["start_page"], path)
         s.eq("Вход возвращает выбранную штатную страницу", s.login(viewer, **credentials)["landing"], path)
         s.eq("Профиль возвращает тот же адрес", viewer.get("/api/auth/me").json()["landing"], path)
-        s.eq("Новая роль видит опубликованный текст без штатного экрана",
-             [block["type"] for block in viewer.get(builtin_page).json()["content"]["blocks"]], ["text"])
-        s.status("API штатного модуля остаётся закрыт", viewer.get("/api/facts"), 403)
+        s.eq("Новая роль видит текст и штатный экран",
+             [block["type"] for block in viewer.get(builtin_page).json()["content"]["blocks"]], ["native-screen", "text"])
+        s.status("Открытие страницы даёт доступ к чтению журнала", viewer.get("/api/facts"), 200)
+        s.status("Договор действует и в версионном API", viewer.get("/api/v1/facts"), 200)
+        s.status("Доступ к журналу не даёт права удалять факты", viewer.delete("/api/facts/1"), 403)
+        s.status("Соседний раздел не открывается", viewer.get("/api/facts/today"), 403)
+        s.status("Другой штатный экран закрыт", viewer.get("/api/dashboard"), 403)
+        s.status("Управление ролями остаётся закрытым", viewer.get(roles), 403)
 
         custom = admin.post("/api/admin/pages", json={
             "slug": slug, "title": "Сводка",
@@ -92,6 +97,25 @@ def main():
         role = edit(start_page=None).raise_for_status().json()
         s.eq("Явный сброс возвращает автоматический выбор", viewer.get(context).json()["landing"], path)
         admin.delete(f"{builtin_admin}/publication", params={"revision": facts["revision"]}).raise_for_status()
+        samples = {
+            "/dashboard": "/dashboard", "/progress": "/dashboard/progress",
+            "/daily-report": "/daily-report", "/reports": "/reports",
+            "/headcount": "/headcount", "/daily-headcount": "/headcount/daily-dashboard",
+            "/timesheet": "/headcount/timesheet", "/structure": "/object-tree",
+            "/concrete": "/concrete", "/rebar": "/rebar/kpi",
+            "/shop/my-day": "/rebar/shop/my-day", "/reports-center": "/reports-center/list",
+            "/refs": "/refs/catalog", "/import": "/imports/resources", "/users": "/users",
+            "/audit": "/audit", "/phase2": "/phase2",
+        }
+        role = edit(page_modes={page: "menu" for page in samples}).raise_for_status().json()
+        for page, endpoint in samples.items():
+            s.status(f"Штатный экран {page} получает данные", viewer.get(f"/api{endpoint}"), 200)
+        s.check("Ежедневный отчёт доступен для просмотра", viewer.get("/api/daily-report").json()["office_view"])
+        s.status("Просмотр учётных записей не даёт права сброса пароля",
+                 viewer.post("/api/users/1/reset-password", json={"new_password": "test-not-applied"}), 403)
+        s.status("Просмотр отчётов не даёт права создавать расписания",
+                 viewer.post("/api/reports-center/schedules", json={}), 403)
+
     return s.finish()
 
 

@@ -36,7 +36,7 @@ import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 import AccessRoles from './pages/AccessRoles';
 import { BuiltinPageView, CustomPageIndex, CustomPageView, PageBuilder } from './pages/CustomPages';
-import { canOpenBuiltin, canOpenPage, normalizePagePath } from './pageAccess';
+import { canOpenPage, normalizePagePath } from './pageAccess';
 
 export function Require({ admin, configurable, children }) {
   const app = useApp();
@@ -51,8 +51,7 @@ export function Require({ admin, configurable, children }) {
       </Notice>
     );
   }
-  if (!admin && !configurable && (app.access?.layouts?.[path]
-    || !canOpenBuiltin(app.role, rules, path))) {
+  if (!admin && !configurable && app.access?.layouts?.[path]) {
     return <BuiltinPageView path={path}>{children}</BuiltinPageView>;
   }
   return children;
@@ -112,7 +111,7 @@ function Shell() {
   const preferred = app.user?.landing || (app.role === 'foreman' ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;
   const landing = app.access?.landing || (!app.builtin && hasPages ? '/pages'
-    : canOpenBuiltin(app.role, app.access?.page_modes, preferred) ? preferred
+    : canOpenPage(app.role, app.access?.page_modes, preferred) ? preferred
       : hasPages ? '/pages' : '/profile');
   return (
     <I18nProvider lang={app.lang} onLangChange={app.setLang}>

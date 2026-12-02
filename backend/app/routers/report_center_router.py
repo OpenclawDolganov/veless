@@ -35,6 +35,7 @@ from ..services.xlsx import content_disposition, fmt_date
 router = APIRouter(prefix="/reports-center", tags=["reports-center"])
 DbDep = Annotated[Session, Depends(get_db)]
 OfficeDep = Annotated[User, Depends(require_roles(*OFFICE_ROLES))]
+OfficeReadDep = Annotated[User, Depends(require_roles(*OFFICE_ROLES, allow_page_read=True))]
 
 
 def _export_response(fmt: str, title: str, rows: list[dict], columns: list[str]) -> Response:
@@ -54,7 +55,7 @@ def _export_response(fmt: str, title: str, rows: list[dict], columns: list[str])
 
 
 @router.get("/list")
-def reports_list(db: DbDep, office: OfficeDep):
+def reports_list(db: DbDep, office: OfficeReadDep):
     items = []
     for code, spec in rc.REPORTS.items():
         items.append({
@@ -87,7 +88,7 @@ def _filters_meta(db: Session) -> dict:
 
 
 @router.get("/columns")
-def report_columns(code: str, db: DbDep, office: OfficeDep):
+def report_columns(code: str, db: DbDep, office: OfficeReadDep):
     if code not in rc.REPORTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     rows = rc.run_report(db, code, {"date_from": (datetime.now() - timedelta(days=7)).date(),
@@ -102,7 +103,7 @@ def report_columns(code: str, db: DbDep, office: OfficeDep):
 
 
 @router.post("/{code}/run")
-def run(code: str, payload: ReportRunIn, db: DbDep, office: OfficeDep):
+def run(code: str, payload: ReportRunIn, db: DbDep, office: OfficeReadDep):
     if code not in rc.REPORTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     rows = rc.run_report(db, code, payload.filters, payload.groupings or None,
@@ -134,7 +135,7 @@ def _tpl(t: ReportTemplate) -> dict:
 
 
 @router.get("/templates")
-def list_templates(db: DbDep, office: OfficeDep, report_code: str | None = None):
+def list_templates(db: DbDep, office: OfficeReadDep, report_code: str | None = None):
     q = select(ReportTemplate)
     items = list(db.scalars(q.order_by(ReportTemplate.name)).all())
     items = [t for t in items if t.is_shared or t.owner_id == office.id or office.role == ADMIN]
@@ -207,7 +208,7 @@ def _sched(s: ReportSchedule) -> dict:
 
 
 @router.get("/schedules")
-def list_schedules(db: DbDep, office: OfficeDep):
+def list_schedules(db: DbDep, office: OfficeReadDep):
     items = list(db.scalars(select(ReportSchedule).order_by(ReportSchedule.name)).all())
     return {"items": [_sched(s) for s in items], "count": len(items)}
 
@@ -305,7 +306,7 @@ def run_schedule(sid: int, request: Request, db: DbDep, admin=Depends(require_ro
 
 
 @router.get("/deliveries")
-def deliveries(db: DbDep, office: OfficeDep, limit: int = Query(default=100, le=1000)):
+def deliveries(db: DbDep, office: OfficeReadDep, limit: int = Query(default=100, le=1000)):
     items = list(db.scalars(select(ReportDelivery).order_by(ReportDelivery.ran_at.desc())
                             .limit(limit)).all())
     return {"items": [{
@@ -318,7 +319,7 @@ def deliveries(db: DbDep, office: OfficeDep, limit: int = Query(default=100, le=
 
 
 @router.get("/{code}/export")
-def export(code: str, db: DbDep, office: OfficeDep,
+def export(code: str, db: DbDep, office: OfficeReadDep,
            fmt: str = Query(default="xlsx", pattern="^(xlsx|csv|pdf)$"),
            date_from: str | None = None, date_to: str | None = None,
            foreman_id: int | None = None, section_id: int | None = None,

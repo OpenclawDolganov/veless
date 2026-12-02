@@ -363,7 +363,7 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
 def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
                  shift: str = "day"):
     day = parse_date(on_date) or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
-    if user.role in OFFICE_ROLES:
+    if user.role != FOREMAN:
         return {"office_view": True, "date": day.isoformat(),
                 "reports": [report_dict(db, r, full=False) for r in db.scalars(
                     select(ShiftReport).where(ShiftReport.report_date == day)

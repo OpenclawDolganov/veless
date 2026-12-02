@@ -32,7 +32,7 @@ from ..models import (
     WorkPlan,
     WorkType,
 )
-from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_roles
+from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_page_read_roles, has_granted_page_read
 from ..services.concrete import concrete_view
 from ..services.rebar import rebar_kpi, rebar_view
 from ..services.excel_history import dated_work, workbook_entries
@@ -45,7 +45,7 @@ SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
 @router.get("/dashboard")
 def dashboard(db: DbDep, user=Depends(current_user), on_date: str | None = None):
-    if user.role == FOREMAN:
+    if user.role == FOREMAN and not has_granted_page_read(user):
         return {
             "role": "foreman",
             "no_dashboard": True,
@@ -54,7 +54,7 @@ def dashboard(db: DbDep, user=Depends(current_user), on_date: str | None = None)
                        "вход сразу в «Ежедневный отчёт»",
             "kpi_day": _foreman_day(db, user, parse_date(on_date) or _date.today()),
         }
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
     return office_dashboard(db, user, parse_date(on_date) or _date.today())
 
 
@@ -206,7 +206,7 @@ def _discipline(db: Session, d1: _date, d2: _date) -> list[dict]:
 def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
              date_to: str | None = None):
     """Прогресс: план/факт по видам работ, зоны, альбомы РД, бетон, арматура."""
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
     d2 = parse_date(date_to) or _date.today()
     d1 = parse_date(date_from) or (d2 - timedelta(days=30))
 
@@ -280,7 +280,7 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
 @router.get("/dashboard/overdue")
 def overdue(db: DbDep, user=Depends(current_user), days: int = 30):
     """Просрочки: планы работ и дедлайны отчётов."""
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
     d1 = _date.today() - timedelta(days=days)
     plans = list(db.scalars(select(WorkPlan).where(
         WorkPlan.plan_date >= d1, WorkPlan.status != "done",
@@ -311,7 +311,7 @@ def overdue(db: DbDep, user=Depends(current_user), days: int = 30):
 @router.get("/dashboard/reporting")
 def reporting(db: DbDep, user=Depends(current_user), days: int = 14):
     """Отчётность прорабов по дням (офисный контроль)."""
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
     d2 = _date.today()
     d1 = d2 - timedelta(days=days - 1)
     foremen = list(db.scalars(select(User).where(User.role == FOREMAN,
@@ -343,7 +343,7 @@ def reporting(db: DbDep, user=Depends(current_user), days: int = 14):
 def phase2(db: DbDep, user=Depends(current_user)):
     """Раздел «Этап 2» меню: заглушки следующих очередей с описанием планов.
     Доступен только офисным ролям: прорабу роадмап не показывается."""
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
     done = {
         "refs_crud": "Справочники (CRUD) — добавление/правка/удаление, деактивация используемых записей",
         "excel_import": "Импорт из Excel — шаблон, предпросмотр с автосопоставлением колонок, дубли, skip/update",

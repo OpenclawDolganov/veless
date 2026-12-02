@@ -13,21 +13,14 @@ const roleLimits = {
 
 export const normalizePagePath = (path) => path.toLowerCase().replace(/\/+$/, '');
 
-export function canOpenBuiltin(role, rules, path) {
+export function canOpenPage(role, rules, path) {
   const normalized = normalizePagePath(path);
   const family = /^\/(reports|facts)\//.test(normalized) ? normalized.split('/').slice(0, 2).join('/') : normalized;
   if (family === '/profile') return true;
+  if (['menu', 'link'].includes(rules?.[family])) return true;
   return BUILTIN_ROLE_CODES.includes(role) && (!roleLimits[family] || roleLimits[family].includes(role))
     && rules?.[family] !== 'closed';
 }
-
-// A grant opens the page composition. The legacy module is still subject to
-// its original role checks.
-export function canOpenPage(role, rules, path) {
-  const mode = rules?.[normalizePagePath(path)];
-  return mode === 'link' || mode === 'menu' || canOpenBuiltin(role, rules, path);
-}
-
 
 /** Present existing page rules as an access decision without changing them. */
 export function rolePageAccess(role, path) {
@@ -35,7 +28,7 @@ export function rolePageAccess(role, path) {
   if (mode === 'closed') return 'closed';
   if (mode === 'menu' || mode === 'link') return 'open';
   if (path.startsWith('custom:') || !role.builtin) return 'closed';
-  return canOpenBuiltin(role.code, {}, path) ? 'open' : 'closed';
+  return canOpenPage(role.code, {}, path) ? 'open' : 'closed';
 }
 
 export function canStartOn(role, path, published) {
@@ -47,7 +40,5 @@ export function canStartOn(role, path, published) {
   if (path.startsWith('custom:')) {
     return !!kinds?.length && (staffing || !kinds.some(isStaffing));
   }
-  const native = canOpenBuiltin(role.code, role.page_modes, path);
-  return kinds ? kinds.some((kind) => (kind !== 'native-screen' || native) && (!isStaffing(kind) || staffing))
-    : native;
+  return !kinds || kinds.some((kind) => !isStaffing(kind) || staffing);
 }

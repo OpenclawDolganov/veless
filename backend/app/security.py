@@ -140,22 +140,35 @@ def current_user(
                ("POST", "/api/auth/logout")}
     if user.must_change_password and (request.method, path) not in allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо сменить пароль")
-    if user.role not in ROLES and not getattr(request.scope.get("endpoint"), "custom_role_access", False):
+    from .page_reads import has_page_read
+
+    user.page_read_granted = has_page_read(db, user, request)
+    if (user.role not in ROLES and not user.page_read_granted
+            and not getattr(request.scope.get("endpoint"), "custom_role_access", False)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Раздел недоступен для этой роли")
     request.state.user = user
     return user
 
 
-def require_roles(*roles: str):
+def require_roles(*roles: str, allow_page_read: bool = False):
     """Фабрика зависимостей: доступ только перечисленным ролям."""
 
     def _dep(user=Depends(current_user)):
-        if user.role not in roles:
+        if user.role not in roles and not (allow_page_read and has_granted_page_read(user)):
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 f"Недостаточно прав (требуется роль: {', '.join(roles)})")
         return user
 
     return _dep
+
+
+def has_granted_page_read(user) -> bool:
+    return getattr(user, "page_read_granted", False)
+
+
+def ensure_page_read_roles(user, roles: Iterable[str]) -> None:
+    if not has_granted_page_read(user):
+        ensure_roles(user, roles)
 
 
 def ensure_roles(user, roles: Iterable[str]) -> None:

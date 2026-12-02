@@ -181,7 +181,7 @@ function PasswordModal({ user, onClose, onDone }) {
 }
 
 export default function Users() {
-  const { user: me } = useApp();
+  const { user: me, can } = useApp();
   const [role, setRole] = useState('');
   const [active, setActive] = useState('');
   const [search, setSearch] = useState('');
@@ -193,7 +193,7 @@ export default function Users() {
   }), [role, active, search]);
   const refs = useLoad(() => get('/api/refs/organizations').then((o) => ({
     orgs: o.items || o, sections: [],
-  })), []);
+  })), [], { skip: !can.admin });
 
   const items = (data && data.items) || [];
   const roles = (data && data.roles) || [];
@@ -203,7 +203,7 @@ export default function Users() {
     <div>
       <PageHeader title="Пользователи"
         subtitle={data ? `Учётных записей: ${data.count}` : ''}
-        right={<Btn icon="+" onClick={() => setEditing({})}>Новый пользователь</Btn>} />
+        right={can.admin && <Btn icon="+" onClick={() => setEditing({})}>Новый пользователь</Btn>} />
 
       <Notice kind="info">Пользователи создаются и отключаются — записи не удаляются.
         Шифр прораба печатается в форме «Отчёт за смену»; логин и пароль выдаёт администратор.</Notice>
@@ -258,7 +258,7 @@ export default function Users() {
             </div>) },
           { key: 'last_login_at', title: 'Последний вход', cls: 'detailed', render: (r) => (r.last_login_at ? dt(r.last_login_at) : <span className="muted">не входил</span>) },
           { key: 'is_active', title: 'Статус', render: (r) => (r.is_active ? <Badge kind="ok">активен</Badge> : <Badge kind="err">отключён</Badge>) },
-          { key: 'a', title: 'Действия', render: (r) => (
+          can.admin && { key: 'a', title: 'Действия', render: (r) => (
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <Btn sm kind="ghost" onClick={() => setEditing(r)}>Изменить</Btn>
               <Btn sm kind="ghost" onClick={() => setPw(r)}>🔑 Пароль</Btn>
@@ -271,7 +271,7 @@ export default function Users() {
                     onClick={() => act(() => post(`/api/users/${r.id}/deactivate`))}>Отключить</Btn>
                 : <Btn sm kind="ghost" onClick={() => act(() => post(`/api/users/${r.id}/activate`))}>Включить</Btn>}
             </div>) },
-        ]} />
+        ].filter(Boolean)} />
       )}
 
       <Modal open={!!editing} onClose={() => setEditing(null)}

@@ -44,6 +44,7 @@ from ..security import (
     FOREMAN,
     MANAGER,
     current_user,
+    ensure_page_read_roles,
     ensure_roles,
     require_roles,
 )
@@ -494,7 +495,7 @@ def delete_shop_record(rid: int, request: Request, db: DbDep, user=Depends(curre
 @router.get("/my-day")
 def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
     """Ежедневный ввод прораба/мастера цеха: свои записи за день + авто-факт."""
-    ensure_roles(user, (FOREMAN, ADMIN))
+    ensure_page_read_roles(user, (FOREMAN, ADMIN))
     day = parse_date(on_date) or _date.today()
     target_id = user.id
     if user.role == ADMIN:

@@ -4,7 +4,7 @@
 import React, { useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { get, nf, post, dt, errText } from '../api';
-import { useLoad, useToast } from '../store';
+import { useApp, useLoad, useToast } from '../store';
 import {
   Badge, Bar, Btn, Card, Kpi, Loading, Notice, PageHeader, Select, Table,
 } from '../components/ui';
@@ -12,6 +12,7 @@ import {
 const ST = { draft: 'warn', submitted: 'info', verified: 'ok', returned: 'err' };
 
 export default function Dashboard() {
+  const { can } = useApp();
   const { toast } = useToast();
   const [days, setDays] = useState(14);
   const { data, loading, error, reload } = useLoad(() => get('/api/dashboard'), []);
@@ -72,7 +73,7 @@ export default function Dashboard() {
             { key: 'act', title: '', render: (r) => (
               <span className="btn-row">
                 <Link className="btn sm" to={`/reports/${r.id}`}>Открыть</Link>
-                <Btn sm kind="primary" onClick={() => verify(r.id)}>Проверить</Btn>
+                {can.office && <Btn sm kind="primary" onClick={() => verify(r.id)}>Проверить</Btn>}
               </span>
             ) },
           ]} />
