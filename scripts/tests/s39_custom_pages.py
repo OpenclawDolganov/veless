@@ -143,15 +143,15 @@ def body(s):
         s.eq("Инженер видит настроенные блоки вместе со штатным экраном",
              engineer.get(builtin_view, params=params).raise_for_status().json()["content"]["blocks"], blocks)
         public = viewer.get(builtin_view, params=params).raise_for_status().json()
-        s.eq("Новая роль видит блоки и KPI, штатный модуль скрыт", public["content"]["blocks"], blocks[:-1])
+        s.eq("Новая роль видит блоки, KPI и штатный экран", public["content"]["blocks"], blocks)
         s.eq("У KPI только допустимые агрегаты", public["staffing"], baseline)
-        s.status("Доступ к странице не открывает исходные данные модуля",
-                 viewer.get("/api/headcount/daily-dashboard", params=params), 403)
+        s.status("Открытый штатный экран загружает данные модуля",
+                 viewer.get("/api/headcount/daily-dashboard", params=params), 200)
         s.status("У роли без назначения нет доступа к оформленной странице", foreman.get(builtin_view), 403)
         role = admin.put(f"{roles}/{code}", json={"title": role["title"], "revision": role["revision"],
                          "permissions": [], "page_modes": {builtin_path: "link"}}).raise_for_status().json()
         public = viewer.get(builtin_view, params=params).raise_for_status().json()
-        s.eq("При отзыве права на численность остаётся текст", public["content"]["blocks"], blocks[:1])
+        s.eq("При отзыве права на блоки остаются текст и штатный экран", public["content"]["blocks"], [blocks[0], blocks[-1]])
         s.check("Данные KPI не передаются без права", "staffing" not in public)
         s.eq("Устаревший режим ссылки открывает штатную страницу в меню",
              viewer.get("/api/access/context").raise_for_status().json()["labels"][builtin_path],
@@ -161,6 +161,8 @@ def body(s):
                          "page_modes": {builtin_path: "closed"}}).raise_for_status().json()
         s.status("Закрытие штатной страницы проверяется сервером в действующем сеансе",
                  viewer.get(builtin_view.replace("/api/", "/api/v1/")), 403)
+        s.status("После закрытия данные штатного экрана тоже недоступны",
+                 viewer.get("/api/headcount/daily-dashboard", params=params), 403)
         engineer_role = next(r for r in admin.get(roles).raise_for_status().json()["roles"]
                              if r["code"] == "engineer")
         previous = {k: engineer_role[k] for k in ("title", "revision", "permissions", "page_modes")}

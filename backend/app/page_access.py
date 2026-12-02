@@ -46,8 +46,8 @@ def can_open_role_page(code, rules, key):
     return key in BUILTIN_PAGES and (mode == "menu" or (mode != "closed" and can_open_module(code, key)))
 
 
-def builtin_block_allowed(kind, native, staffing):
-    return (kind != "native-screen" or native) and (not kind.startswith("staffing-") or staffing)
+def builtin_block_allowed(kind, staffing):
+    return not kind.startswith("staffing-") or staffing
 
 
 def published_block_types(db, keys=None):
@@ -72,10 +72,7 @@ def can_start_on(code, rules, permissions, key, published):
     staffing = STAFFING in permissions
     if key.startswith("custom:"):
         return bool(kinds) and (staffing or not any(kind.startswith("staffing-") for kind in kinds))
-    native = can_open_module(code, key)
-    if kinds is None:
-        return native
-    return any(builtin_block_allowed(kind, native, staffing) for kind in kinds)
+    return kinds is None or any(builtin_block_allowed(kind, staffing) for kind in kinds)
 
 
 def landing_for(db, code, role):

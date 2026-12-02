@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { download, get, nf, post, upload, errText } from '../api';
-import { useLoad, useToast } from '../store';
+import { useApp, useLoad, useToast } from '../store';
 import ExcelHistory from './ExcelHistory';
 import {
   Badge, Btn, Card, Field, Input, Kpi, Loading, Notice, PageHeader, Select, Table,
@@ -35,6 +35,7 @@ export default function ImportExcel() {
 
 function ReferenceImport() {
   const { toast } = useToast();
+  const { can } = useApp();
   const resources = useLoad(() => get('/api/imports/resources'), []);
   const [resource, setResource] = useState('');
   const [file, setFile] = useState(null);
@@ -115,7 +116,7 @@ function ReferenceImport() {
         )}
       </Card>
 
-      <Card title="2. Загрузите файл">
+      {can.editRefs && <Card title="2. Загрузите файл">
         <div className="filters">
           <Field label="Файл XLSX (до 25 МБ)" className="grow">
             <Input type="file" accept=".xlsx,.xls" disabled={!resource}
@@ -126,7 +127,7 @@ function ReferenceImport() {
           </Btn>
         </div>
         {!resource && <div className="tiny muted">Сначала выберите справочник.</div>}
-      </Card>
+      </Card>}
 
       {preview && (
         <Card title={`3. Предпросмотр: ${preview.title}`}

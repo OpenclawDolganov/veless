@@ -26,6 +26,7 @@ from ..security import require_roles
 router = APIRouter(tags=["users"])
 DbDep = Annotated[Session, Depends(get_db)]
 AdminDep = Annotated[User, Depends(require_roles(ADMIN))]
+AdminReadDep = Annotated[User, Depends(require_roles(ADMIN, allow_page_read=True))]
 
 
 def _with_titles(db: Session, u: User) -> dict:
@@ -35,7 +36,7 @@ def _with_titles(db: Session, u: User) -> dict:
 
 
 @router.get("/users")
-def list_users(db: DbDep, admin: AdminDep, role: str | None = None, active: bool | None = None,
+def list_users(db: DbDep, admin: AdminReadDep, role: str | None = None, active: bool | None = None,
                search: str | None = None):
     q = select(User)
     if role:
@@ -168,7 +169,7 @@ def auto_code(uid: int, request: Request, db: DbDep, admin: AdminDep):
 # журнал аудита
 # --------------------------------------------------------------------------- #
 @router.get("/audit")
-def audit_list(db: DbDep, admin: AdminDep,
+def audit_list(db: DbDep, admin: AdminReadDep,
                action: str | None = None, user_id: int | None = None,
                entity: str | None = None, search: str | None = None,
                date_from: str | None = None, date_to: str | None = None,

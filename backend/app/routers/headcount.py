@@ -30,7 +30,7 @@ from ..models import (
     User,
     Worker,
 )
-from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_roles
+from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_page_read_roles, has_granted_page_read
 from ..services.xlsx import (
     ALT_FILL,
     TOTAL_FILL,
@@ -51,10 +51,10 @@ SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
 
 def _office(user: User) -> None:
-    if user.role == FOREMAN:
+    if user.role == FOREMAN and not has_granted_page_read(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "«Утренняя численность» — офисный экран (прорабу недоступен)")
-    ensure_roles(user, OFFICE_ROLES)
+    ensure_page_read_roles(user, OFFICE_ROLES)
 
 
 def _collect(db: Session, day: _date, shift: str | None) -> dict:

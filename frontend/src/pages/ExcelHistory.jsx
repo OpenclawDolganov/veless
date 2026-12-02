@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { errText, get, nf, upload } from '../api';
-import { useLoad, useToast } from '../store';
+import { useApp, useLoad, useToast } from '../store';
 import { Btn, Card, Check, Field, Input, Notice, Select, Table } from '../components/ui';
 
 const BOOKS = [{ id: 'concrete', title: 'Бетон' }, { id: 'rebar', title: 'Арматура' }];
@@ -49,6 +49,7 @@ function Confirmed({ kind }) {
   const [page, setPage] = useState(0);
   const [album, setAlbum] = useState('');
   const [stream, setStream] = useState('');
+  const { can } = useApp();
   const tree = useLoad(() => get('/api/work-places', { with_stats: false }), []);
   const journal = useLoad(() => get('/api/imports/history', {
     kind, offset: page * 50, album_id: album || undefined, stream: stream || undefined,
@@ -120,16 +121,16 @@ export default function ExcelHistory() {
   }
   return <>
     <Card title="История строительства">
-      <p>Загрузите полную книгу с планом и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
-        Если шифр не распознан, сначала добавьте альбом или укажите прежний шифр в его карточке.</p>
+      {can.editRefs && <p>Загрузите полную книгу с планом и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
+        Если шифр не распознан, сначала добавьте альбом или укажите прежний шифр в его карточке.</p>}
       <div className="filters">
         <Field label="Тип книги">
           <Select disabled={busy} value={kind} options={BOOKS} onChange={(e) => { setKind(e.target.value); reset(); }} />
         </Field>
-        <Field label="Книга истории XLSX (до 12 МБ)" className="grow">
+        {can.editRefs && <><Field label="Книга истории XLSX (до 12 МБ)" className="grow">
           <Input type="file" accept=".xlsx" disabled={busy} onChange={(e) => { setFile(e.target.files[0]); reset(); }} />
         </Field>
-        <Btn kind="primary" busy={busy} disabled={!file} onClick={() => run(false)}>Проверить книгу</Btn>
+        <Btn kind="primary" busy={busy} disabled={!file} onClick={() => run(false)}>Проверить книгу</Btn></>}
       </div>
       {failure && <Notice kind="err" title="Не удалось обработать книгу">{failure}</Notice>}
     </Card>

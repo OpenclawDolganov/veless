@@ -92,7 +92,7 @@ export default function AccessRoles() {
             onChange={(e) => togglePermission(key, e.target.checked)} />
         ))}
         <h3>Страницы</h3>
-        <p className="muted small">Доступ открывает страницу. Для штатного модуля и данных блока действуют отдельные права.</p>
+        <p className="muted small">Открытая страница показывает штатный экран. Права на изменение данных и на блоки с отдельными разрешениями проверяются отдельно.</p>
         <Field label="Стартовая страница после входа"
           hint="На выбор доступны открытые страницы, на которых этой роли виден штатный экран или опубликованные блоки.">
           <Select value={form.start_page || ''} onChange={(e) => setForm({ ...form, start_page: e.target.value || null })}>

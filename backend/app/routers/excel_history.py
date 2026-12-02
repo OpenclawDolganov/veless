@@ -18,6 +18,7 @@ from ..services.work_location import place_path
 router = APIRouter(prefix="/imports/history", tags=["imports"])
 Db = Annotated[Session, Depends(get_db)]
 Editor = Annotated[object, Depends(require_roles(*EDIT_REF_ROLES))]
+Reader = Annotated[object, Depends(require_roles(*EDIT_REF_ROLES, allow_page_read=True))]
 Book = Literal["concrete", "rebar"]
 
 
@@ -38,7 +39,7 @@ def history_site_id(db, site_id):
 
 
 @router.get("/sites")
-def import_sites(db: Db, user: Editor):
+def import_sites(db: Db, user: Reader):
     """Keep older cached clients working with the site used by the tree."""
     site = find_work_site(db)
     return {"items": [{"id": site.id, "name": site.name}] if site else []}
@@ -103,7 +104,7 @@ def apply(kind: Book, token: str, request: Request, db: Db, user: Editor, file: 
 
 
 @router.get("")
-def journal(kind: Book, db: Db, user: Editor, album_id: int | None = None, stream: str | None = None,
+def journal(kind: Book, db: Db, user: Reader, album_id: int | None = None, stream: str | None = None,
             offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), site_id: int | None = None):
     site_id = history_site_id(db, site_id)
     batch = db.scalar(select(ExcelHistoryBatch).where(ExcelHistoryBatch.site_id == site_id,

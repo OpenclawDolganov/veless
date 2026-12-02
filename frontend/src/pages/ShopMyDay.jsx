@@ -16,6 +16,7 @@ export default function ShopMyDay() {
   const { toast } = useToast();
   const [date, setDate] = useState(todayIso());
   const [form, setForm] = useState(null);
+  const { can } = useApp();
   const { data, loading, error, reload } = useLoad(() => get('/api/rebar/shop/my-day', { on_date: date }), [date]);
 
   const remove = async (id) => {
@@ -39,7 +40,7 @@ export default function ShopMyDay() {
               .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>
               Прогресс цеха (XLSX)
             </Btn>
-            {!data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
+            {(can.admin || can.foreman) && !data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
             <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>
           </>
         )} />
@@ -58,7 +59,7 @@ export default function ShopMyDay() {
       </div>
 
       <Card title={`Записи журнала за ${data.date}`}
-        right={!data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
+        right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
         <Table compact rows={data.records} empty="Записей за этот день нет" columns={[
           { key: 'album_code', title: 'Альбом' },
           { key: 'construct', title: 'Конструкция' },
@@ -73,7 +74,7 @@ export default function ShopMyDay() {
           { key: 'brigade', title: 'Бригада', render: (r) => r.brigade || '—' },
           { key: 'shift', title: 'Смена', render: (r) => r.shift || '—' },
           { key: 'linked', title: 'Свод', render: (r) => (r.linked ? <Badge kind="ok">привязана</Badge> : <Badge kind="warn">нет</Badge>) },
-          !data.frozen && { key: 'act', title: '', render: (r) => (
+          (can.admin || can.foreman) && !data.frozen && { key: 'act', title: '', render: (r) => (
             <span className="btn-row">
               <Btn sm onClick={() => setForm({ item: r })}>✎</Btn>
               <Btn sm kind="ghost" onClick={() => remove(r.id)}>✕</Btn>
