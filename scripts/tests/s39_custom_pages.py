@@ -82,7 +82,9 @@ def body(s):
                              "permissions": permissions, "page_modes": {key: mode}}).raise_for_status().json()
 
         role = update_role(["staffing.summary"], "link")
-        s.eq("Убрана из меню", viewer.get("/api/access/context").json()["pages"], [])
+        s.eq("Устаревший режим ссылки открывает страницу в меню",
+             viewer.get("/api/access/context").json()["pages"], [{"slug": slug, "title": draft["title"]}])
+        s.eq("Устаревший режим сохраняется как открытая страница", role["page_modes"][key], "menu")
         s.status("Открывается по прямой ссылке", viewer.get(view), 200)
         role = update_role([], "menu")
         s.status("Отзыв права действует на открытый сеанс", viewer.get(view.replace("/api/", "/api/v1/")), 404)
@@ -114,6 +116,9 @@ def body(s):
         s.eq("У штатной страницы сохранён исходный адрес", builtin_draft["path"], builtin_path)
         s.eq("До публикации у инженера штатный экран",
              engineer.get(builtin_view).json(), {"content": None, "native": True})
+        s.eq("Открытая по умолчанию штатная страница отображается в меню",
+             engineer.get("/api/access/context").raise_for_status().json()["labels"][builtin_path],
+             "Численность за сутки")
         s.status("У новой роли нет доступа по умолчанию", viewer.get(builtin_view), 403)
         blocks = [
             {"type": "text", "title": "Пояснение", "text": "Сводная численность без имён"},
@@ -148,8 +153,10 @@ def body(s):
         public = viewer.get(builtin_view, params=params).raise_for_status().json()
         s.eq("При отзыве права на численность остаётся текст", public["content"]["blocks"], blocks[:1])
         s.check("Данные KPI не передаются без права", "staffing" not in public)
-        s.eq("Режим «по ссылке» убирает штатную страницу из меню",
-             viewer.get("/api/access/context").raise_for_status().json()["labels"], {})
+        s.eq("Устаревший режим ссылки открывает штатную страницу в меню",
+             viewer.get("/api/access/context").raise_for_status().json()["labels"][builtin_path],
+             "Численность за сутки")
+        s.eq("Штатная страница сохраняется как открытая", role["page_modes"][builtin_path], "menu")
         role = admin.put(f"{roles}/{code}", json={"title": role["title"], "revision": role["revision"],
                          "page_modes": {builtin_path: "closed"}}).raise_for_status().json()
         s.status("Закрытие штатной страницы проверяется сервером в действующем сеансе",

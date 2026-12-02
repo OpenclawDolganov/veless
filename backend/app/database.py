@@ -74,6 +74,9 @@ def init_db() -> None:
     _upgrade_manual_work_nullability()
     _upgrade_album_constructions()
     _auto_add_missing_columns()
+    from .page_mode_upgrade import upgrade_page_modes
+    with engine.begin() as conn:
+        upgrade_page_modes(conn)
 
 
 def _upgrade_legacy_work_categories() -> None:
