@@ -46,7 +46,7 @@ def _get_own(db, user: User, task_id: str) -> BackgroundTask:
     t = db.get(BackgroundTask, task_id)
     if t is None:
         raise HTTPException(404, "Задача не найдена")
-    if t.user_id != user.id and user.role != "admin":
+    if t.user_id != user.id and user.effective_role != "admin":
         raise HTTPException(403, "Чужая фоновая задача")
     return t
 
@@ -68,7 +68,7 @@ def create_export(body: ExportRequest, db: DbDep, user=Depends(current_user)):
 @router.get("")
 def list_tasks(db: DbDep, user=Depends(current_user), limit: int = 50):
     q = select(BackgroundTask).order_by(BackgroundTask.created_at.desc()).limit(min(limit, 200))
-    if user.role != "admin":
+    if user.effective_role != "admin":
         q = q.where(BackgroundTask.user_id == user.id)
     return {"items": [_row(t) for t in db.scalars(q).all()]}
 

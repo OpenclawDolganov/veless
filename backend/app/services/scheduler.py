@@ -252,7 +252,7 @@ def _deliver(db: Session, sched: ReportSchedule, title: str, files: dict[str, by
             sent_by_smtp = 0
 
     user_ids = [u.id for u in db.scalars(select(User).where(
-        User.role.in_(sched.roles or ["manager", "engineer", "admin"]),
+        (User.role.in_(sched.roles) if sched.roles else User.effective_role.in_(("manager", "engineer", "admin"))),
         User.is_active.is_(True))).all()]
     for uid in user_ids:
         db.add(Notification(

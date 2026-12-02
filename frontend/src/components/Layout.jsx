@@ -165,25 +165,31 @@ export default function Layout() {
 
   useEffect(() => onOfflineChange(setOffline), []);
   useEffect(() => {
-    if (!app.builtin) return undefined;
+    if (!app.hasActionRole) return undefined;
     let alive = true;
     const load = () => get('/api/auth/notifications', { unread_only: true, limit: 1 })
       .then((d) => { if (alive) setUnread(d.unread || 0); }).catch(() => {});
     load();
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, [loc.pathname, app.builtin]);
+  }, [loc.pathname, app.hasActionRole]);
 
   const rules = app.access?.page_modes;
-  const groups = app.builtin ? navFor(app.role, app.user?.code).map((group) => ({
+  const groups = navFor(app.can.foreman ? 'foreman' : app.actionRole, app.user?.code).map((group) => ({
     ...group, items: group.items.filter(({ to }) => to.startsWith('/admin/')
       || canOpenPage(app.role, rules, to)),
-  })).filter((group) => group.items.length) : [];
+  })).filter((group) => group.items.length);
   const inMenu = new Set(groups.flatMap((group) => group.items.map(({ to }) => to)));
+  const allGroups = [...navFor('foreman', 'ЦЕХ'), ...navFor('admin')];
   const added = Object.entries(app.access?.labels || {}).filter(([to]) =>
-    !inMenu.has(to) && canOpenPage(app.role, rules, to))
-    .map(([to, label]) => ({ to, label, ico: ICON.refs }));
-  if (added.length) groups.push({ title: app.builtin ? 'Дополнительные разделы' : 'nav.work', items: added });
+    !inMenu.has(to) && canOpenPage(app.role, rules, to));
+  for (const [to] of added) {
+    const source = allGroups.find(group => group.items.some(item => item.to === to));
+    if (!source) continue;
+    let group = groups.find(g => g.title === source.title);
+    if (!group) { group = { title: source.title, items: [] }; groups.push(group); }
+    group.items.push(source.items.find(item => item.to === to));
+  }
   const dynamic = app.access?.pages || [];
   const more = { to: '/pages', label: 'Страницы', ico: ICON.refs };
   const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);
@@ -219,11 +225,11 @@ export default function Layout() {
           </div>
           <div className="spacer" />
           <span className={cx('offline-dot', offline && 'off')} title={offline ? t('common.offline') : t('common.online')} />
-          {(app.builtin || app.can.foreman) && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
+          {(app.hasActionRole || app.can.foreman) && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
             title={t('common.queue')}>
             ⇅ {app.queue > 0 && <Badge kind="warn">{app.queue}</Badge>}
           </button>}
-          {app.builtin && <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
+          {app.hasActionRole && <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
             {ICON.bell}{unread > 0 && <Badge kind="err">{unread}</Badge>}
           </button>}
           <select value={lang} onChange={(e) => setLang(e.target.value)} className="sm"
@@ -247,9 +253,9 @@ export default function Layout() {
         )}
 
         <main className="content">
-          {app.builtin && loc.pathname !== '/daily-headcount' && <AssistantCard />}
+          {app.hasActionRole && loc.pathname !== '/daily-headcount' && <AssistantCard />}
           <Outlet />
-          {app.builtin && loc.pathname === '/daily-headcount' && <AssistantCard />}
+          {app.hasActionRole && loc.pathname === '/daily-headcount' && <AssistantCard />}
         </main>
       </div>
 

@@ -44,7 +44,7 @@ export function Require({ admin, configurable, children }) {
   if (!app.user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   const path = normalizePagePath(loc.pathname);
   const rules = app.access?.page_modes;
-  if (admin ? app.role !== "admin" : !configurable && !canOpenPage(app.role, rules, path)) {
+  if (admin ? app.actionRole !== "admin" : !configurable && !canOpenPage(app.role, rules, path)) {
     return (
       <Notice kind="err" title="403 · Доступ запрещён">
         Раздел недоступен для вашей роли.
@@ -110,8 +110,7 @@ function Shell() {
   }
   const preferred = app.user?.landing || (app.can.foreman ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;
-  const landing = app.access?.landing || (!app.builtin && hasPages ? '/pages'
-    : canOpenPage(app.role, app.access?.page_modes, preferred) ? preferred
+  const landing = app.access?.landing || (canOpenPage(app.role, app.access?.page_modes, preferred) ? preferred
       : hasPages ? '/pages' : '/profile');
   return (
     <I18nProvider lang={app.lang} onLangChange={app.setLang}>

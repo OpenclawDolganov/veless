@@ -440,7 +440,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     r += 2
 
     # --- подписи -----------------------------------------------------------
-    chief = db.scalar(select(User).where(User.role == "manager", User.is_active.is_(True)))
+    chief = db.scalar(select(User).where(User.effective_role == "manager", User.is_active.is_(True)))
     for label, sig, verb, name, unsigned in [
         ("Подпись прораба", report.signature, "подписано", foreman.full_name, "не подписан"),
         ("Начальник участка", report.office_signature, "ознакомлен", chief.full_name if chief else "", "—"),

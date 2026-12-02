@@ -38,7 +38,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, column_property
 
 from .config import settings
 from .database import Base
@@ -1443,10 +1443,19 @@ class AccessRole(Base):
     permissions: Mapped[list] = mapped_column(JSON)
     page_modes: Mapped[dict] = mapped_column(JSON)
     start_page: Mapped[str | None] = mapped_column(String(55))
+    base_role: Mapped[str | None] = mapped_column(String(16))
     work_mode: Mapped[str | None] = mapped_column(String(7))
     revision: Mapped[int] = mapped_column(Integer, default=1)
     # NULL is active for databases upgraded via the legacy auto-add path.
     is_deleted: Mapped[bool | None] = mapped_column(Boolean, default=False, server_default=text("false"))
+
+
+# Keep the assigned code for audit, page rules and explicitly addressed mailings.
+# Use the effective role for action checks and workflow recipient queries.
+User.effective_role = column_property(func.coalesce(
+    select(AccessRole.base_role).where(AccessRole.code == User.role,
+                                       AccessRole.is_deleted.is_not(True))
+    .correlate_except(AccessRole).scalar_subquery(), User.role))
 
 
 class CustomPage(Base):

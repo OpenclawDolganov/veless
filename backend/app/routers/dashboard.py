@@ -45,7 +45,7 @@ SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
 
 @router.get("/dashboard")
 def dashboard(db: DbDep, user=Depends(current_user), on_date: str | None = None):
-    if user.role == FOREMAN and not has_granted_page_read(user):
+    if user.effective_role == FOREMAN and not has_granted_page_read(user):
         return {
             "role": "foreman",
             "no_dashboard": True,
@@ -115,7 +115,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
                          "late_hours": round((r.submitted_at - dl).total_seconds() / 3600, 1)})
 
     # перекличка не подана за сегодня
-    foremen = list(db.scalars(select(User).where(User.role == FOREMAN,
+    foremen = list(db.scalars(select(User).where(User.effective_role == FOREMAN,
                                                  User.is_active.is_(True))).all())
     today_reports = list(db.scalars(select(ShiftReport).where(
         ShiftReport.report_date == day)).all())
@@ -188,7 +188,7 @@ def office_dashboard(db: Session, user: User, day: _date) -> dict:
 
 def _discipline(db: Session, d1: _date, d2: _date) -> list[dict]:
     out = []
-    for u in db.scalars(select(User).where(User.role == FOREMAN, User.is_active.is_(True))).all():
+    for u in db.scalars(select(User).where(User.effective_role == FOREMAN, User.is_active.is_(True))).all():
         reps = [r for r in db.scalars(select(ShiftReport).where(
             ShiftReport.foreman_id == u.id, ShiftReport.report_date.between(d1, d2))).all()]
         submitted = [r for r in reps if r.submitted_at]
@@ -314,7 +314,7 @@ def reporting(db: DbDep, user=Depends(current_user), days: int = 14):
     ensure_page_read_roles(user, OFFICE_ROLES)
     d2 = _date.today()
     d1 = d2 - timedelta(days=days - 1)
-    foremen = list(db.scalars(select(User).where(User.role == FOREMAN,
+    foremen = list(db.scalars(select(User).where(User.effective_role == FOREMAN,
                                                  User.is_active.is_(True))).all())
     reports = list(db.scalars(select(ShiftReport).where(
         ShiftReport.report_date.between(d1, d2))).all())

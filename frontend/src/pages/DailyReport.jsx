@@ -65,7 +65,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
   const [pfound, setPfound] = useState([]);
   const [loadedRebar, setLoadedRebar] = useState(null);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  const { builtin } = useApp();
+  const { hasActionRole } = useApp();
   const [devBusy, setDevBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -229,7 +229,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
             <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)}
               placeholder={t('daily.deviationHint')} />
           </div>
-          {builtin && <Btn kind="ghost" busy={devBusy} onClick={async () => {
+          {hasActionRole && <Btn kind="ghost" busy={devBusy} onClick={async () => {
             setDevBusy(true);
             try {
               const d = await post('/api/assistant/draft', {
@@ -775,7 +775,7 @@ export default function DailyReport() {
           {data.return_reason} · вернул: {data.verified_by || 'офис'} {dt(data.returned_at)}
         </Notice>
       )}
-      {app.builtin && data.status === 'returned' && (
+      {app.hasActionRole && data.status === 'returned' && (
         <div style={{ marginBottom: 12 }}>
           <Btn kind="ghost" busy={replyBusy} onClick={async () => {
             setReplyBusy(true);
