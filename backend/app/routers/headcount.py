@@ -171,6 +171,17 @@ def headcount(db: DbDep, user=Depends(current_user), on_date: str | None = None,
     return data
 
 
+def _daily_object(path: str) -> str | None:
+    # Match the same nearest named branch as the object KPI cards.
+    for part in reversed(path.split("→")):
+        name = part.strip().casefold()
+        if name == "взис":
+            return "vzis"
+        if name == "аэровокзальный комплекс":
+            return "terminal"
+    return None
+
+
 @router.get("/daily-dashboard")
 def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None = None):
     """Сводка поданных перекличек за ночь до даты и день даты."""
@@ -209,6 +220,7 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
                 "rollcall_updated_at": row.rollcall_updated_at.isoformat() if row.rollcall_updated_at else None,
                 "front": ((row.rollcall_front or "").strip() or None) if submitted else None,
                 "absence_reasons": Counter(), "places": Counter(), "albums": Counter(),
+                "terminal_albums": Counter(),
             }
         rollcall = row.ShiftRollcall
         if rollcall is None:
@@ -218,9 +230,12 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
         if rollcall.present:
             report["people"] += 1
             shifts[row.shift]["people"] += 1
-            report["places"][place_path(rollcall.section, rollcall.album, rollcall.zone) or None] += 1
+            path = place_path(rollcall.section, rollcall.album, rollcall.zone)
+            report["places"][path or None] += 1
             album = rollcall.album
             report["albums"][(rollcall.album_id, album.code if album else None)] += 1
+            if album and _daily_object(path) == "terminal":
+                report["terminal_albums"][(album.id, album.code)] += 1
         else:
             reason = (rollcall.absence_reason or "").strip().lower()
             report["absence_reasons"][None if reason in ("", "не вышел", "неизвестно") else reason] += 1
@@ -232,6 +247,8 @@ def daily_dashboard(db: DbDep, user=Depends(current_user), on_date: _date | None
         report["albums"] = [{"album_id": album_id, "code": code, "count": count}
                             for (album_id, code), count in sorted(
                                 report["albums"].items(), key=lambda item: (item[0][0] is None, item[0][0] or 0))]
+        report["terminal_albums"] = [{"album_id": album_id, "code": code, "count": count}
+                                     for (album_id, code), count in sorted(report["terminal_albums"].items())]
     return {"date": day.isoformat(), "shifts": shifts,
             "total_people": shifts["night"]["people"] + shifts["day"]["people"], "reports": reports}
 

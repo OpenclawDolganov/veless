@@ -73,13 +73,13 @@ export default function DailyHeadcount() {
         ])}
       </div>
       <p className="muted small">Численность — все сотрудники в поданной перекличке. Один сотрудник может учитываться в нескольких отчётах.</p>
-      <h2>Численность по альбомам РД</h2>
+      <h2>Численность по альбомам РД аэровокзального комплекса</h2>
       {albums === null ? <p className="muted small">Данные по альбомам недоступны. Обновите данные при подключении к сети.</p> :
         albums.length ? <div className="grid cols-2" style={{ marginBottom: 12 }}>
-          {albums.map((album) => <Kpi key={album.album_id ?? 'unassigned'}
-            label={album.album_id == null ? 'Альбом РД не указан' : `Альбом РД · ${album.code || `#${album.album_id}`}`}
+          {albums.map((album) => <Kpi key={album.album_id}
+            label={`Альбом РД · ${album.code || `#${album.album_id}`}`}
             value={album.count} sub="По поданным перекличкам" />)}
-        </div> : <p className="muted small">Нет явок по выбранным фильтрам.</p>}
+        </div> : <p className="muted small">Нет явок по альбомам РД аэровокзального комплекса.</p>}
       <Card>
         <Table compact rows={reports} rowKey="report_id" empty="Отчётов за выбранный период нет" columns={[
           { key: 'shift', title: 'Смена', render: (r) => <>{SHIFT_LABELS[r.shift]}<br /><span className="muted">{dmy(r.date)}</span></> },
