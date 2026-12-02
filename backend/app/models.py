@@ -1443,6 +1443,7 @@ class AccessRole(Base):
     permissions: Mapped[list] = mapped_column(JSON)
     page_modes: Mapped[dict] = mapped_column(JSON)
     start_page: Mapped[str | None] = mapped_column(String(55))
+    work_mode: Mapped[str | None] = mapped_column(String(7))
     revision: Mapped[int] = mapped_column(Integer, default=1)
     # NULL is active for databases upgraded via the legacy auto-add path.
     is_deleted: Mapped[bool | None] = mapped_column(Boolean, default=False, server_default=text("false"))

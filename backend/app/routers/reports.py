@@ -86,7 +86,7 @@ from ..schemas import (
 from ..security import (
     ADMIN,
     ENGINEER,
-    FOREMAN,
+    is_foreman,
     MANAGER,
     OFFICE_ROLES,
     current_user,
@@ -114,7 +114,7 @@ STATUS_TITLES = {"draft": "черновик", "submitted": "отправлен",
 def ensure_report_access(db: Session, user: User, report: ShiftReport, *, write: bool = False) -> None:
     if user.role == ADMIN:
         return
-    if user.role == FOREMAN:
+    if is_foreman(user):
         if report.foreman_id != user.id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Чужой отчёт прорабу недоступен")
         if write and report.status in ("submitted", "verified"):
@@ -363,7 +363,7 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
 def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
                  shift: str = "day"):
     day = parse_date(on_date) or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
-    if user.role != FOREMAN:
+    if not is_foreman(user):
         return {"office_view": True, "date": day.isoformat(),
                 "reports": [report_dict(db, r, full=False) for r in db.scalars(
                     select(ShiftReport).where(ShiftReport.report_date == day)
@@ -417,7 +417,7 @@ def _next_actions(d: dict) -> list[str]:
 @router.get("/daily-report/history")
 def daily_history(db: DbDep, user=Depends(current_user), days: int = 14):
     q = select(ShiftReport).where(ShiftReport.report_date >= _date.today() - timedelta(days=days))
-    if user.role == FOREMAN:
+    if is_foreman(user):
         q = q.where(ShiftReport.foreman_id == user.id)
     items = list(db.scalars(q.order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())).all())
     return {"items": [report_dict(db, r, full=False) for r in items], "count": len(items)}
@@ -451,7 +451,7 @@ def list_reports(db: DbDep, user=Depends(current_user), date_from: str | None = 
     d1 = parse_date(date_from) or (_date.today() - timedelta(days=30))
     d2 = parse_date(date_to) or _date.today()
     q = select(ShiftReport).where(ShiftReport.report_date.between(d1, d2))
-    if user.role == FOREMAN:
+    if is_foreman(user):
         q = q.where(ShiftReport.foreman_id == user.id)
     elif foreman_id:
         q = q.where(ShiftReport.foreman_id == foreman_id)
@@ -479,7 +479,7 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r)
     d = report_dict(db, r)
-    d["can_edit"] = user.role == ADMIN or (user.role == FOREMAN and r.foreman_id == user.id
+    d["can_edit"] = user.role == ADMIN or (is_foreman(user) and r.foreman_id == user.id
                                            and r.status in ("draft", "returned"))
     d["can_review_catalog"] = user.role == ENGINEER and r.status in ("submitted", "verified")
     d["can_verify"] = user.role in OFFICE_ROLES and r.status == "submitted"
@@ -509,7 +509,8 @@ def _ensure_present_workers(db: Session, report_id: int, worker_ids: list[int]) 
 @router.post("/reports/rollcall", status_code=status.HTTP_201_CREATED)
 def submit_rollcall(payload: RollcallIn, request: Request, db: DbDep, user=Depends(current_user)):
     """«Перекличка» в начале смены: бригада выбором из базы сотрудников."""
-    ensure_roles(user, (FOREMAN, ADMIN))
+    if not is_foreman(user):
+        ensure_roles(user, (ADMIN,))
     day = parse_date(getattr(payload, "day", None)) or _date.today()
     report = get_or_create_report(db, user, day, payload.shift)
     ensure_report_access(db, user, report, write=True)

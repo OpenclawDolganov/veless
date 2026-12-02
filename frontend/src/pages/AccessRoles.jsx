@@ -4,7 +4,7 @@ import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } f
 import { useApp, useLoad, useToast } from '../store';
 import { canStartOn, rolePageAccess } from '../pageAccess';
 
-const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, start_page: null, revision: null });
+const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, work_mode: 'office', start_page: null, revision: null });
 
 export default function AccessRoles() {
   const app = useApp();
@@ -18,8 +18,8 @@ export default function AccessRoles() {
     event.preventDefault();
     setBusy(true);
     setError('');
-    const { code, revision, title, permissions, page_modes, start_page } = form;
-    const settings = { title, permissions, page_modes, start_page };
+    const { code, revision, title, permissions, page_modes, start_page, work_mode } = form;
+    const settings = { title, permissions, page_modes, start_page, work_mode };
     try {
       const saved = revision === null
         ? await post('/api/admin/access/roles', { code, ...settings })
@@ -86,6 +86,15 @@ export default function AccessRoles() {
               onChange={(e) => setForm({ ...form, title: e.target.value })} />
           </Field>
         </div>
+        <Field label="Рабочий режим"
+          hint={form.builtin ? 'У встроенной роли режим задан системой.'
+            : 'Прораб работает со своими сменными отчётами. Офис просматривает отчёты в открытых разделах.'}>
+          <Select disabled={form.builtin} value={form.work_mode || 'office'}
+            onChange={(e) => setForm({ ...form, work_mode: e.target.value })}>
+            <option value="foreman">Прораб</option>
+            <option value="office">Офис</option>
+          </Select>
+        </Field>
         <h3>Права</h3>
         {Object.entries(catalog.data.permissions).map(([key, title]) => (
           <Check key={key} label={title} checked={form.permissions.includes(key)}

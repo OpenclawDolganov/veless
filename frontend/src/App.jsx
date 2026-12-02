@@ -108,7 +108,7 @@ function Shell() {
   if (app.booting) {
     return <div className="boot"><span className="spinner" /> Загрузка профиля…</div>;
   }
-  const preferred = app.user?.landing || (app.role === 'foreman' ? '/daily-report' : '/dashboard');
+  const preferred = app.user?.landing || (app.can.foreman ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;
   const landing = app.access?.landing || (!app.builtin && hasPages ? '/pages'
     : canOpenPage(app.role, app.access?.page_modes, preferred) ? preferred

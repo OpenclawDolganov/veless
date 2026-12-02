@@ -75,10 +75,15 @@ def can_start_on(code, rules, permissions, key, published):
     return kinds is None or any(builtin_block_allowed(kind, staffing) for kind in kinds)
 
 
+def role_work_mode(code, role=None):
+    return "foreman" if code == "foreman" or (
+        code not in OFFICE and role and not role.is_deleted and role.work_mode == "foreman") else "office"
+
+
 def landing_for(db, code, role):
     rules = normalize_page_modes(role.page_modes) if role else {}
     permissions = role.permissions if role else []
-    preferred = "/daily-report" if code == "foreman" else "/dashboard"
+    preferred = "/daily-report" if role_work_mode(code, role) == "foreman" else "/dashboard"
     keys = [key for key in BUILTIN_PAGES.keys() | rules.keys() if can_open_role_page(code, rules, key)]
     published = published_block_types(db, keys)
 
