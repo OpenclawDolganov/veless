@@ -27,3 +27,13 @@ export function canOpenPage(role, rules, path) {
   const mode = rules?.[normalizePagePath(path)];
   return mode === 'link' || mode === 'menu' || canOpenBuiltin(role, rules, path);
 }
+
+
+/** Present existing page rules as an access decision without changing them. */
+export function rolePageAccess(role, path) {
+  const mode = role.page_modes?.[path];
+  if (mode === 'closed') return 'closed';
+  if (mode === 'menu' || mode === 'link') return 'open';
+  if (path.startsWith('custom:') || !role.builtin) return 'closed';
+  return canOpenBuiltin(role.code, {}, path) ? 'open' : 'closed';
+}

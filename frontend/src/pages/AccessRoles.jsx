@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { del, errText, get, post, put } from '../api';
 import { Btn, Card, Check, Field, Input, Loading, Notice, PageHeader, Select } from '../components/ui';
 import { useApp, useLoad, useToast } from '../store';
+import { rolePageAccess } from '../pageAccess';
 
 const emptyRole = () => ({ code: '', title: '', permissions: [], page_modes: {}, revision: null });
 
@@ -43,8 +44,7 @@ export default function AccessRoles() {
   };
   const setMode = (page, mode) => setForm((old) => {
     const page_modes = { ...old.page_modes };
-    if (mode) page_modes[page] = mode;
-    else delete page_modes[page];
+    page_modes[page] = mode === 'open' ? 'menu' : 'closed';
     return { ...old, page_modes };
   });
   const togglePermission = (code, allowed) => setForm((old) => ({
@@ -85,11 +85,9 @@ export default function AccessRoles() {
         <p className="muted small">Доступ открывает страницу. Для штатного модуля и данных блока действуют отдельные права.</p>
         <div className="grid cols-2">
           {pages.map(([path, title]) => <Field key={path} label={title}>
-              <Select value={form.page_modes[path] || ''} onChange={(e) => setMode(path, e.target.value)}>
-                <option value="">{path.startsWith('custom:') || !form.builtin ? 'Закрыта (по умолчанию)' : 'По умолчанию'}</option>
+              <Select value={rolePageAccess(form, path)} onChange={(e) => setMode(path, e.target.value)}>
+                <option value="open">Открыта</option>
                 <option value="closed">Закрыта</option>
-                <option value="link">Только по ссылке</option>
-                <option value="menu">По ссылке и в меню</option>
               </Select>
             </Field>)}
         </div>
