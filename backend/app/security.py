@@ -103,6 +103,13 @@ def decode_token(token: str) -> dict:
 # --------------------------------------------------------------------------- #
 # зависимости
 # --------------------------------------------------------------------------- #
+# Opt in only methods audited for custom roles. Unmigrated APIs continue to
+# use the four existing roles, including endpoints that check ownership only.
+def custom_role_access(endpoint):
+    endpoint.custom_role_access = True
+    return endpoint
+
+
 def current_user(
     request: Request,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
@@ -133,6 +140,8 @@ def current_user(
                ("POST", "/api/auth/logout")}
     if user.must_change_password and (request.method, path) not in allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо сменить пароль")
+    if user.role not in ROLES and not getattr(request.scope.get("endpoint"), "custom_role_access", False):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Раздел недоступен для этой роли")
     request.state.user = user
     return user
 

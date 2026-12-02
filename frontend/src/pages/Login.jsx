@@ -23,9 +23,8 @@ export default function Login() {
     e && e.preventDefault();
     setBusy(true); setError(null);
     try {
-      const data = await app.login(username.trim(), password);
-      const to = data.landing || (data.user.role === 'foreman' ? '/daily-report' : '/dashboard');
-      nav(to, { replace: true });
+      await app.login(username.trim(), password);
+      nav('/', { replace: true });
     } catch (err) {
       setError(err?.status === 401 ? 'login.invalid' : err?.status === 403 ? 'login.disabled'
         : err?.status === 429 ? 'login.rate' : err?.status === 0 ? 'login.offline' : 'common.error');

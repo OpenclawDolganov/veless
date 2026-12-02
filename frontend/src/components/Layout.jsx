@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { get, post, isOffline, onOfflineChange, dt } from '../api';
 import { useApp } from '../store';
+import { canOpenBuiltin } from '../pageAccess';
 import { useI18n } from '../i18n';
 import { Btn, Modal, Badge, cx } from './ui';
 import { flushQueue, listQueue, removeItem, retryItem, clearQueue } from '../offline/queue';
@@ -43,6 +44,8 @@ function navFor(role, code) {
     if (role === 'admin') {
       admin.push({ to: '/users', t: 'nav.users', ico: ICON.users });
       admin.push({ to: '/audit', t: 'nav.audit', ico: ICON.audit });
+      admin.push({ to: '/admin/access', label: 'Роли и доступ', ico: ICON.audit });
+      admin.push({ to: '/admin/pages', label: 'Конструктор страниц', ico: ICON.refs });
     }
     admin.push({ to: '/phase2', t: 'nav.phase2', ico: ICON.phase });
   }
@@ -65,7 +68,7 @@ export function NavGroup({ groups }) {
           <div className="nav-group">{t(g.title)}</div>
           {g.items.map((it) => (
             <NavLink key={it.to} to={it.to} className={({ isActive }) => cx(isActive && 'active')}>
-              <span className="ico" aria-hidden="true">{it.ico}</span>{t(it.t)}
+              <span className="ico" aria-hidden="true">{it.ico}</span>{it.label || t(it.t)}
             </NavLink>
           ))}
         </div>
@@ -162,16 +165,33 @@ export default function Layout() {
 
   useEffect(() => onOfflineChange(setOffline), []);
   useEffect(() => {
+    if (!app.builtin) return undefined;
     let alive = true;
     const load = () => get('/api/auth/notifications', { unread_only: true, limit: 1 })
       .then((d) => { if (alive) setUnread(d.unread || 0); }).catch(() => {});
     load();
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, [loc.pathname]);
+  }, [loc.pathname, app.builtin]);
 
-  const groups = navFor(app.role, app.user && app.user.code);
-  const mobile = (groups[0] ? groups[0].items : []).slice(0, 4);
+  const rules = app.access?.page_modes;
+  const groups = app.builtin ? navFor(app.role, app.user?.code).map((group) => ({
+    ...group, items: group.items.filter(({ to }) => to.startsWith('/admin/')
+      || (canOpenBuiltin(app.role, rules, to) && rules?.[to] !== 'link')),
+  })).filter((group) => group.items.length) : [];
+  const inMenu = new Set(groups.flatMap((group) => group.items.map(({ to }) => to)));
+  const added = Object.entries(app.access?.labels || {}).filter(([to]) =>
+    !inMenu.has(to) && canOpenBuiltin(app.role, rules, to))
+    .map(([to, label]) => ({ to, label, ico: ICON.refs }));
+  if (added.length) groups.push({ title: 'Дополнительные разделы', items: added });
+  const dynamic = app.access?.pages || [];
+  const more = { to: '/pages', label: 'Страницы', ico: ICON.refs };
+  const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);
+  if (dynamic.length) {
+    groups.push({ title: 'Настраиваемые страницы', items: dynamic.map(({ slug, title }) =>
+      ({ to: `/pages/${slug}`, label: title, ico: ICON.refs })) });
+    mobile.push(more);
+  }
 
   return (
     <div className="app">
@@ -199,13 +219,13 @@ export default function Layout() {
           </div>
           <div className="spacer" />
           <span className={cx('offline-dot', offline && 'off')} title={offline ? t('common.offline') : t('common.online')} />
-          <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
+          {app.builtin && <button type="button" className="btn sm ghost" onClick={() => setQueueOpen(true)}
             title={t('common.queue')}>
             ⇅ {app.queue > 0 && <Badge kind="warn">{app.queue}</Badge>}
-          </button>
-          <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
+          </button>}
+          {app.builtin && <button type="button" className="btn sm ghost" onClick={() => setNotifOpen(true)} title={t('nav.notifications')}>
             {ICON.bell}{unread > 0 && <Badge kind="err">{unread}</Badge>}
-          </button>
+          </button>}
           <select value={lang} onChange={(e) => setLang(e.target.value)} className="sm"
             style={{ width: 'auto', padding: '4px 6px' }} aria-label={t('common.language')}>
             {['ru', 'sr', 'kk', 'uz', 'tg', 'ky'].map((c) => <option key={c} value={c}>{c.toUpperCase()}</option>)}
@@ -227,16 +247,16 @@ export default function Layout() {
         )}
 
         <main className="content">
-          {loc.pathname !== '/daily-headcount' && <AssistantCard />}
+          {app.builtin && loc.pathname !== '/daily-headcount' && <AssistantCard />}
           <Outlet />
-          {loc.pathname === '/daily-headcount' && <AssistantCard />}
+          {app.builtin && loc.pathname === '/daily-headcount' && <AssistantCard />}
         </main>
       </div>
 
       <nav className="bottomnav">
         {mobile.map((it) => (
           <NavLink key={it.to} to={it.to} className={({ isActive }) => cx(isActive && 'active')}>
-            <span className="ico" aria-hidden="true">{it.ico}</span>{t(it.t)}
+            <span className="ico" aria-hidden="true">{it.ico}</span>{it.label || t(it.t)}
           </NavLink>
         ))}
         <NavLink to="/profile" className={({ isActive }) => cx(isActive && 'active')}>

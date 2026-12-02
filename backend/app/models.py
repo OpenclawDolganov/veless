@@ -1433,3 +1433,32 @@ class WorkbookCatalogLink(Base):
     material_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id"))
     work_type_id: Mapped[int | None] = mapped_column(ForeignKey("work_types.id"))
     position_id: Mapped[int | None] = mapped_column(ForeignKey("rebar_positions.id"), index=True)
+
+
+class AccessRole(Base):
+    __tablename__ = "access_roles"
+
+    code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    title: Mapped[str] = mapped_column(String(100))
+    permissions: Mapped[list] = mapped_column(JSON)
+    page_modes: Mapped[dict] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class CustomPage(Base):
+    __tablename__ = "custom_pages"
+
+    slug: Mapped[str] = mapped_column(String(48), primary_key=True)
+    draft: Mapped[dict] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    published: Mapped[int | None] = mapped_column(Integer)
+
+
+class CustomPageVersion(Base):
+    __tablename__ = "custom_page_versions"
+
+    slug: Mapped[str] = mapped_column(ForeignKey("custom_pages.slug"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[dict] = mapped_column(JSON)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

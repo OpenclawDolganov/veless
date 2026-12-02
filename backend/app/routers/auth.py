@@ -12,10 +12,13 @@ from ..config import settings
 from ..database import get_db
 from ..deps import full_user
 from ..models import Notification, User, utcnow
+from ..page_access import role_title
 from ..schemas import LoginIn, PasswordIn, ProfileIn
 from ..security import (
     FOREMAN,
+    ROLES,
     ROLE_TITLES,
+    custom_role_access,
     create_token,
     current_user,
     hash_password,
@@ -27,15 +30,21 @@ router = APIRouter(tags=["auth"])
 DbDep = Annotated[Session, Depends(get_db)]
 
 
-def _login_payload(user: User) -> dict:
+def landing_for(user):
+    if user.role == FOREMAN:
+        return "/daily-report"
+    return "/dashboard" if user.role in ROLES else "/profile"
+
+
+def _login_payload(db: Session, user: User) -> dict:
     return {
         "access_token": create_token(user.id, user.username, user.role, user.token_version or 0),
         "token_type": "bearer",
         "expires_in": settings.access_token_ttl_minutes * 60,
         "user": full_user(user),
-        "role_title": ROLE_TITLES.get(user.role, user.role),
+        "role_title": role_title(db, user.role, ROLE_TITLES.get(user.role, user.role)),
         # рабочее место прораба — без дашборда: вход сразу в «Ежедневный отчёт»
-        "landing": "/daily-report" if user.role == "foreman" else "/dashboard",
+        "landing": landing_for(user),
         "settings": {
             "languages": ["ru", "sr", "kk", "uz", "tg", "ky"],
             "day_shift_deadline": settings.day_shift_deadline,
@@ -90,20 +99,22 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbDep):
     user.last_login_at = utcnow()
     db.commit()
     write_audit(db, action="login", user=user, request=request, entity="user", entity_id=user.id)
-    data = _login_payload(user)
+    data = _login_payload(db, user)
     response.set_cookie("veles_role", user.role, httponly=False, samesite="lax")
     return data
 
 
 @router.get("/me")
-def me(user=Depends(current_user)):
+@custom_role_access
+def me(db: DbDep, user=Depends(current_user)):
     d = full_user(user)
-    d["role_title"] = ROLE_TITLES.get(user.role, user.role)
-    d["landing"] = "/daily-report" if user.role == "foreman" else "/dashboard"
+    d["role_title"] = role_title(db, user.role, ROLE_TITLES.get(user.role, user.role))
+    d["landing"] = landing_for(user)
     return d
 
 
 @router.patch("/me")
+@custom_role_access
 def patch_me(payload: ProfileIn, request: Request, db: DbDep, user=Depends(current_user)):
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
     if user.role == FOREMAN:
@@ -117,6 +128,7 @@ def patch_me(payload: ProfileIn, request: Request, db: DbDep, user=Depends(curre
 
 
 @router.post("/change-password")
+@custom_role_access
 def change_password(payload: PasswordIn, request: Request, db: DbDep, user=Depends(current_user)):
     if not payload.current_password or not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Текущий пароль указан неверно")
@@ -130,6 +142,7 @@ def change_password(payload: PasswordIn, request: Request, db: DbDep, user=Depen
 
 
 @router.post("/logout")
+@custom_role_access
 def logout(request: Request, db: DbDep, user=Depends(current_user)):
     revoke_user_tokens(db, user.id)
     db.commit()

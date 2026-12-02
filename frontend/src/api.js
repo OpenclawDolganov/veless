@@ -85,8 +85,11 @@ export async function request(path, { method = 'GET', body, params, raw = false,
   }
 
   if (res.status === 401 && !raw && path !== '/api/auth/login') {
-    auth.clear();
-    if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
+    // A background request from a previous session must not log out a new login.
+    if (token === auth.token) {
+      auth.clear();
+      if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
+    }
     throw new ApiError(401, 'Требуется вход в систему', null);
   }
   if (raw) {
