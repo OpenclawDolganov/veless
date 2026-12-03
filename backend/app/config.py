@@ -5,15 +5,26 @@
 """
 from __future__ import annotations
 
+import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
 ROOT_DIR = BASE_DIR.parent                          # корень репозитория
+
+# Известные «заглушки» SECRET_KEY из примеров/дефолтов репозитория.
+# В production-контуре такая подпись JWT недопустима (см. _check_secrets).
+INSECURE_SECRET_KEYS = frozenset({
+    "veles-dev-secret-change-me",
+    "change-me",
+    "secret",
+    "changeme",
+})
 
 
 class Settings(BaseSettings):
@@ -26,8 +37,12 @@ class Settings(BaseSettings):
     app_version: str = "1.10.1"
     environment: str = "production"          # production | development
     secret_key: str = "veles-dev-secret-change-me"
-    access_token_ttl_minutes: int = 720      # смена + запас
+    access_token_ttl_minutes: int = 480      # смена + запас (было 720)
     algorithm: str = "HS256"
+    # false — токен НЕ принимается из query-параметра ?token=.
+    # Скачивание файлов (Excel/PDF) во фронтенде идёт через fetch + Blob,
+    # заголовок Authorization не попадает в access-логи nginx и историю браузера.
+    allow_query_token: bool = False
 
     # --- виртуальный помощник: LLM-слой (этап 1-LLM, docs/AI_ASSISTANT.md) ---
     # off  — «вопросы к данным» выключены (только детерминированное ядро);
@@ -132,7 +147,52 @@ class Settings(BaseSettings):
     client_error_rate_limit: int = 10   # телеметрия SPA: сообщений в минуту с IP
 
     # --- CORS ---
-    cors_origins: str = "*"
+    # Пусто — same-origin (SPA раздаётся этим же приложением), заголовок
+    # Access-Control-Allow-Origin не выдаётся вовсе. "*" вместе с
+    # allow_credentials запрещён спецификацией и в production недопустим:
+    # укажите явный список, например CORS_ORIGINS=https://app.anatolydolganov.ru
+    cors_origins: str = ""
+
+    # --- документация API (Swagger/ReDoc/OpenAPI) ---
+    # В production выключена по умолчанию: схема раскрывает контракт приватного
+    # API и упрощает разведку. DEV_DOCS=1 — включить на дев-стенде.
+    dev_docs: bool = False
+
+    # --- /metrics и /healthz: сетевой доступ ---
+    # Prometheus скрейпит метрики внутри docker-сети / с localhost, поэтому
+    # наружу метрики отдаются только перечисленным IP (CIDR через запятую).
+    # Пусто = только loopback (127.0.0.1/8, ::1/128).
+    metrics_allow_cidrs: str = ""
+    # true — разрешить /metrics без авторизации любому (не рекомендуется;
+    # метрики содержат версии ПО и структуру эндпоинтов)
+    metrics_public: bool = False
+
+    # --- пароли (этап безопасности 2026-12) ---
+    password_min_length: int = 8             # для новых паролей и создания пользователей
+    password_block_common: bool = True       # отклонять распространённые пароли (demo123, admin123…)
+
+    @model_validator(mode="after")
+    def _check_secrets(self) -> "Settings":
+        """Защита от деплоя с дефолтными секретами (аудит кибербезопасности).
+
+        Исключение — тестовый контур (VELES_TEST_MODE=1 в scripts/run_tests.sh):
+        там допустимы демо-секреты и короткие пароли.
+        """
+        log = logging.getLogger("veles.config")
+        insecure = self.secret_key in INSECURE_SECRET_KEYS or len(self.secret_key) < 32
+        if self.environment == "production" and insecure and not self.test_mode:
+            raise RuntimeError(
+                "SECRET_KEY: production-запуск с дефолтным/коротким секретом запрещён. "
+                "Сгенерируйте ключ: `openssl rand -hex 32` и задайте SECRET_KEY в .env "
+                "(или ENVIRONMENT=development для локальной разработки)."
+            )
+        if insecure:
+            log.warning("SECRET_KEY выглядит как development-заглушка — "
+                        "для production обязательно замените его (openssl rand -hex 32)")
+        if (self.storage_backend == "minio" and self.minio_secret_key == "veles-secret-key"
+                and not self.test_mode):
+            log.warning("MINIO_SECRET_KEY не изменён из примера — замените перед продакшеном")
+        return self
 
     # --- автозаполнение погоды (открытый источник Open-Meteo, без ключа) ---
     # Место выполнения работ: Аэровокзальный комплекс «Аэропорт Горно-Алтайск»,
@@ -143,6 +203,11 @@ class Settings(BaseSettings):
     weather_place: str = "с. Майма (Аэропорт Горно-Алтайск)"
     weather_timezone: str = "Asia/Barnaul"   # часовой пояс площадки (UTC+7)
     weather_timeout: int = 6                 # секунд на запрос к открытому API
+
+    @computed_field  # служебный флаг: тестовый контур (VELES_TEST_MODE=1)
+    @property
+    def test_mode(self) -> bool:
+        return self.environment == "test" or os.environ.get("VELES_TEST_MODE") == "1"
 
     @property
     def cors_list(self) -> list[str]:

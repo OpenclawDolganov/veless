@@ -117,7 +117,11 @@ def current_user(
     from .models import AccessRole, User  # локальный импорт против циклов
 
     token = creds.credentials if creds else None
-    if not token:  # поддержка ?token= для скачивания файлов (Excel/PDF)
+    if not token and settings.allow_query_token:
+        # Устаревший путь для скачивания файлов (?token=): токен попадает в
+        # access-логи nginx/uvicorn и историю браузера. По умолчанию выключен
+        # (ALLOW_QUERY_TOKEN=0) — фронтенд скачивает через fetch+Blob с
+        # заголовком Authorization. Включать только на legacy-клиентах.
         token = request.query_params.get("token")
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация",

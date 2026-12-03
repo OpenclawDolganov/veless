@@ -91,6 +91,9 @@ async def lifespan(app: FastAPI):
 
 app_state_started_at = time.time()
 
+# Swagger/ReDoc/OpenAPI: в production закрыты (контракт приватного API не должен
+# быть публичной разведкой). Включить на дев-стенде: DEV_DOCS=1.
+_docs_on = settings.dev_docs or settings.environment != "production"
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
@@ -98,24 +101,74 @@ app = FastAPI(
                 "→ печать и Excel. PWA с офлайн-очередью. Этап 2 — справочники, импорт, "
                 "центр отчётов, место выполнения работ, арматура, цех, склад.",
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/api/docs" if _docs_on else None,
+    redoc_url="/api/redoc" if _docs_on else None,
+    openapi_url="/api/openapi.json" if _docs_on else None,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_list or ["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Request-ID"],
-)
+_cors_origins = settings.cors_list
+if "*" in _cors_origins and settings.environment == "production":
+    # allow_credentials + "*" запрещён спецификацией CORS и означает «любой
+    # сайт может ходить с учётом пользователя» — не допускаем молча.
+    raise RuntimeError(
+        'CORS_ORIGINS="*" недопустим в production. Укажите явный список, '
+        "например: CORS_ORIGINS=https://app.anatolydolganov.ru"
+    )
+if _cors_origins:  # пусто — same-origin, CORS-заголовки не выдаются вовсе
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID",
+                       "X-Veles-Offline"],
+        expose_headers=["Content-Disposition", "X-Request-ID"],
+    )
 
 
 # --------------------------------------------------------------------------- #
 # наблюдаемость и безопасность (этап B): request_id + защитные HTTP-заголовки
 # --------------------------------------------------------------------------- #
+import ipaddress  # noqa: E402  (лёгкий модуль stdlib, для гейта /metrics)
+
+
+def _client_ip(request: Request) -> str:
+    """IP клиента с учётом reverse-proxy (uvicorn --proxy-headers, nginx)."""
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+def _ip_allowed(ip: str, cidrs: list[str]) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in ipaddress.ip_network(c.strip(), strict=False)
+               for c in cidrs if c.strip())
+
+
+@app.middleware("http")
+async def observability_gate_middleware(request: Request, call_next):
+    """Служебные эндпоинты наружу закрыты (аудит кибербезопасности):
+    * /metrics — только loopback / METRICS_ALLOW_CIDRS (Prometheus внутри сети);
+      иначе раскрываются версии ПО и все пути API;
+    * /healthz — только локальные проверки (nginx uptime-монитор на том же хосте).
+    Публичный GET /api/health остаётся живым, но см. сокращённый payload ниже.
+    """
+    path = request.url.path.rstrip("/") or "/"
+    ip = _client_ip(request)
+    if path == "/metrics" and not settings.metrics_public:
+        cidrs = ([c for c in settings.metrics_allow_cidrs.split(",")]
+                 if settings.metrics_allow_cidrs else ["127.0.0.0/8", "::1/128"])
+        if not _ip_allowed(ip, cidrs):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+    if path == "/healthz" and not _ip_allowed(ip, ["127.0.0.0/8", "::1/128"]):
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     """Сквозной X-Request-ID: принимаем клиентский или генерируем свой;
@@ -213,16 +266,26 @@ api.include_router(photos.router)
 
 @api.get("/health")
 def health():
-    return {
+    """Публичная readiness-проверка (Dockerfile HEALTHCHECK, мониторинг).
+
+    В production — только статус и uptime: version/environment/состав БД не
+    должны читаться снаружи (аудит кибербезопасности). Подробно — /healthz
+    (доступен только с localhost, см. observability_gate_middleware).
+    """
+    payload = {
         "status": "ok",
-        "app": settings.app_name,
-        "version": settings.app_version,
-        "environment": settings.environment,
-        "database": "postgresql" if settings.database_url.startswith("postgres") else "sqlite",
-        "storage": settings.storage_backend,
-        "demo_data": settings.demo_data,
         "uptime_seconds": round(time.time() - getattr(app.state, "started_at", app_state_started_at), 1),
     }
+    if settings.environment != "production":
+        payload.update({
+            "app": settings.app_name,
+            "version": settings.app_version,
+            "environment": settings.environment,
+            "database": "postgresql" if settings.database_url.startswith("postgres") else "sqlite",
+            "storage": settings.storage_backend,
+            "demo_data": settings.demo_data,
+        })
+    return payload
 
 
 @api.get("/meta")
