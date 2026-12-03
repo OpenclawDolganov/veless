@@ -1,6 +1,7 @@
 """Pydantic-схемы запросов (ответы сериализуются вручную — см. app/deps.py)."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -8,6 +9,45 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SHIFT = Literal["day", "night"]
 LANGS = Literal["ru", "sr", "kk", "uz", "tg", "ky"]
+
+# --- политика паролей (аудит кибербезопасности, 2026-12) ---------------------- #
+# Распространённые/предсказуемые пароли этого проекта и типовые словари.
+COMMON_PASSWORDS = frozenset({
+    "demo123", "admin123", "password", "passw0rd", "123456", "12345678",
+    "qwerty", "qwerty123", "111111", "123123", "admin", "administrator",
+    "letmein", "iloveyou", "abc123", "monkey", "dragon", "sunshine",
+    "princess", "football", "welcome", "login", "master", "hello",
+    "veles123", "velesstroy", "change-me", "changeme", "secret",
+})
+
+
+def validate_password_strength(raw: str, *, min_length: int | None = None) -> str:
+    """Минимальная стойкость пароля: длина, разнообразие, чёрный список.
+
+    В тестовом контуре (VELES_TEST_MODE=1) проверки ослаблены — наборы
+    scripts/tests работают с короткими демо-паролями.
+    """
+    from .config import settings
+
+    if settings.test_mode:
+        return raw
+    length = min_length or settings.password_min_length
+    if len(raw) < length:
+        raise ValueError(f"Пароль должен быть не короче {length} символов")
+    if settings.password_block_common:
+        norm = re.sub(r"[\s_\-\.]+", "", raw.lower())
+        if norm in COMMON_PASSWORDS or raw.lower() in COMMON_PASSWORDS:
+            raise ValueError("Пароль слишком распространён — используйте уникальный")
+        # пароль не должен совпадать с частыми «имя+число» схемами
+        if re.fullmatch(r"(?:password|passwd|qwerty|admin|user|veles)\d{1,6}",
+                        raw.lower()):
+            raise ValueError("Пароль слишком предсказуем — используйте уникальный")
+    classes = sum(bool(re.search(p, raw)) for p in (
+        r"[a-zA-Zа-яА-ЯёЁ]", r"\d", r"[^a-zA-Zа-яА-ЯёЁ\d\s]"))
+    if classes < 2:
+        raise ValueError("Пароль должен содержать минимум два типа символов "
+                         "(буквы, цифры, спецсимволы)")
+    return raw
 
 
 class ORMModel(BaseModel):
@@ -34,6 +74,11 @@ class PasswordIn(BaseModel):
     current_password: str = ""
     new_password: str = Field(min_length=6, max_length=128)
 
+    @field_validator("new_password")
+    @classmethod
+    def _strong(cls, v: str) -> str:
+        return validate_password_strength(v)
+
 
 class UserIn(BaseModel):
     username: str = Field(min_length=2, max_length=64)
@@ -49,6 +94,11 @@ class UserIn(BaseModel):
     code: str | None = None          # шифр прораба для формы «Отчёт за смену»
     phone: str | None = None
     email: str | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _strong(cls, v: str) -> str:
+        return validate_password_strength(v)
 
 
 class UserPatch(BaseModel):
@@ -68,6 +118,11 @@ class UserPatch(BaseModel):
 
 class ResetPasswordIn(BaseModel):
     new_password: str = Field(min_length=6, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strong(cls, v: str) -> str:
+        return validate_password_strength(v)
 
 
 # --- справочники ------------------------------------------------------------ #

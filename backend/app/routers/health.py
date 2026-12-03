@@ -93,12 +93,18 @@ def health() -> JSONResponse:
     ok = all(c.get("ok") for c in components.values())
     payload = {
         "status": "ok" if ok else "degraded",
-        "app": settings.app_name,
-        "version": settings.app_version,
         "uptime_seconds": round(time.time() - _STARTED, 1),
-        "components": components,
     }
-    if settings.assistant_llm_autostart:
+    if settings.environment != "production":
+        # детали компонентов и версии — только для дев-стенда / /healthz с localhost;
+        # сообщения об ошибках чекеров могут содержать пути и строки подключения
+        payload["app"] = settings.app_name
+        payload["version"] = settings.app_version
+        payload["components"] = components
+    elif not ok:
+        # наружу — только имена проблемных компонентов без деталей
+        payload["failing"] = [k for k, c in components.items() if not c.get("ok")]
+    if settings.assistant_llm_autostart and settings.environment != "production":
         # информационно: состояние автозапуска Ollama-сайдкара (не влияет на status)
         from ..ollama_autostart import autostart_state
         payload["ollama"] = autostart_state()
