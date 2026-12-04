@@ -151,6 +151,7 @@ def concrete_view(db):
     """Return the full register and unallocated facts for read-only views."""
     from ..models import AlbumConstructionMember, AlbumWorkItem
     from .album_specialty_plan import plan_rows
+    from .catalog_identity import material_identity
     from .site_catalog import normalize
 
     excel_rows, planned_albums = workbook_concrete(db)
@@ -159,13 +160,13 @@ def concrete_view(db):
     imported_albums = {row.album_id for row in rows}
     # Legacy unscoped BOQ lines and the Excel takeoff can represent the same album plan.
     excel_scopes = {(r.album_id, r.scope_id) for r in excel_rows if r.volume is not None}
-    excel_marks = {(r.album_id, r.scope_id, normalize(f"Бетон {r.mark or ''}"))
+    excel_marks = {(r.album_id, r.scope_id, material_identity(f"Бетон {r.mark or ''}"))
                    for r in excel_rows if r.volume is not None}
     plans = [(album, plan, ref, qty) for album, plan, ref, qty in plan_rows(db, "concrete")
              if (album.id not in planned_albums or (plan.construction_id and (
                  (album.id, plan.construction_id) not in excel_scopes or (
                      not isinstance(plan, AlbumWorkItem)
-                     and (album.id, plan.construction_id, normalize(ref.name)) not in excel_marks))))
+                     and (album.id, plan.construction_id, material_identity(ref.name)) not in excel_marks))))
              and (not isinstance(plan, AlbumWorkItem)
                  or plan.construction_id is not None or album.id not in imported_albums)]
     if not plans and not excel_rows:

@@ -29,6 +29,7 @@ import Progress from './pages/Progress';
 import ReportsCenter from './pages/ReportsCenter';
 import Refs from './pages/Refs';
 import ImportExcel from './pages/ImportExcel';
+import RdReview from './pages/RdReview';
 import Users from './pages/Users';
 import Audit from './pages/Audit';
 import Phase2 from './pages/Phase2';
@@ -139,6 +140,7 @@ function Shell() {
           <Route path="/rebar" element={<Require><Rebar /></Require>} />
           <Route path="/reports-center" element={<Require><ReportsCenter /></Require>} />
           <Route path="/refs" element={<Require><Refs /></Require>} />
+          <Route path="/rd" element={<Require><RdReview /></Require>} />
           <Route path="/import" element={<Require><ImportExcel /></Require>} />
           <Route path="/users" element={<Require><Users /></Require>} />
           <Route path="/audit" element={<Require><Audit /></Require>} />

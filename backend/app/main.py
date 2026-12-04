@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 from .config import settings
 from .database import SessionLocal, init_db
 from .logging_conf import configure_logging, request_id_var
+from .rd import router as rd_router
 
 # LOG_JSON=1 — структурированные JSON-логи со сквозным request_id (этап B)
 configure_logging(settings.log_json)
@@ -257,6 +258,7 @@ api.include_router(shop.router)
 api.include_router(stock.router)
 api.include_router(report_center_router.router)
 api.include_router(imports_excel.router)
+api.include_router(rd_router.router)
 api.include_router(excel_history.router)
 from .routers import assistant as assistant_router
 api.include_router(assistant_router.router)

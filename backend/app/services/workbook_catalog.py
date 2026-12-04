@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from ..models import (AlbumConstruction, DrawingAlbum, ExcelHistoryRow, Material, RebarPosition,
                       Unit, WorkType, WorkbookCatalogLink)
+from .catalog_identity import material_identity, steel_class
 from .rebar import ensure_rebar_material
 from .site_catalog import normalize
 
@@ -29,13 +30,15 @@ def bind_rows(db):
         return
     albums = {a.id: a for a in db.scalars(select(DrawingAlbum))}
     nodes = {(n.album_id, n.designation_key): n for n in db.scalars(select(AlbumConstruction))}
-    materials = {normalize(m.name): m for m in db.scalars(select(Material))}
+    materials = {}
+    for m in db.scalars(select(Material).order_by(Material.id)):
+        materials.setdefault(material_identity(m.name), m)
     works = {normalize(w.name): w for w in db.scalars(select(WorkType))}
     units = {u.name: u for u in db.scalars(select(Unit))}
     positions = defaultdict(list)
     def poskey(aid, construct, element, pos, diameter, grade, length):
         return (aid, normalize(construct), normalize(element), normalize(pos), diameter,
-                normalize(grade).replace("a", "а"), length)
+                steel_class(grade), length)
     for p in db.scalars(select(RebarPosition)):
         positions[poskey(p.album_id, p.construct, p.element, p.position_no, p.diameter, p.grade, p.length)].append(p)
 
@@ -90,7 +93,7 @@ def bind_rows(db):
         name = (mt.name if mt else "") if steel else (f"Бетон {grade}" if grade else "Бетон")
         material = None
         if name and len(name) <= 255:
-            key = normalize(name)
+            key = material_identity(name)
             if key not in materials:
                 materials[key] = add(Material(name=name, unit_id=unit.id, material_type_id=mt.id if mt else None,
                                               catalog_only=True))

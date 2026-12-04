@@ -1,0 +1,52 @@
+"""Нормализация только в пределах распознанного поля."""
+import re
+import unicodedata
+from datetime import date
+from decimal import Decimal
+
+HOMO = str.maketrans("ABCEHKMOPTXYaeopcxy", "АВСЕНКМОРТХУаеорсху")
+CLASS_RE = re.compile(r"(?<![A-Za-zА-Яа-я0-9])[ABАВ]\s?(?:240|400|500|600|800|1000)\s?[ACEАСЕ]{0,3}(?![A-Za-zА-Яа-я0-9])", re.I)
+DIAMETER = re.compile(r"[⌀Øø∅ö]\s*")
+UNCERTAIN = re.compile(r"уточня[ею]тся|уточнить|обрезать по месту|перемен\.?|<вариан[^>]*>", re.I)
+MARK = re.compile(r"(?:[А-ЯA-Z]{1,3}[а-яa-z]{0,2}-?)?\d+(?:\.\d+)?|[абвгде]", re.I)
+NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)?")
+ELEVATION = re.compile(r"отм\.?\s*([+-]?\d+[.,]\d+)", re.I)
+
+
+def clean(s: str) -> str:
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    return re.sub(r"[ \t\u00a0]+", " ", s.replace("\u0332", "")).strip()
+
+
+def canon_diameter(s: str) -> str:
+    return DIAMETER.sub("Ø", s)
+
+
+def canon_class(s: str) -> str:
+    return re.sub(r"\s+", "", clean(s)).upper().translate(HOMO)
+
+
+def canon_mark(s: str) -> str:
+    return re.sub(r"\s+", "", clean(s)).translate(HOMO)
+
+
+def canon_cipher(s: str) -> str:
+    return canon_class(s)
+
+
+def num(s: str) -> Decimal:
+    return Decimal(re.sub(r"\s+", "", clean(s)).replace(",", "."))
+
+
+def join_split_number(parts: list[str]) -> Decimal:
+    return num("".join(parts))
+
+
+def elevation(s: str) -> Decimal | None:
+    m = ELEVATION.search(s)
+    return num(m[1]) if m else None
+
+
+def parse_date(s: str) -> str:
+    d, m, y = map(int, s.split("."))
+    return date((y if y >= 100 else y + (2000 if y < 50 else 1900)), m, d).isoformat()

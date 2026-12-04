@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .catalog_identity import steel_class
+
 from ..models import (
     DrawingAlbum,
     FactRebarItem,
@@ -123,9 +125,9 @@ def rebar_material_type(db: Session, diameter: float | None, grade: str | None) 
     q = select(MaterialType).where(MaterialType.is_rebar.is_(True))
     if diameter is not None:
         q = q.where(MaterialType.diameter == float(diameter))
-    wanted = str(grade or "").strip().upper()
+    wanted = steel_class(grade)
     for mt in db.scalars(q).all():
-        if str(mt.grade or "").strip().upper() == wanted:
+        if steel_class(mt.grade) == wanted:
             return mt
     return None
 

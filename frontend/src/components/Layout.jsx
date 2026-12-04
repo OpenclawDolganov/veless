@@ -41,6 +41,7 @@ function navFor(role, code) {
     modules.push({ to: '/reports-center', t: 'nav.reportscenter', ico: ICON.center });
     admin.push({ to: '/refs', t: 'nav.refs', ico: ICON.refs });
     admin.push({ to: '/import', t: 'nav.import', ico: ICON.import });
+    modules.push({ to: '/rd', label: 'Проверка РД', ico: ICON.structure });
     if (role === 'admin') {
       admin.push({ to: '/users', t: 'nav.users', ico: ICON.users });
       admin.push({ to: '/audit', t: 'nav.audit', ico: ICON.audit });

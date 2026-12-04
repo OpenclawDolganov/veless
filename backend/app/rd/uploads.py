@@ -1,0 +1,113 @@
+"""Stream PDFs to content-addressed storage without opening them in HTTP handlers."""
+from hashlib import file_digest
+import os
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from .repository import connection, pdf_path, root
+
+MIB = 1024 * 1024
+DIRECT_LIMIT = 50 * MIB
+PDF_LIMIT = 512 * MIB
+CHUNK_LIMIT = 8 * MIB
+
+
+def safe_filename(filename):
+    name = Path((filename or "").replace("\\", "/")).name
+    if not name.lower().endswith(".pdf") or len(name) > 255 or any(ord(ch) < 32 for ch in name):
+        raise HTTPException(422, "Выберите файл PDF.")
+    return name
+
+
+def enqueue(db, path, filename):
+    with path.open("rb") as f:
+        if b"%PDF-" not in f.read(1024):
+            raise HTTPException(422, "Файл не является PDF.")
+        f.seek(0)
+        digest = file_digest(f, "sha256").hexdigest()
+    old = db.execute("SELECT id,status FROM rd_revision WHERE file_sha256=?", (digest,)).fetchone()
+    if old:
+        return {"revision_id": old["id"], "status": old["status"]}
+    target = pdf_path(digest)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(path, target)
+    except FileExistsError:
+        pass  # An interrupted transaction may have stored the same content.
+    rid = db.execute("INSERT INTO rd_revision(filename,file_sha256) VALUES (?,?)", (filename, digest)).lastrowid
+    return {"revision_id": rid, "status": "queued"}
+
+
+def direct_upload(file):
+    filename = safe_filename(file.filename)
+    if file.size is None or not 0 < file.size <= DIRECT_LIMIT:
+        raise HTTPException(413, "Файлы больше 50 МБ загружаются частями.")
+    with NamedTemporaryFile(dir=root(), delete=False) as target:
+        path = Path(target.name)
+        try:
+            copyfileobj(file.file, target, MIB)
+            target.close()
+            with connection(write=True) as db:
+                return enqueue(db, path, filename)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def start_upload(actor, filename, size):
+    filename = safe_filename(filename)
+    if not 0 < size <= PDF_LIMIT:
+        raise HTTPException(413, "Максимальный размер PDF — 512 МБ.")
+    token = uuid4().hex
+    with connection(write=True) as db:
+        expired = db.execute("SELECT token FROM rd_upload WHERE updated_at < datetime('now','-1 day')").fetchall()
+        for row in expired:
+            (root() / f"upload-{row['token']}").unlink(missing_ok=True)
+        db.executemany("DELETE FROM rd_upload WHERE token=?", ((row["token"],) for row in expired))
+        if db.execute("""SELECT count(*) FROM rd_upload WHERE actor_id=? AND revision_id IS NULL""",
+                      (actor,)).fetchone()[0] >= 4:
+            raise HTTPException(429, "Завершите или отмените предыдущие загрузки PDF.")
+        db.execute("INSERT INTO rd_upload(token,actor_id,filename,size) VALUES(?,?,?,?)",
+                   (token, actor, filename, size))
+    return {"upload_id": token, "received": 0}
+
+
+def add_chunk(actor, token, offset, file):
+    if file.size is None or not 0 < file.size <= CHUNK_LIMIT:
+        raise HTTPException(413, "Максимальный размер части — 8 МБ.")
+    with connection(write=True) as db:
+        row = db.execute("SELECT * FROM rd_upload WHERE token=? AND actor_id=?", (token, actor)).fetchone()
+        if not row:
+            raise HTTPException(404, "Загрузка не найдена.")
+        if row["revision_id"] is not None:
+            state = db.execute("SELECT status FROM rd_revision WHERE id=?", (row["revision_id"],)).fetchone()
+            return {"received": row["received"], "revision_id": row["revision_id"], "status": state["status"]}
+        path = root() / f"upload-{row['token']}"
+        received = row["received"]
+        if offset < received and offset + file.size <= received:
+            return {"received": received}
+        if offset != received or received + file.size > row["size"]:
+            raise HTTPException(409, f"Ожидается смещение {received}.")
+        with path.open("r+b" if path.exists() else "w+b") as out:
+            out.truncate(received)
+            out.seek(received)
+            copyfileobj(file.file, out, MIB)
+        received += file.size
+        revision = enqueue(db, path, row["filename"]) if received == row["size"] else {}
+        db.execute("UPDATE rd_upload SET received=?,revision_id=?,updated_at=CURRENT_TIMESTAMP WHERE token=?",
+                   (received, revision.get("revision_id"), token))
+    if revision:
+        path.unlink(missing_ok=True)
+    return {"received": received, **revision}
+
+
+def cancel_upload(actor, token):
+    with connection(write=True) as db:
+        row = db.execute("""SELECT token FROM rd_upload WHERE token=? AND actor_id=? AND revision_id IS NULL""",
+                         (token, actor)).fetchone()
+        if row:
+            (root() / f"upload-{row['token']}").unlink(missing_ok=True)
+            db.execute("DELETE FROM rd_upload WHERE token=?", (token,))

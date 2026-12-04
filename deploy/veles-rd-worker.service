@@ -1,0 +1,22 @@
+[Unit]
+Description=Veles RD PDF extraction and WebP preview worker
+After=veles.service
+
+[Service]
+Type=simple
+User=veles
+Group=veles
+WorkingDirectory=/opt/veles/backend
+EnvironmentFile=-/opt/veles/.env
+Environment=PYTHONUNBUFFERED=1 RD_DATA_DIR=/opt/veles/data/rd
+ExecStart=/opt/veles/backend/.venv/bin/python -m app.rd.worker
+Restart=on-failure
+RestartSec=5
+MemoryMax=800M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/veles/data/rd
+
+[Install]
+WantedBy=multi-user.target

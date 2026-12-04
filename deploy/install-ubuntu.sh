@@ -50,12 +50,12 @@ fi
 
 # --- 2. Пользователь и каталог -------------------------------------------------
 id -u veles >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin veles
-mkdir -p "$APP_DIR/backend/data/storage"
+mkdir -p "$APP_DIR/backend/data/storage" "$APP_DIR/data/rd"
 
 echo "==> Копирование кода (без БД, .venv и node_modules)"
 rsync -a --delete \
   --exclude '.git' --exclude 'backend/.venv' --exclude 'backend/data' \
-  --exclude 'frontend/node_modules' --exclude 'e2e/.cache' \
+  --exclude '/data/rd/' --exclude 'frontend/node_modules' --exclude 'e2e/.cache' \
   "$SRC_DIR"/ "$APP_DIR"/
 # собранный dist тоже переносим (он не в backend/data)
 [ -d "$SRC_DIR/frontend/dist" ] && rsync -a --delete "$SRC_DIR/frontend/dist/" "$APP_DIR/frontend/dist/"
@@ -126,12 +126,13 @@ else
 fi
 
 # --- 6. systemd + nginx ---------------------------------------------------------
-echo "==> systemd-сервисы veles.service + veles-scheduler.service"
+echo "==> systemd-сервисы veles, veles-scheduler и veles-rd-worker"
 cp "$APP_DIR/deploy/veles.service" /etc/systemd/system/veles.service
 cp "$APP_DIR/deploy/veles-scheduler.service" /etc/systemd/system/veles-scheduler.service
-sed -i "s#/opt/veles#$APP_DIR#g" /etc/systemd/system/veles.service /etc/systemd/system/veles-scheduler.service
+cp "$APP_DIR/deploy/veles-rd-worker.service" /etc/systemd/system/veles-rd-worker.service
+sed -i "s#/opt/veles#$APP_DIR#g" /etc/systemd/system/veles.service /etc/systemd/system/veles-scheduler.service /etc/systemd/system/veles-rd-worker.service
 systemctl daemon-reload
-systemctl enable veles veles-scheduler >/dev/null 2>&1 || true
+systemctl enable veles veles-scheduler veles-rd-worker >/dev/null 2>&1 || true
 
 echo "==> Сайт nginx для $DOMAIN"
 # Самоподписанная заглушка: конфиг сайта объявляет listen 443 ssl, а сертификата
@@ -156,6 +157,7 @@ chown -R veles:veles "$APP_DIR"
 echo "==> Перезапуск сервисов"
 systemctl restart veles
 systemctl restart veles-scheduler
+systemctl restart veles-rd-worker
 systemctl reload nginx || systemctl restart nginx
 
 # --- 7. Firewall -----------------------------------------------------------------
@@ -186,7 +188,7 @@ if curl -fsS "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
   echo
   echo "=============================================================================="
   echo "  Готово. Сервис veles запущен, nginx проксирует https://$DOMAIN"
-  echo "  Проверка:   systemctl status veles veles-scheduler && curl -s https://$DOMAIN/api/health"
+  echo "  Проверка:   systemctl status veles veles-scheduler veles-rd-worker && curl -s https://$DOMAIN/api/health"
   echo "  Логи:       journalctl -u veles -f"
   if [ -f "$APP_DIR/backend/data/initial_admin_password.txt" ]; then
     echo "  Админ:      логин admin, временный пароль —"

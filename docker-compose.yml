@@ -88,6 +88,20 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # PDF РД разбираются только в отдельном процессе, с общей очередью и файлами.
+  rd-worker:
+    build: .
+    command: ["python", "-m", "app.rd.worker"]
+    environment:
+      PYTHONPATH: /srv/backend
+      RD_DATA_DIR: /srv/backend/data/rd
+    volumes:
+      - rddata:/srv/backend/data/rd
+    mem_limit: 800m
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
   # Telegram-бот фотофиксации (вне веб-интерфейса). Профиль bot:
   #   docker compose --profile bot up -d telegram-bot
   telegram-bot:
@@ -154,6 +168,9 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       REDIS_URL: redis://redis:6379/0
       CELERY_TASK_ALWAYS_EAGER: "0"
+      RD_DATA_DIR: /srv/backend/data/rd
+    volumes:
+      - rddata:/srv/backend/data/rd
     ports:
       - "8000:8000"
     restart: unless-stopped
@@ -193,6 +210,7 @@ services:
 
 volumes:
   redisdata:
+  rddata:
   prometheus-data:
   grafana-data:
   pgdata:

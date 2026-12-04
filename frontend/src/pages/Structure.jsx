@@ -12,6 +12,7 @@ import {
 } from '../components/ui';
 
 import AlbumImport from '../components/AlbumImport';
+import RdReview from './RdReview';
 import { ConstructionForm, ConstructionList, ConstructionSelect } from '../components/AlbumConstructions';
 
 const nodeKey = (n) => `${n.type}:${n.id}`;
@@ -327,8 +328,10 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn kind={tab === 'materials' ? 'primary' : 'ghost'} onClick={() => setTab('materials')}>Материалы</Btn>
           <Btn kind={tab === 'constructions' ? 'primary' : 'ghost'}
             onClick={() => setTab('constructions')}>Конструкции</Btn>
+          {canEdit && d.is_active && <Btn kind={tab === 'rd' ? 'primary' : 'ghost'}
+            onClick={() => setTab('rd')}>Импорт РД (PDF)</Btn>}
         </div>
-        {canEdit && d.is_active && <div className="btn-row">
+        {canEdit && d.is_active && tab !== 'rd' && <div className="btn-row">
           {tab === 'constructions' ? <>
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
@@ -339,7 +342,14 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
         </div>}
       </div>
-      {tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
+      {tab === 'rd' && canEdit && d.is_active
+        ? <RdReview album={d} workTypes={workTypes.data?.items || []} onApplied={({ counts, already_applied }) => {
+          toast(already_applied ? 'Ревизия уже сохранена в альбоме'
+            : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
+          setTab('materials');
+          load();
+        }} />
+        : tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
         onEdit={setConstructionForm} onDelete={(r) =>
           mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
         : tab === 'works' ? <>
