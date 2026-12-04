@@ -45,10 +45,15 @@ if printf '%s\n' "$CHANGED" | grep -q '^deploy/nginx'; then
 fi
 
 echo "==> 6. Рестарт"
-systemctl restart veles veles-scheduler
+install -d -o veles -g veles -m 0750 "$APP/data/rd"
+install -m 0644 "$APP/deploy/veles.service" /etc/systemd/system/veles.service
+install -m 0644 "$APP/deploy/veles-rd-worker.service" /etc/systemd/system/veles-rd-worker.service
+systemctl daemon-reload
+systemctl enable veles-rd-worker
+systemctl restart veles veles-scheduler veles-rd-worker
 
 echo "==> 7. Проверка"
-systemctl is-active veles veles-scheduler
+systemctl is-active veles veles-scheduler veles-rd-worker
 for i in $(seq 1 40); do
   curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1 && break
   sleep 1

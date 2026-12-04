@@ -1,0 +1,226 @@
+"""SQLite staging and publishing boundaries for RD. Decimals are stored as text."""
+from collections import Counter
+from contextlib import contextmanager
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import sqlite3
+
+from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Provenance, Table
+from .validate import document_issues
+
+SCHEMA = Path(__file__).with_name("db.sql")
+
+
+def root():
+    return Path(os.getenv("RD_DATA_DIR", Path(__file__).resolve().parents[2] / "data" / "rd"))
+
+
+@lru_cache(maxsize=4)
+def initialize(path):
+    path.mkdir(parents=True, exist_ok=True)
+    with connection(path) as db:
+        db.executescript(SCHEMA.read_text(encoding="utf-8"))
+
+
+@contextmanager
+def connection(path=None, *, write=False):
+    path = path or root()
+    db = sqlite3.connect(path / "rd.sqlite3", timeout=20)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def pdf_path(digest):
+    return root() / digest[:2] / f"{digest}.pdf"
+
+
+def preview_path(digest, index):
+    return pdf_path(digest).with_suffix(f".{index}.webp")
+
+
+def save_item(db, table_id, row_no, row, item_id=None):
+    values = (row.group, row.pos, row.diameter_mm, row.length_mm, row.element_mark, row.name,
+              row.note, row.model_dump_json(), row.prov.source, row.verified)
+    if item_id is not None:
+        db.execute("""
+            UPDATE rd_item SET grp=?,pos=?,diameter_mm=?,length_mm=?,element_mark=?,name=?,note=?,
+                payload_json=?,source=?,verified=? WHERE id=?""", (*values, item_id))
+        return item_id
+    return db.execute("""
+        INSERT INTO rd_item (table_id,row_no,grp,pos,diameter_mm,length_mm,element_mark,name,note,
+                             payload_json,source,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (table_id, row_no, *values)).lastrowid
+
+
+def insert_issue(db, revision_id, issue, generated):
+    db.execute("""
+        INSERT INTO rd_issue(revision_id,sheet_no,pos,code,severity,message,payload_json,generated)
+        VALUES(?,?,?,?,?,?,?,?)""", (revision_id, issue.sheet_no, issue.pos, issue.code,
+                                    issue.severity, issue.message, dumps(issue.payload), generated))
+
+
+def persist(db, revision_id, doc):
+    official = next(s.stamp for s in doc.sheets if s.sheet_no > 0)
+    s = official.model_dump(mode="json")
+    db.execute("""
+        INSERT INTO rd_document(cipher_norm,cipher_raw,object_name,section,elevation,zero_abs,designer_org)
+        VALUES(:cipher_norm,:cipher,:object_name,:section,:elevation,:zero_abs,:designer_org)
+        ON CONFLICT(cipher_norm) DO NOTHING""", s)
+    doc_id = db.execute("SELECT id FROM rd_document WHERE cipher_norm=?", (doc.cipher_norm,)).fetchone()[0]
+    for sheet in doc.sheets:
+        stamp = sheet.stamp
+        sheet_id = db.execute("""
+            INSERT INTO rd_sheet(revision_id,sheet_no,page_index,width_pt,height_pt,title,format_label,stamp_json,notes_json)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (revision_id, sheet.sheet_no, sheet.page_index,
+                                           sheet.width_pt, sheet.height_pt, stamp.title, stamp.format_label,
+                                           stamp.model_dump_json(), dumps(sheet.notes))).lastrowid
+        for n, table in enumerate(sheet.tables):
+            table_id = db.execute("""
+                INSERT INTO rd_table(sheet_id,kind,title_raw,title_elevation,bbox,ord) VALUES(?,?,?,?,?,?)""",
+                                  (sheet_id, table.kind, table.title_raw,
+                                   str(table.title_elevation) if table.title_elevation is not None else None,
+                                   dumps(table.prov.bbox), n)).lastrowid
+            for r, row in enumerate(table.rows, 1):
+                save_item(db, table_id, r, row)
+            db.executemany("""
+                INSERT INTO rd_vrs(sheet_id,table_id,scope,element_mark,diameter_mm,payload_json) VALUES(?,?,?,?,?,?)""",
+                           ((sheet_id, table_id, r.scope, r.element_mark, r.diameter_mm, r.model_dump_json()) for r in table.vrs))
+            db.executemany("""
+                INSERT INTO rd_detail(sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?)""",
+                           ((sheet_id, table_id, r.pos, r.variant_idx, r.model_dump_json()) for r in table.details))
+        db.executemany("INSERT INTO rd_placement(sheet_id,pos,payload_json) VALUES(?,?,?)",
+                       ((sheet_id, r.pos, r.model_dump_json()) for r in sheet.placements))
+        db.executemany("INSERT OR IGNORE INTO rd_link(revision_id,target_cipher_norm) VALUES(?,?)",
+                       ((revision_id, target) for target in sheet.refs))
+    for finding in doc.issues:
+        insert_issue(db, revision_id, finding, finding.code not in ("E001", "E114", "W113"))
+    db.execute("""
+        UPDATE rd_revision SET document_id=?, revision=?, issued_date=?, status='review',
+            parsed_at=CURRENT_TIMESTAMP, failure=NULL WHERE id=?""", (doc_id, doc.revision, official.issued_date, revision_id))
+
+
+def revision(db, revision_id):
+    return db.execute("""
+        SELECT r.*, d.cipher_norm FROM rd_revision r LEFT JOIN rd_document d ON r.document_id=d.id
+        WHERE r.id=?""", (revision_id,)).fetchone()
+
+
+def sheets(db, revision_id):
+    return db.execute("SELECT * FROM rd_sheet WHERE revision_id=? ORDER BY page_index", (revision_id,)).fetchall()
+
+
+def unpack_sheet(row):
+    result = dict(row)
+    result["stamp"] = json.loads(result.pop("stamp_json"))
+    result["notes"] = json.loads(result.pop("notes_json"))
+    return result
+
+
+def unpack_issue(row):
+    result = dict(row)
+    result["payload"] = json.loads(result.pop("payload_json"))
+    return result
+
+
+def unpack_item(row):
+    return {**json.loads(row["payload_json"]), "id": row["id"], "verified": bool(row["verified"])}
+
+
+def issues(db, revision_id, severity=None):
+    return [unpack_issue(r) for r in db.execute("""
+        SELECT * FROM rd_issue WHERE revision_id=? AND (? IS NULL OR severity=?)
+        ORDER BY resolved, CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,id""",
+                                              (revision_id, severity, severity))]
+
+
+def sheet_tables(db, sheet_id):
+    output = []
+    for table in db.execute("SELECT * FROM rd_table WHERE sheet_id=? ORDER BY ord", (sheet_id,)):
+        output.append({
+            **dict(table), "bbox": json.loads(table["bbox"]),
+            "rows": [unpack_item(row) for row in db.execute("SELECT * FROM rd_item WHERE table_id=? ORDER BY row_no", (table["id"],))],
+            "vrs": [{**json.loads(row["payload_json"]), "id": row["id"]} for row in db.execute(
+                "SELECT id,payload_json FROM rd_vrs WHERE table_id=? ORDER BY id", (table["id"],))],
+            "details": [{**json.loads(row["payload_json"]), "id": row["id"]} for row in db.execute(
+                "SELECT id,payload_json FROM rd_detail WHERE table_id=? ORDER BY id", (table["id"],))],
+        })
+    return output
+
+
+def audit(db, revision_id, actor_id, action, entity_id, before=None, after=None):
+    db.execute("""INSERT INTO rd_audit(revision_id,actor_id,action,entity_id,before_json,after_json)
+                  VALUES(?,?,?,?,?,?)""", (revision_id, actor_id, action, entity_id, dumps(before), dumps(after)))
+
+
+def revalidate(db, revision_id):
+    """Recheck arithmetic after edits. Keep acknowledgement only for the identical finding."""
+    r = revision(db, revision_id)
+    doc = Document(file_sha256=r["file_sha256"], filename=r["filename"],
+                   cipher_norm=r["cipher_norm"], revision=r["revision"])
+    for s in sheets(db, revision_id):
+        sheet = Sheet(sheet_no=s["sheet_no"], page_index=s["page_index"], width_pt=s["width_pt"],
+                      height_pt=s["height_pt"], stamp=Stamp.model_validate_json(s["stamp_json"]),
+                      notes=json.loads(s["notes_json"]))
+        for src in sheet_tables(db, s["id"]):
+            sheet.tables.append(Table(
+                kind=src["kind"], title_raw=src["title_raw"], title_elevation=src["title_elevation"],
+                prov=Provenance(page=sheet.page_index, bbox=src["bbox"]),
+                rows=[SpecRow.model_validate(it) for it in src["rows"]],
+                vrs=[VrsRow.model_validate(it) for it in src["vrs"]],
+                details=[DetailSketch.model_validate(it) for it in src["details"]],
+            ))
+        doc.sheets.append(sheet)
+
+    def key(sheet_no, pos, code, severity, message, payload):
+        return (sheet_no, pos, code, severity, message, payload)
+    previous = {}
+    for row in db.execute("SELECT * FROM rd_issue WHERE revision_id=? AND generated=1", (revision_id,)):
+        previous.setdefault(key(row["sheet_no"], row["pos"], row["code"], row["severity"],
+                                row["message"], row["payload_json"]), []).append(row["id"])
+    for f in document_issues(doc):
+        # Parser findings and source text warnings remain immutable.
+        if f.code == "W113":
+            continue
+        ids = previous.get(key(f.sheet_no, f.pos, f.code, f.severity, f.message, dumps(f.payload)))
+        if ids:
+            ids.pop()
+        else:
+            insert_issue(db, revision_id, f, True)
+    db.executemany("DELETE FROM rd_issue WHERE id=?", ((i,) for ids in previous.values() for i in ids))
+
+
+def diff(db, current, previous):
+    def groups(revision_id):
+        rows = {}
+        for s in sheets(db, revision_id):
+            for t in sheet_tables(db, s["id"]):
+                for r in t["rows"]:
+                    key = (s["sheet_no"], t["kind"], r["group"], r["element_mark"],
+                           r["parent_pos"], r["pos"], r["diameter_mm"], r["length_mm"])
+                    values = {k: v for k, v in r.items() if k not in ("id", "prov", "verified", "steel_class_raw")}
+                    rows.setdefault(key, []).append(values)
+        return rows
+    now, before = groups(current), groups(previous)
+    result = []
+    for key in sorted(now.keys() | before.keys(), key=str):
+        a, b = before.get(key, []), now.get(key, [])
+        if Counter(map(dumps, a)) != Counter(map(dumps, b)):
+            result.append({"key": key, "before": a, "after": b,
+                           "change": "added" if not a else "removed" if not b else "changed"})
+    return result

@@ -10,6 +10,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import select
 
 from ..models import AlbumConstruction, AlbumMaterialItem, AlbumWorkItem, Unit
+from .catalog_identity import material_identity
 from .site_catalog import ENTRIES, new_reference, normalize
 
 SHEETS = {"Работы": "works", "Материалы": "materials"}
@@ -76,9 +77,10 @@ def prepare(db, album, data, update):
                 issues.append({"sheet": sheet, "row": 1, "error": "Используйте заголовки шаблона"})
                 continue
             ref, _, _, plan, column = ENTRIES[kind]
+            name_key = material_identity if kind == "materials" else normalize
             names, codes = {}, {}
             for obj in db.scalars(select(ref)):
-                for key, index in ((normalize(obj.name), names), (normalize(obj.code), codes)):
+                for key, index in ((name_key(obj.name), names), (normalize(obj.code), codes)):
                     if key:
                         index.setdefault(key, []).append(obj)
             plans = {(getattr(x, column.key), x.construction_id): x for x in db.scalars(
@@ -104,12 +106,12 @@ def prepare(db, album, data, update):
                         normalize(x) for x in [album.code, *(album.former_codes or [])]
                     }:
                         raise ValueError("Шифр не соответствует открытому альбому")
-                    candidates = codes.get(normalize(code), []) if code else names.get(normalize(name), [])
+                    candidates = codes.get(normalize(code), []) if code else names.get(name_key(name), [])
                     if len(candidates) > 1:
                         raise ValueError("Справочник содержит несколько совпадений")
                     obj = candidates[0] if candidates else None
-                    named = names.get(normalize(name), [])
-                    if code and ((obj and name and normalize(obj.name) != normalize(name)) or (not obj and named)):
+                    named = names.get(name_key(name), [])
+                    if code and ((obj and name and name_key(obj.name) != name_key(name)) or (not obj and named)):
                         raise ValueError("Код и наименование не совпадают со справочником")
                     if obj and (not obj.is_active or getattr(obj, "is_shop", False)):
                         raise ValueError("Позиция неактивна или формируется из журнала цеха")
@@ -153,7 +155,7 @@ def prepare(db, album, data, update):
                             raise ValueError("Наименование конструкции для этого обозначения различается в книге")
                     elif scope_name or designation or scope_type:
                         raise ValueError("Для привязки к конструкции используйте новый шаблон")
-                    ref_key = normalize(name)
+                    ref_key = name_key(name)
                     code_key = normalize(code)
                     if not obj:
                         candidate = (code_key, unit_id)
@@ -208,7 +210,7 @@ def apply(db, album, preview):
         if row["action"] == "skip":
             continue
         works = row["kind"] == "works"
-        ref_key = (row["kind"], normalize(row["name"]))
+        ref_key = (row["kind"], (normalize if works else material_identity)(row["name"]))
         ref_id = row["ref_id"] or new_refs.get(ref_key)
         if ref_id is None:
             ref_id = new_reference(db, row["kind"], row["name"], row["unit_id"], row["code"] or None).id

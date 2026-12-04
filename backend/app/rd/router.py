@@ -1,0 +1,386 @@
+from decimal import Decimal
+import json
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import quote
+
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field, ValidationError
+
+from ..security import require_roles
+from . import repository as rd
+from .export import workbook
+from .normalize import canon_class, canon_mark
+from .schemas import DetailSketch, Provenance, Severity, Source, SpecRow, VrsRow
+from .uploads import add_chunk, cancel_upload, direct_upload, start_upload
+
+reviewer = require_roles("engineer", "admin")
+Reviewer = Annotated[object, Depends(reviewer)]
+WorkerUpload = Annotated[UploadFile, File()]
+router = APIRouter(prefix="/rd", tags=["РД"], dependencies=[Depends(reviewer)])
+
+
+def db_path():
+    path = rd.root()
+    rd.initialize(path)
+    return path
+
+
+DBPath = Annotated[Path, Depends(db_path)]
+
+
+class UploadRequest(BaseModel):
+    filename: str
+    size: int = Field(gt=0)
+
+
+class Resolution(BaseModel):
+    note: str = Field(min_length=1, max_length=2000)
+
+
+def found(row, label):
+    if row is None:
+        raise HTTPException(404, f"{label} не найден.")
+    return row
+
+
+def review(row):
+    if row["status"] != "review":
+        raise HTTPException(409, "Изменения разрешены только во время проверки.")
+
+
+def item_context(db, item_id):
+    return found(db.execute("""
+        SELECT i.*, s.revision_id,s.id AS sheet_id,r.status FROM rd_item i
+        JOIN rd_table t ON t.id=i.table_id JOIN rd_sheet s ON t.sheet_id=s.id
+        JOIN rd_revision r ON s.revision_id=r.id WHERE i.id=?""", (item_id,)).fetchone(), "Позиция")
+
+
+def sheet_context(db, sheet_id):
+    return found(db.execute("""
+        SELECT s.*,r.status,r.file_sha256 FROM rd_sheet s JOIN rd_revision r ON s.revision_id=r.id WHERE s.id=?
+        """, (sheet_id,)).fetchone(), "Лист")
+
+
+def counts(db, revision_id):
+    return {r[0]: r[1] for r in db.execute("""
+        SELECT severity,COUNT(*) FROM rd_issue WHERE revision_id=? AND resolved=0 GROUP BY severity""",
+                                           (revision_id,))}
+
+
+@router.post("/documents", status_code=202)
+def upload(file: WorkerUpload, path: DBPath):
+    return direct_upload(file)
+
+
+@router.post("/uploads", status_code=201)
+def begin_upload(payload: UploadRequest, path: DBPath, actor: Reviewer):
+    return start_upload(actor.id, payload.filename, payload.size)
+
+
+@router.put("/uploads/{token}")
+def upload_chunk(token: str, offset: Annotated[int, Query(ge=0)], file: WorkerUpload, path: DBPath, actor: Reviewer):
+    return add_chunk(actor.id, token, offset, file)
+
+
+@router.delete("/uploads/{token}", status_code=204)
+def drop_upload(token: str, path: DBPath, actor: Reviewer):
+    cancel_upload(actor.id, token)
+
+
+@router.get("/documents")
+def documents(path: DBPath):
+    with rd.connection(path) as db:
+        return [dict(row) for row in db.execute("""
+            SELECT r.id,r.filename,r.revision,r.status,d.cipher_norm FROM rd_revision r
+            LEFT JOIN rd_document d ON d.id=r.document_id ORDER BY r.id DESC LIMIT 100""")]
+
+
+@router.get("/revisions/{revision_id}")
+def get_revision(revision_id: int, path: DBPath):
+    with rd.connection(path) as db:
+        r = found(rd.revision(db, revision_id), "Ревизия")
+        other = [dict(row) for row in db.execute("""
+            SELECT id,revision,filename FROM rd_revision WHERE document_id=? AND id<>? ORDER BY id DESC
+            """, (r["document_id"], revision_id))]
+        remaining = db.execute("SELECT count(*) FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone()[0]
+        return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other}
+
+
+@router.get("/revisions/{revision_id}/sheets")
+def get_sheets(revision_id: int, path: DBPath):
+    with rd.connection(path) as db:
+        found(rd.revision(db, revision_id), "Ревизия")
+        return [rd.unpack_sheet(s) for s in rd.sheets(db, revision_id)]
+
+
+@router.get("/revisions/{revision_id}/diff")
+def revision_diff(revision_id: int, base_id: int, path: DBPath):
+    with rd.connection(path) as db:
+        current = found(rd.revision(db, revision_id), "Ревизия")
+        base = found(rd.revision(db, base_id), "Ревизия")
+        if current["document_id"] is None or current["document_id"] != base["document_id"]:
+            raise HTTPException(422, "Сравнивать можно ревизии одного комплекта.")
+        return rd.diff(db, revision_id, base_id)
+
+
+@router.get("/sheets/{sheet_id}/items")
+def sheet_items(sheet_id: int, path: DBPath):
+    with rd.connection(path) as db:
+        sheet_context(db, sheet_id)
+        tables = rd.sheet_tables(db, sheet_id)
+        placements = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload_json FROM rd_placement WHERE sheet_id=? ORDER BY id", (sheet_id,))]
+        return {"tables": tables, "placements": placements}
+
+
+@router.get("/sheets/{sheet_id}/render")
+def render(sheet_id: int, path: DBPath, dpi: Annotated[int, Query(ge=150, le=150)] = 150):
+    with rd.connection(path) as db:
+        s = sheet_context(db, sheet_id)
+    image = rd.preview_path(s["file_sha256"], s["page_index"])
+    if not image.is_file():
+        raise HTTPException(404, "Изображение страницы ещё не готово.")
+    return FileResponse(image, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
+
+
+EDITABLE = set(SpecRow.model_fields) - {"prov", "verified", "steel_class_raw"}
+
+
+def edited(data, changes, prov):
+    if not changes or changes.keys() - EDITABLE:
+        raise HTTPException(422, "Укажите допустимые поля для исправления позиции.")
+    try:
+        merged = dict(data, **changes)
+        if "steel_class" in changes:
+            steel = changes["steel_class"]
+            merged["steel_class_raw"] = steel
+            if isinstance(steel, str):
+                merged["steel_class"] = canon_class(steel)
+        return SpecRow.model_validate(dict(merged, prov=prov, verified=True))
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_context=False, include_input=False)) from exc
+
+
+@router.patch("/items/{item_id}")
+def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        row = item_context(db, item_id)
+        review(row)
+        data = rd.unpack_item(row)
+        prov = dict(data["prov"], source=Source.manual)
+        item = edited(data, changes, prov)
+        rd.save_item(db, row["table_id"], row["row_no"], item, item_id)
+        db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (row["sheet_id"],))
+        rd.audit(db, row["revision_id"], actor.id, "edit_item", item_id, data, item.model_dump(mode="json"))
+        rd.revalidate(db, row["revision_id"])
+        return {"id": item_id, **item.model_dump(mode="json")}
+
+
+@router.post("/tables/{table_id}/items", status_code=201)
+def add_item(table_id: int, changes: Annotated[dict, Body()], path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        table = found(db.execute("SELECT * FROM rd_table WHERE id=?", (table_id,)).fetchone(), "Таблица")
+        if not table["kind"].startswith("spec_"):
+            raise HTTPException(422, "Ручная позиция добавляется в спецификацию.")
+        sheet = sheet_context(db, table["sheet_id"])
+        review(sheet)
+        pos = Provenance(page=sheet["page_index"], bbox=json.loads(table["bbox"]), source=Source.manual)
+        item = edited({}, changes, pos)
+        index = db.execute("SELECT COALESCE(MAX(row_no),0)+1 FROM rd_item WHERE table_id=?", (table_id,)).fetchone()[0]
+        item_id = rd.save_item(db, table_id, index, item)
+        db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet["id"],))
+        rd.audit(db, sheet["revision_id"], actor.id, "add_item", item_id, after=item.model_dump(mode="json"))
+        rd.revalidate(db, sheet["revision_id"])
+        return {"id": item_id, **item.model_dump(mode="json")}
+
+class VrsEdit(BaseModel):
+    element_mark: str = Field(min_length=1)
+    steel_class: str = Field(min_length=1)
+    diameter_mm: int | None = Field(default=None, gt=0)
+    mass_kg: Annotated[Decimal, Field(ge=0)]
+    subtotal_label: Literal["Итого", "Всего"] | None = None
+
+
+class DetailEdit(BaseModel):
+    pos: str = Field(min_length=1)
+    variant_idx: int = Field(ge=0)
+    params: dict[str, str]
+    variable: bool = False
+
+
+def table_context(db, table_id):
+    table = found(db.execute("SELECT * FROM rd_table WHERE id=?", (table_id,)).fetchone(), "Таблица")
+    sheet = sheet_context(db, table["sheet_id"])
+    review(sheet)
+    return table, sheet
+
+
+def update_schedule_row(db, table_id, row_id, payload, actor):
+    table, sheet = table_context(db, table_id)
+    is_vrs = isinstance(payload, VrsEdit)
+    if (is_vrs and table["kind"] not in ("vrs", "vrs_opening")
+            or not is_vrs and table["kind"] != "details"):
+        raise HTTPException(422, "Тип строки не соответствует таблице.")
+    store = "rd_vrs" if is_vrs else "rd_detail"
+    previous = None
+    if row_id is not None:
+        previous = json.loads(found(db.execute(
+            f"SELECT payload_json FROM {store} WHERE id=? AND table_id=?", (row_id, table_id),
+        ).fetchone(), "Строка")[0])
+    prov = Provenance(**dict(previous["prov"], source=Source.manual)) if previous else Provenance(
+        page=sheet["page_index"], bbox=json.loads(table["bbox"]), source=Source.manual)
+    values = payload.model_dump()
+    if is_vrs:
+        if not canon_mark(payload.element_mark) or not canon_class(payload.steel_class):
+            raise HTTPException(422, "Укажите марку и класс стали.")
+        if bool(payload.diameter_mm) == bool(payload.subtotal_label):
+            raise HTTPException(422, "Укажите диаметр либо тип итога.")
+        values.update(element_mark=canon_mark(payload.element_mark), steel_class=canon_class(payload.steel_class))
+        row = VrsRow(**values, prov=prov, steel_class_raw=payload.steel_class, is_subtotal=bool(payload.subtotal_label),
+                     scope="opening" if table["kind"] == "vrs_opening" else "main")
+        cols = ("scope", "element_mark", "diameter_mm")
+    else:
+        values["pos"] = canon_mark(payload.pos)
+        if not values["pos"]:
+            raise HTTPException(422, "Укажите марку детали.")
+        row = DetailSketch(**values, prov=prov)
+        cols = ("pos", "variant_idx")
+    parameters = tuple(getattr(row, name) for name in cols) + (row.model_dump_json(),)
+    fields = (*cols, "payload_json")
+    if row_id is None:
+        placeholders = ",".join("?" for _ in range(len(fields) + 2))
+        row_id = db.execute(
+            f"INSERT INTO {store}(sheet_id,table_id,{','.join(fields)}) VALUES({placeholders})",
+            (sheet["id"], table_id, *parameters),
+        ).lastrowid
+    else:
+        assignments = ",".join(f"{name}=?" for name in fields)
+        db.execute(f"UPDATE {store} SET {assignments} WHERE id=? AND table_id=?", (*parameters, row_id, table_id))
+    if is_vrs:
+        rows = [(i, VrsRow.model_validate_json(data)) for i, data in db.execute(
+            "SELECT id,payload_json FROM rd_vrs WHERE table_id=?", (table_id,))]
+        totals = {r.element_mark: r.mass_kg for _, r in rows if r.subtotal_label == "Всего"}
+        for i, r in rows:
+            r.declared_total = totals.get(r.element_mark)
+            db.execute("UPDATE rd_vrs SET payload_json=? WHERE id=?", (r.model_dump_json(), i))
+        row.declared_total = totals.get(row.element_mark)
+    db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet["id"],))
+    rd.audit(db, sheet["revision_id"], actor.id, "edit_vrs" if is_vrs else "edit_detail",
+             row_id, previous, row.model_dump(mode="json"))
+    rd.revalidate(db, sheet["revision_id"])
+    return {"id": row_id, **row.model_dump(mode="json")}
+
+
+@router.post("/tables/{table_id}/vrs", status_code=201)
+def add_vrs(table_id: int, payload: VrsEdit, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        return update_schedule_row(db, table_id, None, payload, actor)
+
+
+@router.patch("/tables/{table_id}/vrs/{row_id}")
+def edit_vrs(table_id: int, row_id: int, payload: VrsEdit, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        return update_schedule_row(db, table_id, row_id, payload, actor)
+
+
+@router.post("/tables/{table_id}/details", status_code=201)
+def add_detail(table_id: int, payload: DetailEdit, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        return update_schedule_row(db, table_id, None, payload, actor)
+
+
+@router.patch("/tables/{table_id}/details/{row_id}")
+def edit_detail(table_id: int, row_id: int, payload: DetailEdit, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        return update_schedule_row(db, table_id, row_id, payload, actor)
+
+
+@router.post("/items/{item_id}/verify")
+def verify_item(item_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        row = item_context(db, item_id)
+        review(row)
+        if not row["verified"]:
+            item = SpecRow.model_validate_json(row["payload_json"])
+            item.verified = True
+            rd.save_item(db, row["table_id"], row["row_no"], item, item_id)
+            rd.audit(db, row["revision_id"], actor.id, "verify_item", item_id, False, True)
+        return {"verified": True}
+
+
+@router.post("/sheets/{sheet_id}/accept")
+def accept_sheet(sheet_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        s = sheet_context(db, sheet_id)
+        review(s)
+        for row in db.execute("""SELECT i.* FROM rd_item i JOIN rd_table t ON i.table_id=t.id
+                                 WHERE t.sheet_id=? AND i.verified=0""", (sheet_id,)).fetchall():
+            item = SpecRow.model_validate_json(row["payload_json"])
+            item.verified = True
+            rd.save_item(db, row["table_id"], row["row_no"], item, row["id"])
+        db.execute("UPDATE rd_sheet SET accepted=1 WHERE id=?", (sheet_id,))
+        rd.audit(db, s["revision_id"], actor.id, "accept_sheet", sheet_id, bool(s["accepted"]), True)
+        return {"accepted": True}
+
+
+@router.get("/issues")
+def get_issues(revision_id: int, path: DBPath, severity: Severity | None = None):
+    with rd.connection(path) as db:
+        found(rd.revision(db, revision_id), "Ревизия")
+        return rd.issues(db, revision_id, severity)
+
+
+@router.post("/issues/{issue_id}/resolve")
+def resolve_issue(issue_id: int, resolution: Resolution, path: DBPath, actor: Reviewer):
+    note = resolution.note.strip()
+    if not note:
+        raise HTTPException(422, "Укажите обоснование.")
+    with rd.connection(path, write=True) as db:
+        row = found(db.execute("""SELECT i.*,r.status FROM rd_issue i JOIN rd_revision r ON i.revision_id=r.id
+                                WHERE i.id=?""", (issue_id,)).fetchone(), "Замечание")
+        review(row)
+        data = json.loads(row["payload_json"])
+        if row["code"] == "E114" and data.get("kind"):
+            tables = db.execute("SELECT id FROM rd_sheet WHERE revision_id=? AND sheet_no=?",
+                                (row["revision_id"], row["sheet_no"]))
+            regional = [t for s in tables for t in rd.sheet_tables(db, s[0])
+                        if t["kind"] == data["kind"] and t["bbox"] == data["bbox"]]
+            if not any(t["rows"] or t["vrs"] or t["details"] for t in regional):
+                raise HTTPException(409, "Добавьте проверенные строки таблицы перед закрытием ошибки.")
+        db.execute("UPDATE rd_issue SET resolved=1,resolution_note=? WHERE id=?", (note, issue_id))
+        rd.audit(db, row["revision_id"], actor.id, "resolve_issue", issue_id, row["resolution_note"], note)
+        return {"resolved": True}
+
+
+@router.post("/revisions/{revision_id}/commit")
+def commit_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        row = found(rd.revision(db, revision_id), "Ревизия")
+        if row["status"] == "committed":
+            return {"status": "committed"}
+        review(row)
+        if counts(db, revision_id).get("error"):
+            raise HTTPException(409, "Закройте ошибки перед публикацией.")
+        if db.execute("SELECT 1 FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone():
+            raise HTTPException(409, "Примите каждый лист перед публикацией.")
+        db.execute("INSERT INTO rd_published_revision(revision_id,actor_id) VALUES(?,?)", (revision_id, actor.id))
+        db.execute("UPDATE rd_revision SET status='committed',committed_at=CURRENT_TIMESTAMP WHERE id=?", (revision_id,))
+        rd.audit(db, revision_id, actor.id, "commit_revision", revision_id, "review", "committed")
+        return {"status": "committed"}
+
+
+@router.get("/revisions/{revision_id}/export.xlsx")
+def export(revision_id: int, path: DBPath, order_only: bool = False):
+    with rd.connection(path) as db:
+        row = found(rd.revision(db, revision_id), "Ревизия")
+        if row["status"] not in ("review", "committed") or order_only and row["status"] != "committed":
+            raise HTTPException(409, "Выгрузка пока недоступна.")
+        # Take a single consistent snapshot across sheets, items and issues.
+        db.execute("BEGIN")
+        data = workbook(db, row, order_only)
+    filename = quote(f"{row['cipher_norm']}-РЕВ{row['revision']}.xlsx", safe="")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+                             "Cache-Control": "private, no-store"})

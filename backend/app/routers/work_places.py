@@ -40,7 +40,8 @@ from ..models import (
 )
 from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
-from ..services import album_import, album_constructions
+from ..services import album_import, album_constructions, rd_album_import
+from ..services.catalog_identity import material_identity
 from ..services.site_catalog import lock_catalog, new_reference, normalize
 from ..services.excel_history import rollup_history, tree_history
 from ..services.concrete import concrete_view
@@ -518,6 +519,50 @@ def _active_album(db, aid):
     return album
 
 
+RD_IMPORT = "/work-places/albums/{aid}/rd-import"
+
+
+@router.get(RD_IMPORT)
+def album_rd_sources(aid: int, db: DbDep, user: AlbumEditor):
+    album = _active_album(db, aid)
+    from ..models import AlbumRdPublication
+    publication = db.get(AlbumRdPublication, aid)
+    return {
+        "revisions": rd_album_import.list_revisions(db, album),
+        "publication": {"revision": publication.revision, "cipher_norm": publication.cipher_norm,
+                        "options": publication.options} if publication else None,
+    }
+
+
+@router.post(RD_IMPORT + "/{revision_id}/preview")
+def album_rd_preview(aid: int, revision_id: int, options: rd_album_import.ImportOptions,
+                     db: DbDep, user: AlbumEditor):
+    album = _active_album(db, aid)
+    record, source = rd_album_import.source_snapshot(revision_id)
+    return rd_album_import.prepare(db, album, record, source, options)
+
+
+@router.post(RD_IMPORT + "/{revision_id}/apply")
+def album_rd_apply(aid: int, revision_id: int, body: rd_album_import.ConfirmImport,
+                   request: Request, db: DbDep, user: AlbumEditor):
+    record, source = rd_album_import.source_snapshot(revision_id)
+    lock_catalog(db)
+    album = _active_album(db, aid)
+    options = rd_album_import.ImportOptions.model_validate(body.model_dump(exclude={"token"}))
+    preview = rd_album_import.prepare(db, album, record, source, options)
+    if preview["already_applied"]:
+        return {"already_applied": True, "counts": {}}
+    if not preview["can_apply"] or preview["token"] != body.token:
+        raise HTTPException(409, "План изменился. Сформируйте предпросмотр ещё раз")
+    rd_album_import.apply(db, album, record, options, preview)
+    write_audit(db, action="album_rd_import", user=user, request=request, entity="album", entity_id=aid,
+                detail={"cipher": record["cipher_norm"], "revision": record["revision"],
+                        "file_sha256": record["file_sha256"], "counts": preview["counts"],
+                        "changes": [r for r in preview["rows"] if r["action"] != "skip"]}, commit=False)
+    db.commit()
+    return {"already_applied": False, "counts": preview["counts"]}
+
+
 class ConstructionIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     designation: str = Field(min_length=1, max_length=64)
@@ -621,7 +666,8 @@ def _plan_reference(db, kind, model, ref_id, draft, scope_id, label):
     unit = get_or_404(db, Unit, draft.unit_id, "Единица измерения")
     if not name or not unit.is_active:
         raise HTTPException(422, "Укажите наименование и активную единицу измерения")
-    if any(normalize(n) == normalize(name) or (code and normalize(c) == normalize(code))
+    name_key = material_identity if kind == "materials" else normalize
+    if any(name_key(n) == name_key(name) or (code and normalize(c) == normalize(code))
            for n, c in db.execute(select(model.name, model.code))):
         raise HTTPException(409, "Такое наименование или код уже есть. Выберите позицию из справочника.")
     return new_reference(db, kind, name, unit.id, code or None)
@@ -684,7 +730,7 @@ def create_specialty_plan(aid: int, payload: SpecialtyPlanIn, request: Request,
                 raise HTTPException(422, "Укажите наименование или обозначение детали")
             name, unit_name = f"Арматурная деталь {detail}", "кг"
         candidates = [m for m in db.scalars(select(Material).order_by(Material.id))
-                      if normalize(m.name) == normalize(name)]
+                      if material_identity(m.name) == material_identity(name)]
         obj = next((m for m in candidates if m.is_active and unit_factor(m.unit, specialty) == 1), None)
         if obj is None and candidates:
             raise HTTPException(409, "Материал уже есть в справочнике. Проверьте его активность и единицу измерения.")

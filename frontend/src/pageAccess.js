@@ -17,6 +17,7 @@ export function canOpenPage(role, rules, path) {
   const normalized = normalizePagePath(path);
   const family = /^\/(reports|facts)\//.test(normalized) ? normalized.split('/').slice(0, 2).join('/') : normalized;
   if (family === '/profile') return true;
+  if (family === '/rd') return EDIT.includes(role) && rules?.[family] !== 'closed';
   if (['menu', 'link'].includes(rules?.[family])) return true;
   return BUILTIN_ROLE_CODES.includes(role) && (!roleLimits[family] || roleLimits[family].includes(role))
     && rules?.[family] !== 'closed';

@@ -380,6 +380,19 @@ class AlbumMaterialItem(Base):
     )
 
 
+class AlbumRdPublication(Base):
+    """Import receipt and ownership pointers; plan quantities live in the album tables."""
+
+    __tablename__ = "album_rd_publications"
+
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), primary_key=True)
+    cipher_norm: Mapped[str] = mapped_column(String(64), unique=True)
+    file_sha256: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[str] = mapped_column(String(16))
+    options: Mapped[dict] = mapped_column(JSON)
+    managed: Mapped[list] = mapped_column(JSON)
+
+
 class SiteCatalogWork(Base):
     __tablename__ = "site_catalog_works"
 

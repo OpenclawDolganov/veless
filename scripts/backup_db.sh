@@ -50,7 +50,57 @@ PY
   echo "sqlite backup → $OUT ($(du -h "$OUT" | cut -f1))"
 fi
 
+# Копируем архив РД после основной БД: опубликованные PDF неизменяемы.
+# Backup API включает данные WAL; снимок не требует остановки воркера.
+if [ -n "${RD_DATA_DIR:-}" ]; then
+  RD_BACKUP_ROOT="$RD_DATA_DIR"
+elif [ -d "$ROOT/data/rd" ]; then
+  RD_BACKUP_ROOT="$ROOT/data/rd"
+else
+  RD_BACKUP_ROOT="$ROOT/backend/data/rd"
+fi
+if [ -f "$RD_BACKUP_ROOT/rd.sqlite3" ]; then
+  python3 - "$RD_BACKUP_ROOT" "$DB_DIR/rd_$TS.tar.gz" <<'PYRD'
+import hashlib
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tarfile
+import tempfile
+
+root, output = Path(sys.argv[1]), Path(sys.argv[2])
+# Create temporary files on the backup filesystem and publish only a complete archive.
+with tempfile.TemporaryDirectory(prefix=".rd-backup-", dir=output.parent) as scratch:
+    snapshot = Path(scratch) / "rd.sqlite3"
+    with sqlite3.connect((root / "rd.sqlite3").resolve().as_uri() + "?mode=ro", uri=True) as src:
+        with sqlite3.connect(snapshot) as dst:
+            src.backup(dst)
+    with sqlite3.connect(snapshot) as snap:
+        hashes = [row[0] for row in snap.execute("SELECT DISTINCT file_sha256 FROM rd_revision")]
+    archive = Path(scratch) / "archive.tar.gz"
+    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+        tar.add(snapshot, arcname="rd.sqlite3")
+        for digest in hashes:
+            if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ValueError("Некорректный SHA-256 PDF в базе РД")
+            pdf = root / digest[:2] / f"{digest}.pdf"
+            if not pdf.is_file():
+                raise FileNotFoundError(f"В архиве РД отсутствует PDF {digest}")
+            checksum = hashlib.sha256()
+            with pdf.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    checksum.update(block)
+            if checksum.hexdigest() != digest:
+                raise ValueError(f"Контрольная сумма PDF {digest} не совпадает")
+            tar.add(pdf, arcname=f"{digest[:2]}/{digest}.pdf")
+    os.replace(archive, output)
+print(f"RD backup → {output} ({len(hashes)} PDF)")
+PYRD
+fi
+
 # ротация: старше RETENTION дней
-find "$DB_DIR" -type f \( -name 'veles_*.sql.gz' -o -name 'veles_*.sqlite.gz' \) \
+find "$DB_DIR" -type f \( -name 'veles_*.sql.gz' -o -name 'veles_*.sqlite.gz' -o -name 'rd_*.tar.gz' \) \
      -mtime +"$RETENTION" -print -delete || true
 echo "backup_db: готово, ротация >${RETENTION}д выполнена"

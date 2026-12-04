@@ -16,7 +16,7 @@ Group=veles
 WorkingDirectory=/opt/veles/backend
 # Конфигурация читается из /opt/veles/.env (pydantic-settings) + переменные ниже.
 EnvironmentFile=-/opt/veles/.env
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1 RD_DATA_DIR=/opt/veles/data/rd
 ExecStart=/opt/veles/backend/.venv/bin/uvicorn app.main:app \
     --host 127.0.0.1 --port 8000 \
     --proxy-headers --forwarded-allow-ips=127.0.0.1

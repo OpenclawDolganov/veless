@@ -36,3 +36,9 @@ packaging>=21.0        # требуется kombu (redis-транспорт) д�
 prometheus-fastapi-instrumentator>=6.0
 sentry-sdk[fastapi]>=2.0
 python-telegram-bot>=21.0
+
+# Векторный РД: отдельный воркер
+PyMuPDF==2.2
+pdfplumber==0.11.11
+rapidfuzz==3.14.7
+Pillow==13.0.0
