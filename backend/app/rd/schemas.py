@@ -125,6 +125,7 @@ class DetailSketch(BaseModel):
     variant_idx: int = 0
     params: dict[str, str]
     variable: bool = False
+    sketch_bbox: BBox | None = None
     prov: Provenance
 
 

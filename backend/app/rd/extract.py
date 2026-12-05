@@ -22,6 +22,8 @@ PARAM_KEY = str.maketrans("АВСДЕх′", "ABCDE x'".replace(" ", ""))
 MM_PT = 72 / 25.4
 EDGE_TOL = 0.65
 BASELINE_TOL = 1.5
+EMBEDDED_TITLE = "спецификация на закладную деталь"
+COUPLER_TITLE = "спецификация на муфты"
 
 
 @dataclass(frozen=True)
@@ -192,8 +194,8 @@ def title_kind(line):
         ("ведомость расхода стали", TableKind.vrs),
         ("ведомость деталей", TableKind.details),
         ("спецификация к схеме расположения", TableKind.spec_concrete),
-        ("спецификация на муфты", TableKind.spec_coupler),
-        ("спецификация на закладную деталь", TableKind.spec_embedded),
+        (COUPLER_TITLE, TableKind.spec_coupler),
+        (EMBEDDED_TITLE, TableKind.spec_embedded),
         ("спецификация на анкерный блок", TableKind.spec_anchor),
         ("спецификация на каркас", TableKind.spec_assembly),
     ):
@@ -306,8 +308,13 @@ def extract_spec(table, grid, words, lines):
     group = Group.none
     scope = None
     parent = None
-    if kind in (TableKind.spec_assembly, TableKind.spec_anchor):
+    if kind == TableKind.spec_anchor:
         parent = canon_mark(table.title_raw.split()[-1])
+    if kind == TableKind.spec_assembly:
+        mark = ASSEMBLY_MARK.search(table.title_raw)
+        parent = "Кр" + mark[1] if mark else canon_mark(table.title_raw.split()[-1])
+        if not MARK.fullmatch(parent):
+            return False
     if kind == TableKind.spec_embedded:
         region = (grid.xs[0], grid.ys[-1], grid.xs[-1], grid.ys[-1] + 40)
         caption = next((p.text for p in lines if region[0] <= p.x <= region[2]
@@ -380,6 +387,10 @@ def extract_spec(table, grid, words, lines):
         m3 = re.search(r"(\d+[.,]\d+|\d+)\s*м[³3]", note)
         if kind == TableKind.spec_concrete and not (concrete and m3):
             return False
+        unit = "м³" if m3 else "м" if linear else "шт"
+        if kind == TableKind.spec_concrete:
+            # The quantity counts structures; the volume in the note has its own field.
+            unit = "шт" if qty is not None else None
         row_note = clean(note) if note and number(cells[-1]) is None and not m3 else None
         raw = " | ".join(raw_cells)
         outcomes.append(SpecRow(
@@ -387,7 +398,7 @@ def extract_spec(table, grid, words, lines):
             diameter_mm=int(diameter[1]) if diameter else None, steel_class=canon_class(steel[0]) if steel else None,
             steel_class_raw=steel[0] if steel else None,
             length_mm=int(length[1].replace(" ", "")) if length else None,
-            length_is_total=linear, length_variable=variable, qty=qty, unit="м³" if m3 else "м" if linear else "шт",
+            length_is_total=linear, length_variable=variable, qty=qty, unit=unit,
             mass_unit_kg=mass_one, mass_total_kg=mass_total, note=row_note, parent_pos=parent,
             element_mark=scope, uncertain=bool(UNCERTAIN.search(raw)),
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
@@ -465,6 +476,7 @@ def extract_details(table, grid, words, variants):
                 continue
             rows.append(DetailSketch(pos=pos, variant_idx=variants[pos], params=params,
                                      variable=any(v.startswith("<") for v in params.values()),
+                                     sketch_bbox=(grid.xs[1], top, grid.xs[2], bottom),
                                      prov=Provenance(page=table.prov.page, raw=raw,
                                                      bbox=(grid.xs[0], top, grid.xs[-1], bottom))))
             variants[pos] += 1
@@ -472,8 +484,45 @@ def extract_details(table, grid, words, variants):
     return bool(rows)
 
 
+ASSEMBLY_MARK = re.compile(r"\b[КK]\s*[рp]\s*(\d+(?:\.\d+)?)\b", re.I)
+
+
+def table_anchors(lines):
+    consumed = set()
+    for index, line in enumerate(lines):
+        if index in consumed:
+            continue
+        prefix = clean(line.text).casefold()
+        fixed_titles = tuple(title for title in (EMBEDDED_TITLE, COUPLER_TITLE) if title.startswith(prefix + " "))
+        rebar = prefix.startswith("спецификация к схеме ") and elevation(prefix) is None
+        assembly = prefix in ("спецификация на", "спецификация на каркас")
+        if fixed_titles or rebar or assembly:
+            for other_index in range(index + 1, len(lines)):
+                other = lines[other_index]
+                if other.y - line.y > 24:
+                    break
+                if other.y - line.y <= BASELINE_TOL:
+                    continue
+                if not (abs(other.x - line.x) <= 12 or abs(other.box[0] - line.box[0]) <= 6):
+                    continue
+                raw = f"{line.text} {other.text}"
+                continuation = clean(other.text).casefold()
+                if ((fixed_titles and f"{prefix} {continuation}" in fixed_titles)
+                        or (assembly and title_kind(raw) == TableKind.spec_assembly
+                            and re.fullmatch(r"(?:каркас )?[кk]\s*[рp]\s*\d+(?:\.\d+)?", continuation))
+                        or (rebar and re.fullmatch(
+                            r"(?:(?:нижнего |верхнего )?(?:фонового )?армирования (?:плиты )?|плиты )?"
+                            r"на отм\.?\s*[+-]?\d+[.,]\d+", continuation)
+                            and title_kind(raw) == TableKind.spec_rebar)):
+                    consumed.add(other_index)
+                    line = Text(bounds([line, other]), raw)
+                    break
+        if kind := title_kind(line.text):
+            yield line, kind
+
+
 def read_tables(page, words, lines, index):
-    anchors = [(line, kind) for line in lines if (kind := title_kind(line.text))]
+    anchors = list(table_anchors(lines))
     if not anchors:
         return [], []
     horizontal, vertical = vector_edges(page)

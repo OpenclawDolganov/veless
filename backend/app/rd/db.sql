@@ -43,6 +43,16 @@ CREATE TABLE IF NOT EXISTS rd_detail (
     table_id INTEGER NOT NULL REFERENCES rd_table(id) ON DELETE CASCADE,
     pos TEXT NOT NULL, variant_idx INTEGER NOT NULL, payload_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rd_sketch_image (
+    id INTEGER PRIMARY KEY,
+    sheet_id INTEGER NOT NULL REFERENCES rd_sheet(id) ON DELETE CASCADE,
+    bbox TEXT NOT NULL, webp BLOB NOT NULL,
+    UNIQUE(sheet_id, bbox)
+);
+CREATE TABLE IF NOT EXISTS rd_detail_image (
+    detail_id INTEGER PRIMARY KEY REFERENCES rd_detail(id) ON DELETE CASCADE,
+    image_id INTEGER NOT NULL REFERENCES rd_sketch_image(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS rd_placement (
     id INTEGER PRIMARY KEY, sheet_id INTEGER NOT NULL REFERENCES rd_sheet(id) ON DELETE CASCADE,
     pos TEXT NOT NULL, payload_json TEXT NOT NULL

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pymupdf
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
@@ -17,6 +18,8 @@ from app.models import (
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
+from app.rd.schemas import DetailSketch
+from app.rd.worker import render_sketch
 from app.routers import work_places
 from app.security import current_user
 from app.services.concrete import concrete_view
@@ -78,11 +81,24 @@ def route(revision, action, album=1):
 def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
     api, engine, role = env
     doc = parsed.model_copy(deep=True)
+    concrete = next(t for s in doc.sheets for t in s.tables if t.kind == "spec_concrete")
+    # Two structures with one declared volume: the plan must not scale the volume by the count.
+    concrete.rows[0].qty = Decimal("2")
+    concrete.rows[0].unit = "шт"
     for s in doc.sheets:
         for t in s.tables:
             for row in t.rows:
                 row.verified = True
     revision = save_revision(doc, "review")
+    with staging.connection(write=True) as store, pymupdf.open(SAMPLE) as pdf:
+        detail = store.execute("""SELECT d.id,d.sheet_id,d.payload_json FROM rd_detail d
+                                  JOIN rd_sheet s ON s.id=d.sheet_id WHERE s.revision_id=?
+                                  AND s.sheet_no=3 AND d.pos='Д5'""", (revision,)).fetchone()
+        sketch = DetailSketch.model_validate_json(detail["payload_json"])
+        staging.link_sketch(store, detail["sheet_id"], detail["id"], sketch.sketch_bbox,
+                            render_sketch(pdf[sketch.prov.page], sketch.sketch_bbox))
+    sketches_url = "/api/work-places/albums/1/rd-sketches"
+    assert api.get(sketches_url).json() == []
     opts = {"concrete_work_id": 1}
     assert api.post(route(revision, "preview"), json=opts).status_code == 409
     with staging.connection(write=True) as store:
@@ -102,6 +118,9 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
         assert not db.scalar(select(func.count(AlbumMaterialItem.id)))
     saved = api.post(route(revision, "apply"), json=dict(opts, token=pending["token"]))
     assert saved.status_code == 200, saved.text
+    item, = api.get(sketches_url).json()
+    assert (item["pos"], item["sheet_no"], item["revision"]) == ("Д5", 3, "00")
+    assert api.get(sketches_url.replace("/1/", "/2/")).json() == []
     again = api.post(route(revision, "apply"), json=dict(opts, token=pending["token"])).json()
     assert again["already_applied"] is True
     role.effective_role = "admin"
@@ -121,6 +140,9 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
         couplers = {p.material.name: p.planned_quantity for p in db.scalars(select(AlbumMaterialItem))
                     if p.material.name.startswith("Муфта")}
         assert couplers["Муфта Мф2 Ø25"] == 176 and couplers["Муфта Мф2 Ø28"] == 1746
+        embedded = {p.material.name.split(":", 1)[0]: p.planned_quantity
+                    for p in db.scalars(select(AlbumMaterialItem)) if p.material.name.startswith("Закладная Зд1")}
+        assert embedded == {"Закладная Зд1 · 1": 1, "Закладная Зд1 · 2": 5}
         assert not any(p.material.name.startswith("Анкерный блок") for p in db.scalars(select(AlbumMaterialItem)))
 
 

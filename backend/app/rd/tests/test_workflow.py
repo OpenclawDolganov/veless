@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
+from PIL import Image
 import pymupdf
 import pytest
 
@@ -30,19 +31,29 @@ def run_worker():
     subprocess.run([sys.executable, "-m", "app.rd.worker", "--once"], check=True, timeout=60)
 
 
-def test_review_publication_and_exports(client):
+@pytest.fixture
+def sample_with_concrete_count(tmp_path):
+    path = tmp_path / SAMPLE.name
+    with pymupdf.open(SAMPLE) as pdf:
+        # Sheet 2, Бм1.1: fill the empty quantity cell, leaving 8.68 m³ in the note.
+        pdf[2].insert_text((3402, 124), "2", fontsize=9)
+        pdf.save(path)
+    return path
+
+
+def test_review_publication_and_exports(client, sample_with_concrete_count):
     api, app = client
     # Authentication override represents an authenticated user; role gate still runs.
     app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=44, effective_role="foreman")
     assert api.get("documents").status_code == 403
     app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
-    with SAMPLE.open("rb") as file:
+    with sample_with_concrete_count.open("rb") as file:
         response = api.post("documents", files={"file": (SAMPLE.name, file)})
     assert response.status_code == 202
     rid = response.json()["revision_id"]
     path = f"revisions/{rid}"
     assert api.get(path).json()["status"] == "queued"
-    with SAMPLE.open("rb") as file:
+    with sample_with_concrete_count.open("rb") as file:
         assert api.post("documents", files={"file": (SAMPLE.name, file)}).json()["revision_id"] == rid
     assert not api.get(f"{path}/sheets").json()
     run_worker()
@@ -54,7 +65,15 @@ def test_review_publication_and_exports(client):
     assert image.headers["content-type"] == "image/webp" and image.content[:4] == b"RIFF"
     rows = api.get(f"sheets/{concrete}/items").json()["tables"][0]["rows"]
     assert len(rows) == 23 and rows[0]["prov"]["bbox"]
-    assert api.patch(f"items/{rows[0]['id']}", json={"note": "=literal", "uncertain": True}).json()["prov"]["source"] == "manual"
+    assert (rows[0]["pos"], rows[0]["qty"], rows[0]["unit"], rows[0]["volume_m3"]) == ("Бм1.1", "2", "шт", "8.68")
+    assert rows[1]["qty"] is None and rows[1]["unit"] is None
+    # Simulate rows saved by the old parser, with and without a printed count.
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_item SET payload_json=json_set(payload_json, '$.unit', 'м³') WHERE id IN (?, ?)",
+                   (rows[0]["id"], rows[1]["id"]))
+    assert api.get(f"sheets/{concrete}/items").json()["tables"][0]["rows"] == rows
+    edited = api.patch(f"items/{rows[0]['id']}", json={"note": "=literal", "uncertain": True}).json()
+    assert edited["prov"]["source"] == "manual" and edited["unit"] == "шт"
     sheet3 = next(s for s in sheets if s["sheet_no"] == 3)["id"]
     tables = api.get(f"sheets/{sheet3}/items").json()["tables"]
     vrs = next(t for t in tables if t["kind"] == "vrs")
@@ -66,6 +85,14 @@ def test_review_publication_and_exports(client):
     assert api.patch(row_url, json=dict(payload, mass_kg=entry["mass_kg"])).status_code == 200
     assert not any(i["code"] == "E104" for i in api.get("issues", params={"revision_id": rid}).json())
     details = next(t for t in tables if t["kind"] == "details")
+    sketch = next(r for r in details["details"] if r["pos"] == "Д5")
+    assert sketch["has_image"] and sketch["sketch_bbox"][0] > sketch["prov"]["bbox"][0]
+    sketch_url = f"details/{sketch['id']}/image"
+    picture = api.get(sketch_url)
+    assert picture.headers["content-type"] == "image/webp"
+    with Image.open(BytesIO(picture.content)) as img:
+        assert img.width > 100 and img.height > 40 and img.convert("L").getextrema()[0] < 150
+    assert len(next(t for t in tables if t["kind"] == "spec_assembly")["rows"]) == 3
     assert api.post(f"tables/{details['id']}/details", json={
         "pos": "Д123", "variant_idx": 0, "params": {"A": "100"}
     }).json()["prov"]["source"] == "manual"
@@ -76,11 +103,20 @@ def test_review_publication_and_exports(client):
     for s in sheets:
         assert api.post(f"sheets/{s['id']}/accept").status_code == 200
     assert api.post(f"{path}/commit").json()["status"] == "committed"
+    with connection(write=True) as db:
+        db.execute("DELETE FROM rd_detail_image WHERE detail_id=?", (sketch["id"],))
+    assert api.get(sketch_url).status_code == 404
+    command = [sys.executable, "-m", "app.rd.worker", "--backfill-sketches", str(rid)]
+    subprocess.run(command, check=True, timeout=60)
+    assert api.get(sketch_url).content == picture.content
+    assert "Linked 0 sketch rows" in subprocess.run(command, check=True, timeout=60, capture_output=True,
+                                                   text=True).stderr
     assert api.patch(f"items/{rows[0]['id']}", json={"qty": "1"}).status_code == 409
     export = api.get(f"{path}/export.xlsx")
     book = load_workbook(BytesIO(export.content))
     assert book.sheetnames == ["Паспорт", "Бетон", "Арматура", "Муфты", "Закладные", "ВРС", "Детали", "Проблемы"]
     assert book["Бетон"]["V2"].value == "=literal" and book["Бетон"]["V2"].data_type == "s"
+    assert tuple(book["Бетон"][c].value for c in ("M2", "R2", "S2")) == (8.68, 2, "шт")
     order = load_workbook(BytesIO(api.get(f"{path}/export.xlsx", params={"order_only": "true"}).content))
     assert order["Бетон"].max_row == book["Бетон"].max_row - 1
     assert not any(row[5] == "АБ-1" for row in order["Закладные"].values)

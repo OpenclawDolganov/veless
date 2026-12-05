@@ -3,6 +3,7 @@ from collections import Counter
 from decimal import Decimal as D
 from pathlib import Path
 
+import pymupdf
 import pytest
 
 from app.rd.pipeline import parse_document
@@ -41,6 +42,30 @@ def test_concrete_total(doc):
     assert any(i.code == "W109" and i.pos == "Бм3.5" for i in doc.issues)
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_embedded_plate_schedule(doc, tmp_path, wrapped):
+    parsed = doc
+    if wrapped:
+        path = tmp_path / SAMPLE.name
+        with pymupdf.open(SAMPLE) as pdf:
+            page = pdf[sheet(doc, 2).page_index]
+            title = page.search_for("Спецификация на закладную деталь")[0]
+            page.add_redact_annot(title, fill=False)
+            page.apply_redactions(images=0, graphics=0)
+            font = Path(__file__).resolve().parents[2] / "static/fonts/DejaVuSans.ttf"
+            for y, line in ((657, "Спецификация на"), (675, "закладную деталь")):
+                page.insert_text((title.x0, y), line, fontname="cyr", fontfile=str(font), fontsize=12)
+            pdf.save(path)
+        parsed = parse_document(path)
+
+    schedule, = tables(parsed, 2, "spec_embedded")
+    assert schedule.title_raw == "Спецификация на закладную деталь"
+    assert [(r.parent_pos, r.pos, r.qty, r.unit, r.mass_total_kg) for r in schedule.rows] == [
+        ("Зд1", "1", 1, "шт", D("67.8")), ("Зд1", "2", 5, "шт", D("4")),
+    ]
+    assert all(r.prov.bbox for r in schedule.rows)
+
+
 def test_no_duplicates(doc):
     assert len(spec(doc, 2, "spec_concrete")) == 23
     assert sum(r.mass_kg for r in vrs(doc, 8) if r.element_mark == "Пп1" and r.diameter_mm == 28) == D("476.86")
@@ -57,6 +82,19 @@ def test_row_arithmetic(doc):
     assert (r.qty, r.mass_unit_kg, r.mass_total_kg) == (298, D("3"), D("894"))
 
 
+def test_sheet6_has_both_rebar_panels_and_couplers(doc):
+    panels = {t.title_elevation: t.rows for t in tables(doc, 6, "spec_rebar")}
+    assert {level: len(rows) for level, rows in panels.items()} == {D("11.850"): 55, D("5.850"): 81}
+    assert {r.element_mark for r in panels[D("11.850")]} == {
+        "Бм1.1", "Бм1.2", "Бм1.3", "Бм1.4", "Бм2.1", "Бм2.2", "Бм2.3", "Бм2.4", "Бм2.5",
+    }
+    assert {r.element_mark for r in panels[D("5.850")]} == {
+        "Бм2.6", "Бм3.1", "Бм3.2", "Бм3.3", "Бм3.4", "Бм4.1", "Бм4.2", "Бм5.1", "Бм5.2", "Бм5.3", "Бм5.4",
+    }
+    row, = spec(doc, 6, "spec_coupler")
+    assert (row.pos, row.diameter_mm, row.qty, row.unit) == ("Мф2", 28, 1746, "шт")
+
+
 def test_spec_vs_vrs_sheet3(doc):
     rows = spec(doc, 3, "spec_rebar")
     assert sum(r.mass_total_kg for r in rows if r.diameter_mm == 16) == D("22530.10")
@@ -64,11 +102,49 @@ def test_spec_vs_vrs_sheet3(doc):
     assert not any(i.code == "E104" and i.sheet_no == 3 for i in doc.issues)
 
 
+def test_rebar_schedule_with_wrapped_title(doc, tmp_path):
+    path = tmp_path / SAMPLE.name
+    original, = tables(doc, 3, "spec_rebar")
+    with pymupdf.open(SAMPLE) as pdf:
+        page = pdf[sheet(doc, 3).page_index]
+        rect = page.search_for(original.title_raw)[0]
+        page.add_redact_annot(rect, fill=False)
+        page.apply_redactions(images=0, graphics=0)
+        font = Path(__file__).resolve().parents[2] / "static/fonts/DejaVuSans.ttf"
+        for y, line in ((40, "Спецификация к схеме нижнего фонового"),
+                        (57, "армирования плиты на отм. +5.850")):
+            page.insert_text((rect.x0, y), line, fontname="cyr", fontfile=str(font), fontsize=11)
+        pdf.save(path)
+
+    parsed = parse_document(path)
+    schedule, = tables(parsed, 3, "spec_rebar")
+    assert schedule.title_raw == original.title_raw and schedule.title_elevation == D("5.850")
+    assert len(schedule.rows) == 12 and schedule.rows == original.rows
+    assert vrs(parsed, 3) == vrs(doc, 3)
+    assert any(i.code == "W101" and i.sheet_no == 3 for i in parsed.issues)
+
+
 def test_assembly(doc):
     k = next(r for r in spec(doc, 3, "spec_rebar") if r.pos == "Кр2")
     children = [r for r in spec(doc, 3, "spec_assembly") if r.parent_pos == k.pos]
     assert (k.mass_unit_kg, k.qty, k.mass_total_kg) == (D("11.98"), 123, D("1473.54"))
     assert len(children) == 3 and sum(c.qty * c.mass_unit_kg for c in children) == D("11.979")
+
+
+def test_assembly_with_wrapped_mark(doc, tmp_path):
+    path = tmp_path / SAMPLE.name
+    schedule, = tables(doc, 3, "spec_assembly")
+    with pymupdf.open(SAMPLE) as pdf:
+        page = pdf[sheet(doc, 3).page_index]
+        rect = page.search_for(schedule.title_raw)[0]
+        page.add_redact_annot(rect, fill=False)
+        page.apply_redactions(images=0, graphics=0)
+        font = Path(__file__).resolve().parents[2] / "static/fonts/DejaVuSans.ttf"
+        for y, line in ((1418, "Спецификация на каркас"), (1438, "К Р 2")):
+            page.insert_text((rect.x0, y), line, fontname="cyr", fontfile=str(font), fontsize=13)
+        pdf.save(path)
+    parsed, = tables(parse_document(path), 3, "spec_assembly")
+    assert parsed.rows == schedule.rows
 
 
 def test_cross_sheet_total(doc):
@@ -98,6 +174,29 @@ def test_couplers_keyed_by_diameter(doc):
             counts[row.pos, row.diameter_mm] += row.qty
     assert counts["Мф2", 25] == 176
     assert counts["Мф2", 28] == 1746
+
+
+def test_sheet4_coupler_schedule_with_wrapped_title(doc, tmp_path):
+    path = tmp_path / SAMPLE.name
+    original, = tables(doc, 4, "spec_coupler")
+    with pymupdf.open(SAMPLE) as pdf:
+        page = pdf[sheet(doc, 4).page_index]
+        rect = page.search_for(original.title_raw)[0]
+        page.add_redact_annot(rect, fill=False)
+        page.apply_redactions(images=0, graphics=0)
+        font_path = Path(__file__).resolve().parents[2] / "static/fonts/DejaVuSans.ttf"
+        font = pymupdf.Font(fontfile=str(font_path))
+        for y, line in ((602, "Спецификация на"), (623, "муфты")):
+            x = (rect.x0 + rect.x1 - font.text_length(line, fontsize=12)) / 2
+            page.insert_text((x, y), line, fontname="cyr", fontfile=str(font_path), fontsize=12)
+        pdf.save(path)
+
+    parsed = parse_document(path)
+    schedule, = tables(parsed, 4, "spec_coupler")
+    row, = schedule.rows
+    assert (row.pos, row.diameter_mm, row.qty, row.unit, row.mass_total_kg) == ("Мф2", 25, 98, "шт", D("38.024"))
+    assert schedule.rows == original.rows
+    assert vrs(parsed, 4) == vrs(doc, 4)
 
 
 def test_elevation_from_stamp(doc):

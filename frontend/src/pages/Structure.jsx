@@ -13,6 +13,7 @@ import {
 
 import AlbumImport from '../components/AlbumImport';
 import RdReview from './RdReview';
+import RdAlbumSketches from '../components/RdSketches';
 import { ConstructionForm, ConstructionList, ConstructionSelect } from '../components/AlbumConstructions';
 
 const nodeKey = (n) => `${n.type}:${n.id}`;
@@ -330,8 +331,10 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
             onClick={() => setTab('constructions')}>Конструкции</Btn>
           {canEdit && d.is_active && <Btn kind={tab === 'rd' ? 'primary' : 'ghost'}
             onClick={() => setTab('rd')}>Импорт РД (PDF)</Btn>}
+          {canEdit && <Btn kind={tab === 'sketches' ? 'primary' : 'ghost'}
+            onClick={() => setTab('sketches')}>Эскизы деталей</Btn>}
         </div>
-        {canEdit && d.is_active && tab !== 'rd' && <div className="btn-row">
+        {canEdit && d.is_active && tab !== 'rd' && tab !== 'sketches' && <div className="btn-row">
           {tab === 'constructions' ? <>
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
@@ -349,6 +352,7 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           setTab('materials');
           load();
         }} />
+        : tab === 'sketches' && canEdit ? <RdAlbumSketches key={albumId} albumId={albumId} />
         : tab === 'constructions' ? <ConstructionList rows={constructions} canEdit={canEdit && d.is_active}
         onEdit={setConstructionForm} onDelete={(r) =>
           mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
