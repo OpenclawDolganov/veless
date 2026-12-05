@@ -18,6 +18,7 @@ from app.models import (
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
+from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch
 from app.rd.worker import render_sketch
 from app.routers import work_places
@@ -67,6 +68,7 @@ def env(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(work_places.router, prefix="/api")
+    app.include_router(rd_router, prefix="/api")
     app.dependency_overrides[get_db] = local_db
     app.dependency_overrides[current_user] = lambda: role
     with TestClient(app) as api:
@@ -144,6 +146,45 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
                     for p in db.scalars(select(AlbumMaterialItem)) if p.material.name.startswith("Закладная Зд1")}
         assert embedded == {"Закладная Зд1 · 1": 1, "Закладная Зд1 · 2": 5}
         assert not any(p.material.name.startswith("Анкерный блок") for p in db.scalars(select(AlbumMaterialItem)))
+
+
+def test_publish_with_errors_then_manage_album_comments(env, parsed):
+    api, _, role = env
+    rid = save_revision(parsed, "review")
+    comments = "/api/work-places/albums/1/rd-comments"
+    revision = f"/api/rd/revisions/{rid}"
+    errors = api.get("/api/rd/issues", params={"revision_id": rid, "severity": "error"}).json()
+    open_errors = {row["id"] for row in errors if not row["resolved"]}
+    assert open_errors
+    assert api.get(comments).json() == []
+    assert api.post(f"{revision}/commit").status_code == 409
+    for sheet in api.get(f"{revision}/sheets").json():
+        assert api.post(f"/api/rd/sheets/{sheet['id']}/accept").status_code == 200
+    assert api.post(f"{revision}/commit").json()["status"] == "committed"
+    assert {row["id"] for row in api.get(comments).json() if not row["resolved"]} == open_errors
+    assert api.post(f"{revision}/commit").status_code == 200
+    assert api.get(f"{revision}/export.xlsx", params={"order_only": True}).status_code == 409
+    first = sorted(open_errors)[0]
+    url = f"{comments}/{first}"
+    assert api.patch(url.replace("/albums/1/", "/albums/2/"), json={"note": "Правка"}).status_code == 404
+    role.effective_role = "foreman"
+    assert api.get(comments).status_code == 403
+    assert api.patch(url, json={"note": "Правка"}).status_code == 403
+    assert api.delete(url).status_code == 403
+    role.effective_role = "engineer"
+    updated = api.patch(url, json={"note": "Сверено с исходным листом"}).json()
+    assert not updated["resolved"] and updated["resolution_note"] == "Сверено с исходным листом"
+    for issue_id in open_errors:
+        assert api.delete(f"{comments}/{issue_id}").json()["resolved"]
+    assert api.delete(url).status_code == 200
+    closed = next(row for row in api.get(comments).json() if row["id"] == first)
+    assert closed["message"] == updated["message"] and closed["resolution_note"] == updated["resolution_note"]
+    assert api.get(revision).json()["issue_counts"].get("error", 0) == 0
+    assert api.get(f"{revision}/export.xlsx", params={"order_only": True}).status_code == 200
+    with staging.connection() as store:
+        actions = store.execute("SELECT action FROM rd_audit WHERE entity_id=? AND action LIKE '%album_issue'",
+                                (first,)).fetchall()
+        assert [r[0] for r in actions] == ["edit_album_issue", "close_album_issue"]
 
 
 def test_revision_keeps_ids_and_checks_changed_preview(env, parsed):

@@ -522,6 +522,31 @@ def _active_album(db, aid):
 RD_IMPORT = "/work-places/albums/{aid}/rd-import"
 
 
+RD_COMMENTS = "/work-places/albums/{aid}/rd-comments"
+
+
+class RdCommentIn(BaseModel):
+    note: str = Field(max_length=2000)
+
+
+@router.get(RD_COMMENTS)
+def list_rd_comments(aid: int, db: DbDep, user: AlbumEditor):
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    return rd_album_import.album_issues(db, album)
+
+
+@router.patch(RD_COMMENTS + "/{issue_id}")
+def edit_rd_comment(aid: int, issue_id: int, payload: RdCommentIn, db: DbDep, user: AlbumEditor):
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    return rd_album_import.change_album_issue(db, album, issue_id, user.id, note=payload.note.strip())
+
+
+@router.delete(RD_COMMENTS + "/{issue_id}")
+def close_rd_comment(aid: int, issue_id: int, db: DbDep, user: AlbumEditor):
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    return rd_album_import.change_album_issue(db, album, issue_id, user.id, close=True)
+
+
 @router.get("/work-places/albums/{aid}/rd-sketches")
 def album_rd_sketches(aid: int, db: DbDep, user: AlbumEditor):
     get_or_404(db, DrawingAlbum, aid, "Альбом РД")

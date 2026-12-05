@@ -87,6 +87,42 @@ def initialized_rd():
     return path
 
 
+def album_issue_rows(store, catalog, album, issue_id=None):
+    rows = store.execute("""
+        SELECT i.id, i.revision_id, i.code, i.sheet_no, i.pos, i.message, i.resolved,
+               i.resolution_note, r.revision, d.cipher_norm
+        FROM rd_issue i JOIN rd_revision r ON r.id=i.revision_id
+        JOIN rd_document d ON d.id=r.document_id
+        WHERE r.status='committed' AND i.severity='error' AND (? IS NULL OR i.id=?)
+        ORDER BY i.resolved, r.id DESC, i.sheet_no, i.id
+        """, (issue_id, issue_id)).fetchall()
+    allowed = {cipher for cipher in {row["cipher_norm"] for row in rows}
+               if {a.id for a in candidates(catalog, album.site_id, cipher)} == {album.id}}
+    return [dict(row) for row in rows if row["cipher_norm"] in allowed]
+
+
+def album_issues(catalog, album):
+    with rd.connection(initialized_rd()) as store:
+        return album_issue_rows(store, catalog, album)
+
+
+def change_album_issue(catalog, album, issue_id, actor_id, *, note=None, close=False):
+    with rd.connection(initialized_rd(), write=True) as store:
+        rows = album_issue_rows(store, catalog, album, issue_id)
+        if not rows:
+            raise HTTPException(404, "Комментарий альбома не найден")
+        row = rows[0]
+        patch = {"resolution_note": row["resolution_note"] if close else note,
+                 "resolved": 1 if close else row["resolved"]}
+        before = {key: row[key] for key in patch}
+        if before != patch:
+            store.execute("UPDATE rd_issue SET resolution_note=?, resolved=? WHERE id=?",
+                          (patch["resolution_note"], patch["resolved"], issue_id))
+            rd.audit(store, row["revision_id"], actor_id,
+                     "close_album_issue" if close else "edit_album_issue", issue_id, before, patch)
+        return {**row, **patch}
+
+
 def album_sketches(db, album_id):
     publication = db.get(AlbumRdPublication, album_id)
     if not publication:
@@ -109,7 +145,7 @@ def source_snapshot(revision_id):
         if not record:
             raise HTTPException(404, "Ревизия РД не найдена")
         if record["status"] != "committed":
-            raise HTTPException(409, "Сначала примите листы, закройте ошибки и завершите проверку РД")
+            raise HTTPException(409, "Сначала примите все листы и завершите проверку РД")
         source = []
         stamp_section = None
         for sheet in rd.sheets(store, revision_id):

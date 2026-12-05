@@ -70,8 +70,8 @@ def counts(db, revision_id):
 
 
 @router.post("/documents", status_code=202)
-def upload(file: WorkerUpload, path: DBPath):
-    return direct_upload(file)
+def upload(file: WorkerUpload, path: DBPath, compare: bool = False):
+    return direct_upload(file, compare=compare)
 
 
 @router.post("/uploads", status_code=201)
@@ -80,8 +80,8 @@ def begin_upload(payload: UploadRequest, path: DBPath, actor: Reviewer):
 
 
 @router.put("/uploads/{token}")
-def upload_chunk(token: str, offset: Annotated[int, Query(ge=0)], file: WorkerUpload, path: DBPath, actor: Reviewer):
-    return add_chunk(actor.id, token, offset, file)
+def upload_chunk(token: str, offset: Annotated[int, Query(ge=0)], file: WorkerUpload, path: DBPath, actor: Reviewer, compare: bool = False):
+    return add_chunk(actor.id, token, offset, file, compare=compare)
 
 
 @router.delete("/uploads/{token}", status_code=204)
@@ -105,7 +105,11 @@ def get_revision(revision_id: int, path: DBPath):
             SELECT id,revision,filename FROM rd_revision WHERE document_id=? AND id<>? ORDER BY id DESC
             """, (r["document_id"], revision_id))]
         remaining = db.execute("SELECT count(*) FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone()[0]
-        return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other}
+        comparison = db.execute("SELECT status,report_json,failure FROM rd_comparison WHERE revision_id=?",
+                                (revision_id,)).fetchone()
+        return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
+                "comparison": {"status": comparison["status"], "failure": comparison["failure"],
+                               "report": json.loads(comparison["report_json"] or "null")} if comparison else None}
 
 
 @router.post("/revisions/{revision_id}/reparse", status_code=202)
@@ -113,6 +117,9 @@ def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
         r = found(rd.revision(db, revision_id), "Ревизия")
         review(r)
+        if db.execute("SELECT 1 FROM rd_comparison WHERE revision_id=? AND status IN ('queued','parsing')",
+                      (revision_id,)).fetchone():
+            raise HTTPException(409, "Дождитесь завершения сравнения.")
         changed = db.execute("""
             SELECT 1 FROM rd_audit WHERE revision_id=? AND action<>'request_reparse'
             UNION ALL SELECT 1 FROM rd_sheet WHERE revision_id=? AND accepted=1
@@ -396,8 +403,6 @@ def commit_revision(revision_id: int, path: DBPath, actor: Reviewer):
         if row["status"] == "committed":
             return {"status": "committed"}
         review(row)
-        if counts(db, revision_id).get("error"):
-            raise HTTPException(409, "Закройте ошибки перед публикацией.")
         if db.execute("SELECT 1 FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone():
             raise HTTPException(409, "Примите каждый лист перед публикацией.")
         db.execute("INSERT INTO rd_published_revision(revision_id,actor_id) VALUES(?,?)", (revision_id, actor.id))
@@ -414,6 +419,8 @@ def export(revision_id: int, path: DBPath, order_only: bool = False):
             raise HTTPException(409, "Выгрузка пока недоступна.")
         # Take a single consistent snapshot across sheets, items and issues.
         db.execute("BEGIN")
+        if order_only and counts(db, revision_id).get("error"):
+            raise HTTPException(409, "Закройте ошибки в комментариях альбома перед выгрузкой для заказа.")
         data = workbook(db, row, order_only)
     filename = quote(f"{row['cipher_norm']}-РЕВ{row['revision']}.xlsx", safe="")
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

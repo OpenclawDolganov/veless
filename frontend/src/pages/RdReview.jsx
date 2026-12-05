@@ -29,7 +29,7 @@ const sheetLabel = (s) => s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.p
 const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
 
 async function uploadPdf(file, onProgress) {
-  if (file.size <= 50 * MiB) return upload(`${BASE}/documents`, file);
+  if (file.size <= 50 * MiB) return upload(`${BASE}/documents`, file, { compare: true });
   const { upload_id } = await post(`${BASE}/uploads`, { filename: file.name, size: file.size });
   const path = `${BASE}/uploads/${upload_id}`;
   try {
@@ -38,7 +38,7 @@ async function uploadPdf(file, onProgress) {
       const offset = response.received;
       const body = new FormData();
       body.append('file', file.slice(offset, offset + 8 * MiB), file.name);
-      response = await request(path, { method: 'PUT', params: { offset }, body });
+      response = await request(path, { method: 'PUT', params: { offset, compare: true }, body });
       onProgress(Math.round(100 * response.received / file.size));
     }
     return response;
@@ -46,6 +46,38 @@ async function uploadPdf(file, onProgress) {
     await del(path).catch(() => {});
     throw error;
   }
+}
+
+function ComparisonReport({ comparison }) {
+  if (!comparison) return null;
+  const { status, report, failure } = comparison;
+  if (status === 'failed') return <p role="alert">{failure}</p>;
+  if (status !== 'ready') return <p role="status">Повторный разбор: {status === 'queued' ? 'в очереди' : 'сравнение с сохранёнными данными'}.</p>;
+  const labels = { added: 'Добавлено', removed: 'Удалено', changed: 'Изменено' };
+  function fields(rows) {
+    return rows.map((row) => Object.entries(row).filter(([, value]) => value != null && value !== '' && value !== false)
+      .map(([key, value]) => `${Object.fromEntries(FIELDS)[key] || key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`)
+      .join(' · ')).join('; ');
+  }
+  return <section className="rd-panel rd-issues" aria-label="Результат повторного разбора">
+    <h3>Результат повторного разбора</h3>
+    <p>Сравнение с сохранённой ревизией. Принятые данные не заменены.</p>
+    <details open>
+      <summary>Различия: {report.changes.length}</summary>
+      {!report.changes.length && <p>Различий нет.</p>}
+      {report.changes.map((row, index) => <div key={index}>
+        <strong>{labels[row.change]} · Лист {row.sheet_no} · {KIND[row.kind]}{row.mark ? ` · ${row.mark}` : ''}</strong>
+        {row.before.length > 0 && <p>Было: {fields(row.before)}</p>}
+        {row.after.length > 0 && <p>Новый разбор: {fields(row.after)}</p>}
+      </div>)}
+    </details>
+    <details open>
+      <summary>Ошибки нового разбора: {report.errors.length}</summary>
+      {report.errors.map((row, index) => <p key={index}>
+        <strong>{row.code}</strong>{row.sheet_no > 0 ? ` · Лист ${row.sheet_no}` : ''}{row.pos ? ` · ${row.pos}` : ''}: {row.message}
+      </p>)}
+    </details>
+  </section>;
 }
 
 function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
@@ -254,7 +286,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         const info = await get(revision);
         if (!active) return;
         setMeta(info);
-        if (info.status === 'queued' || info.status === 'parsing') timer = setTimeout(poll, 2000);
+        if (['queued', 'parsing'].includes(info.status) || ['queued', 'parsing'].includes(info.comparison?.status)) timer = setTimeout(poll, 2000);
         else loadList().catch(() => {});
       } catch (e) { if (active) setError(e.message); }
     }
@@ -343,6 +375,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           const result = await uploadPdf(file, setProgress);
           const next = String(result.revision_id);
           if (next !== revisionId) selectRevision(next);
+          else setPollVersion((value) => value + 1);
           await loadList();
           setFile(null); setProgress(null); e.target.reset();
         });
@@ -375,12 +408,14 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           setMeta((old) => ({ ...old, status: 'queued', pages_done: 0, failure: null }));
           setPollVersion((value) => value + 1);
         })}>Повторить разбор</button>}
-        {reviewing && <button className="rd-primary" disabled={busy || errors > 0 || meta.sheets_unaccepted > 0}
-          title={errors ? 'Закройте ошибки перед публикацией' : meta.sheets_unaccepted ? 'Примите все листы' : undefined}
+        {reviewing && <button className="rd-primary" disabled={busy || meta.sheets_unaccepted > 0}
+          title={meta.sheets_unaccepted ? 'Примите все листы' : undefined}
           onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
-        {!reviewing && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy}>XLSX для заказа</button>}
+        {!reviewing && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy || errors > 0}
+          title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
     </div>}
+    <ComparisonReport comparison={meta?.comparison} />
     {album && meta?.status === 'committed' && <RdAlbumApply key={meta.id}
       album={album} revision={meta} workTypes={workTypes} onApplied={onApplied} />}
     {ready && <>
@@ -480,7 +515,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         </section>
       </div>}
       <section className="rd-panel rd-issues" aria-label="Замечания">
-        <header className="rd-panel-header"><div><strong>Замечания</strong><small>Открытая ошибка блокирует публикацию.</small></div>
+        <header className="rd-panel-header"><div><strong>Замечания</strong><small>Открытые ошибки после публикации доступны в комментариях к альбому.</small></div>
           <label>Важность <select aria-label="Важность" value={severity} onChange={(e) => setSeverity(e.target.value)}>
             <option value="">Все</option>
             {Object.entries(SEVERITY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
