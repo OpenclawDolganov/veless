@@ -9,6 +9,31 @@ import pytest
 from app.rd.pipeline import parse_document
 
 SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
+VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
+
+
+def test_vertical_construction_schedules():
+    doc = parse_document(VERTICAL_SAMPLE)
+    concrete = spec(doc, 2, "spec_concrete")
+    by_mark = {r.pos: r for r in concrete}
+    assert len(concrete) == len(by_mark) == 15
+    assert sum(r.volume_m3 for r in concrete) == D("152.98")
+    assert (by_mark["Км6а"].qty, by_mark["Км6б"].volume_m3) == (3, D("3.60"))
+    assert by_mark["Ст1"].qty is None and by_mark["Ст1"].volume_m3 == D("28.25")
+    walls = spec(doc, 3, "spec_rebar")
+    assert len(walls) == 21
+    assert (walls[0].unit, walls[0].qty, walls[0].mass_total_kg) == ("м", D("5014.0"), D("7880.1"))
+    columns = ("Км4", "Км4.1", "Км5", "Км5.1", "Км6", "Км6а", "Км6б",
+               "Км7", "Км7.1", "Км8", "Км9", "Км10")
+    counts = (4, 5, 6, 7, 4, 4, 3, 4, 5, 4, 6, 4)
+    for number, mark, count in zip(range(4, 16), columns, counts):
+        rows = spec(doc, number, "spec_rebar")
+        assert len(rows) == count
+        assert {r.element_mark for r in rows} == {mark}
+    couplers = {s.sheet_no: [(r.pos, r.diameter_mm, r.qty) for r in t.rows]
+                for s in doc.sheets for t in s.tables if t.kind == "spec_coupler"}
+    assert couplers == {n: [("Мф2", 28, qty)] for n, qty in [(3, 166), (4, 24), (6, 36), (10, 26), (11, 36), (14, 48)]}
+    assert not any(i.code == "E114" for i in doc.issues)
 
 
 @pytest.fixture(scope="module")

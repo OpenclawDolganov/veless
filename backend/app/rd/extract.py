@@ -24,6 +24,9 @@ EDGE_TOL = 0.65
 BASELINE_TOL = 1.5
 EMBEDDED_TITLE = "спецификация на закладную деталь"
 COUPLER_TITLE = "спецификация на муфты"
+COLUMN_MARK = r"км\s*\d+(?:\.\d+)?[а-я]?"
+COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
+WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -189,6 +192,10 @@ def find_grid(title, horizontal, vertical, kind, words):
 
 def title_kind(line):
     s = clean(line).casefold()
+    if re.match(r"спецификация муфт\b", s):
+        return TableKind.spec_coupler
+    if COLUMN_SPEC.match(s) or WALL_SPEC.match(s):
+        return TableKind.spec_rebar
     for prefix, kind in (
         ("ведомость расхода стали на обрамление", TableKind.vrs_opening),
         ("ведомость расхода стали", TableKind.vrs),
@@ -308,6 +315,10 @@ def extract_spec(table, grid, words, lines):
     group = Group.none
     scope = None
     parent = None
+    column = COLUMN_SPEC.match(clean(table.title_raw))
+    wall = WALL_SPEC.match(clean(table.title_raw))
+    if column:
+        scope = canon_mark(column[1])
     if kind == TableKind.spec_anchor:
         parent = canon_mark(table.title_raw.split()[-1])
     if kind == TableKind.spec_assembly:
@@ -352,23 +363,35 @@ def extract_spec(table, grid, words, lines):
             qty_ix, unit_ix, total_ix = 3, 4, 5
         short_pos = canon_mark(pos)
         name = clean(name.replace("\n", " "))
-        if name in {g.value for g in Group if g} or "\u0332" in ("".join(raw_cells)):
-            found = next((g for g in Group if g and g.value.casefold() == name.casefold()), None)
+        group_name = name.rstrip(":").strip()
+        if group_name in {g.value for g in Group if g} or "\u0332" in ("".join(raw_cells)):
+            found = next((g for g in Group if g and g.value.casefold() == group_name.casefold()), None)
             if found is None:
                 return False
             group = found
             if short_pos:
                 scope = short_pos
             continue
-        if not short_pos or not name or not MARK.fullmatch(short_pos):
+        if (not short_pos and not designation and not any(raw_cells[4:])
+                and group == Group.none and (
+                    column and re.fullmatch(r"колонна\s+[кk]м?\s*\d+(?:\.\d+)?[а-я]?", name, re.I)
+                    or wall and re.fullmatch(r"стены\s+на отм\.?\s*[+-]?\d+[.,]\d+", name, re.I))):
+            continue  # Heading with number of elements, not a material row.
+        if not short_pos or not name or not (MARK.fullmatch(short_pos) or re.fullmatch(COLUMN_MARK, short_pos, re.I)):
             # Section totals are not positions.
-            if re.match(r"^(?:итого|всего|сборочные единицы)\b", name.casefold()):
+            if re.match(r"^(?:итого|всего|сборочные единицы)\b", name.casefold()) or (
+                    not short_pos and not designation and not name and not raw_cells[qty_ix]
+                    and re.fullmatch(r"(?:итого|всего)\s*:?", raw_cells[unit_ix], re.I)):
                 continue
             return False
 
         note = raw_cells[-1] if total_ix is not None or anchor else ""
         qty, mass_one = number(cells[qty_ix]), number(cells[unit_ix])
         mass_total = number(cells[total_ix]) if total_ix is not None else None
+        if kind == TableKind.spec_rebar and mass_total is None:
+            kg = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*кг", clean(note), re.I)
+            if kg:
+                mass_total = num(kg[1])
         if ((cells[qty_ix] and qty is None) or (cells[unit_ix] and mass_one is None)
                 or (kind not in (TableKind.spec_concrete, TableKind.spec_embedded)
                     and (qty is None or (total_ix is not None and cells[total_ix] and mass_total is None
