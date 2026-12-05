@@ -103,3 +103,10 @@ CREATE TABLE IF NOT EXISTS rd_upload (
     received INTEGER NOT NULL DEFAULT 0, revision_id INTEGER REFERENCES rd_revision(id),
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS rd_comparison (
+    revision_id INTEGER PRIMARY KEY REFERENCES rd_revision(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('queued','parsing','ready','failed')),
+    report_json TEXT,
+    failure TEXT
+);

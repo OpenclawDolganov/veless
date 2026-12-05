@@ -82,6 +82,29 @@ def test_reparse_review_is_atomic_and_preserves_checked_data(client, tmp_path):
     assert api.patch(f"items/{rows[0]['id']}", json={"note": "Ручная правка"}).status_code == 200
     assert api.post(f"{path}/reparse").status_code == 409
     assert api.get(f"sheets/{new_sheet}/items").json()["tables"][0]["rows"][0]["note"] == "Ручная правка"
+    assert api.post(f"sheets/{new_sheet}/accept").status_code == 200
+    assert api.post("documents", params={"compare": True},
+                    files={"file": (part.name, part.read_bytes())}).json()["revision_id"] == rid
+    assert api.get(path).json()["comparison"]["status"] == "queued"
+    run_worker()
+    result = api.get(path).json()
+    assert result["status"] == "review" and result["sheets_unaccepted"] == 0
+    comparison = result["comparison"]
+    assert comparison["status"] == "ready"
+    change, = comparison["report"]["changes"]
+    assert change["before"][0]["note"] == "Ручная правка"
+    assert change["after"][0]["note"] != "Ручная правка"
+    assert "errors" in comparison["report"]
+    assert api.post(f"{path}/commit").status_code == 200
+    content = part.read_bytes()
+    upload = api.post("uploads", json={"filename": part.name, "size": len(content)}).json()
+    chunk = api.put(f"uploads/{upload['upload_id']}", params={"offset": 0, "compare": True},
+                    files={"file": (part.name, content)})
+    assert chunk.json()["revision_id"] == rid and api.get(path).json()["comparison"]["status"] == "queued"
+    run_worker()
+    assert api.get(path).json()["status"] == "committed"
+    assert api.get(path).json()["comparison"]["status"] == "ready"
+    assert api.get(f"sheets/{new_sheet}/items").json()["tables"][0]["rows"][0]["note"] == "Ручная правка"
     with connection() as db:
         assert db.execute("SELECT count(*) FROM rd_revision").fetchone()[0] == 1
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

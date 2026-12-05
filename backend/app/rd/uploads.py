@@ -23,7 +23,7 @@ def safe_filename(filename):
     return name
 
 
-def enqueue(db, path, filename):
+def enqueue(db, path, filename, *, compare=False):
     with path.open("rb") as f:
         if b"%PDF-" not in f.read(1024):
             raise HTTPException(422, "Файл не является PDF.")
@@ -31,6 +31,12 @@ def enqueue(db, path, filename):
         digest = file_digest(f, "sha256").hexdigest()
     old = db.execute("SELECT id,status FROM rd_revision WHERE file_sha256=?", (digest,)).fetchone()
     if old:
+        if compare and old["status"] in ("review", "committed"):
+            db.execute("""
+                INSERT INTO rd_comparison(revision_id,status) VALUES (?,'queued')
+                ON CONFLICT(revision_id) DO UPDATE SET status='queued',report_json=NULL,failure=NULL
+                WHERE rd_comparison.status IN ('ready','failed')
+                """, (old["id"],))
         return {"revision_id": old["id"], "status": old["status"]}
     target = pdf_path(digest)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +48,7 @@ def enqueue(db, path, filename):
     return {"revision_id": rid, "status": "queued"}
 
 
-def direct_upload(file):
+def direct_upload(file, *, compare=False):
     filename = safe_filename(file.filename)
     if file.size is None or not 0 < file.size <= DIRECT_LIMIT:
         raise HTTPException(413, "Файлы больше 50 МБ загружаются частями.")
@@ -52,7 +58,7 @@ def direct_upload(file):
             copyfileobj(file.file, target, MIB)
             target.close()
             with connection(write=True) as db:
-                return enqueue(db, path, filename)
+                return enqueue(db, path, filename, compare=compare)
         finally:
             path.unlink(missing_ok=True)
 
@@ -75,7 +81,7 @@ def start_upload(actor, filename, size):
     return {"upload_id": token, "received": 0}
 
 
-def add_chunk(actor, token, offset, file):
+def add_chunk(actor, token, offset, file, *, compare=False):
     if file.size is None or not 0 < file.size <= CHUNK_LIMIT:
         raise HTTPException(413, "Максимальный размер части — 8 МБ.")
     with connection(write=True) as db:
@@ -96,7 +102,7 @@ def add_chunk(actor, token, offset, file):
             out.seek(received)
             copyfileobj(file.file, out, MIB)
         received += file.size
-        revision = enqueue(db, path, row["filename"]) if received == row["size"] else {}
+        revision = enqueue(db, path, row["filename"], compare=compare) if received == row["size"] else {}
         db.execute("UPDATE rd_upload SET received=?,revision_id=?,updated_at=CURRENT_TIMESTAMP WHERE token=?",
                    (received, revision.get("revision_id"), token))
     if revision:

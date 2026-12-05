@@ -14,8 +14,9 @@ from PIL import Image
 import pymupdf
 
 from .pipeline import parse_document
+from . import comparison
 from .extract import page_words, read_tables
-from .repository import clear_reparsed_data, connection, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
+from .repository import clear_reparsed_data, connection, dumps, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
 
 log = logging.getLogger(__name__)
 DPI = 150
@@ -102,6 +103,33 @@ def run_next():
     return True
 
 
+def run_comparison():
+    with connection(write=True) as db:
+        row = db.execute("""
+            SELECT r.id,r.filename,r.file_sha256 FROM rd_comparison c
+            JOIN rd_revision r ON r.id=c.revision_id WHERE c.status='queued' ORDER BY r.id LIMIT 1
+        """).fetchone()
+        if not row:
+            return False
+        db.execute("UPDATE rd_comparison SET status='parsing' WHERE revision_id=?", (row["id"],))
+    try:
+        source = pdf_path(row["file_sha256"])
+        with source.open("rb") as pdf:
+            if file_digest(pdf, "sha256").hexdigest() != row["file_sha256"]:
+                raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
+        doc = parse_document(source, filename=row["filename"], file_sha256=row["file_sha256"])
+        with connection(write=True) as db:
+            data = comparison.report(db, row["id"], doc)
+            db.execute("UPDATE rd_comparison SET status='ready',report_json=? WHERE revision_id=?",
+                       (dumps(data), row["id"]))
+    except Exception:
+        log.exception("Could not compare revision %s", row["id"])
+        with connection(write=True) as db:
+            db.execute("UPDATE rd_comparison SET status='failed',failure=? WHERE revision_id=?",
+                       ("Не удалось сравнить результаты разбора PDF.", row["id"]))
+    return True
+
+
 def backfill_sketches(revision_id):
     with connection() as db:
         record = revision(db, revision_id)
@@ -161,8 +189,10 @@ def main():
                            SET status=CASE WHEN failure IS NULL THEN 'queued' ELSE 'failed' END,
                                failure='Воркер прервался при разборе PDF.'
                            WHERE status='parsing'""")
+            db.execute("UPDATE rd_comparison SET status='failed',failure=? WHERE status='parsing'",
+                       ("Воркер прервался при сравнении PDF. Загрузите файл повторно.",))
         while True:
-            processed = run_next()
+            processed = run_next() or run_comparison()
             if args.once:
                 return
             if not processed:
