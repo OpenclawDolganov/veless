@@ -218,6 +218,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const [progress, setProgress] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pollVersion, setPollVersion] = useState(0);
   const revision = revisionId ? `${BASE}/revisions/${revisionId}` : null;
   const sheet = sheets.find((s) => s.id === sheetId);
   const reviewing = meta?.status === 'review';
@@ -259,7 +260,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     }
     poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [revision, loadList]);
+  }, [revision, loadList, pollVersion]);
 
   const loadReview = useCallback(async () => {
     const [pages, findings] = await Promise.all([get(`${revision}/sheets`), get(`${BASE}/issues`, { revision_id: revisionId })]);
@@ -367,6 +368,13 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       {ready && <div className="rd-actions">
         <span className={errors ? 'rd-pill rd-error' : 'rd-pill'}>Ошибки: {errors}</span>
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
+        {reviewing && <button disabled={busy} onClick={() => task(async () => {
+          await post(`${revision}/reparse`);
+          setSheets([]); setData(null); setIssues([]); setSheetId(null); setTableId(null); setFocus(null);
+          setEditing(null); setResolving(null); setDiff(null);
+          setMeta((old) => ({ ...old, status: 'queued', pages_done: 0, failure: null }));
+          setPollVersion((value) => value + 1);
+        })}>Повторить разбор</button>}
         {reviewing && <button className="rd-primary" disabled={busy || errors > 0 || meta.sheets_unaccepted > 0}
           title={errors ? 'Закройте ошибки перед публикацией' : meta.sheets_unaccepted ? 'Примите все листы' : undefined}
           onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
