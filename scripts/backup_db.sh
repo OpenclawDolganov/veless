@@ -10,7 +10,18 @@
 # =============================================================================
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# An explicit RD_DATA_DIR selects the live API queue even when .env specifies
+# an older location. Preserve the existing precedence for other settings.
+RD_BACKUP_OVERRIDE=${RD_DATA_DIR-}
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a || true
+[ -z "$RD_BACKUP_OVERRIDE" ] || RD_DATA_DIR=$RD_BACKUP_OVERRIDE
+# Scheduled backups on the systemd deployment use the same queue as the API.
+# With an ambiguous or unreadable active configuration, fail rather than back up
+# a different database. Non-systemd installations keep their existing defaults.
+if [ -z "$RD_BACKUP_OVERRIDE" ] && [ "$ROOT" = /opt/veles ] && command -v systemctl >/dev/null 2>&1; then
+  source "$ROOT/scripts/rd-deploy.sh"
+  RD_DATA_DIR=$(rd_api_dir /proc)
+fi
 BACKUPS_DIR="${BACKUPS_DIR:-$ROOT/backups}"
 RETENTION="${BACKUP_RETENTION_DAYS:-30}"
 TS="$(date +%Y%m%d-%H%M%S)"
