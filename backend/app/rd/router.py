@@ -52,7 +52,7 @@ def review(row):
 
 def item_context(db, item_id):
     return found(db.execute("""
-        SELECT i.*, s.revision_id,s.id AS sheet_id,r.status FROM rd_item i
+        SELECT i.*, t.kind, s.revision_id,s.id AS sheet_id,r.status FROM rd_item i
         JOIN rd_table t ON t.id=i.table_id JOIN rd_sheet s ON t.sheet_id=s.id
         JOIN rd_revision r ON s.revision_id=r.id WHERE i.id=?""", (item_id,)).fetchone(), "Позиция")
 
@@ -145,6 +145,15 @@ def render(sheet_id: int, path: DBPath, dpi: Annotated[int, Query(ge=150, le=150
     return FileResponse(image, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
 
 
+@router.get("/details/{detail_id}/image")
+def detail_image(detail_id: int, path: DBPath):
+    with rd.connection(path) as db:
+        row = found(db.execute("""SELECT s.webp FROM rd_detail_image d
+                                  JOIN rd_sketch_image s ON s.id=d.image_id WHERE d.detail_id=?""",
+                               (detail_id,)).fetchone(), "Эскиз")
+    return Response(row["webp"], media_type="image/webp", headers={"Cache-Control": "private, no-store"})
+
+
 EDITABLE = set(SpecRow.model_fields) - {"prov", "verified", "steel_class_raw"}
 
 
@@ -168,7 +177,7 @@ def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, ac
     with rd.connection(path, write=True) as db:
         row = item_context(db, item_id)
         review(row)
-        data = rd.unpack_item(row)
+        data = rd.unpack_item(row, row["kind"])
         prov = dict(data["prov"], source=Source.manual)
         item = edited(data, changes, prov)
         rd.save_item(db, row["table_id"], row["row_no"], item, item_id)
@@ -245,7 +254,7 @@ def update_schedule_row(db, table_id, row_id, payload, actor):
         values["pos"] = canon_mark(payload.pos)
         if not values["pos"]:
             raise HTTPException(422, "Укажите марку детали.")
-        row = DetailSketch(**values, prov=prov)
+        row = DetailSketch(**values, prov=prov, sketch_bbox=previous.get("sketch_bbox") if previous else None)
         cols = ("pos", "variant_idx")
     parameters = tuple(getattr(row, name) for name in cols) + (row.model_dump_json(),)
     fields = (*cols, "payload_json")

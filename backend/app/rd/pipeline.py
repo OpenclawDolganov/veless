@@ -78,7 +78,7 @@ def parse_document(path: Path, *, filename: str | None = None, file_sha256: str 
                                                 sheet, bbox=table.prov.bbox, kind=table.kind))
                     doc.sheets.append(sheet)
                     if render:
-                        render(page, index)
+                        render(page, index, sheet)
             if progress:
                 progress(index + 1, pdf.page_count)
     official = next((s.stamp for s in doc.sheets if s.sheet_no > 0), None)

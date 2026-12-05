@@ -1,15 +1,20 @@
 """Run as a separate process: python -m app.rd.worker."""
 import argparse
 import fcntl
+from io import BytesIO
+import json
 import logging
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 
 from PIL import Image
 import pymupdf
 
 from .pipeline import parse_document
-from .repository import connection, initialize, pdf_path, persist, preview_path, root
+from .extract import page_words, read_tables
+from .repository import connection, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
 
 log = logging.getLogger(__name__)
 DPI = 150
@@ -31,6 +36,17 @@ def cache_preview(page, index, digest):
         temp.unlink(missing_ok=True)
 
 
+def render_sketch(page, box):
+    clip = pymupdf.Rect(box) & page.rect
+    if clip.is_empty:
+        return None
+    scale = min(180 / 72, (1_000_000 / clip.get_area()) ** 0.5)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, colorspace=pymupdf.csRGB, alpha=False)
+    out = BytesIO()
+    Image.frombytes("RGB", (pix.width, pix.height), pix.samples).save(out, format="WEBP", lossless=True)
+    return out.getvalue()
+
+
 def run_next():
     with connection(write=True) as db:
         row = db.execute("SELECT * FROM rd_revision WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
@@ -43,11 +59,23 @@ def run_next():
         with connection(write=True) as db:
             db.execute("UPDATE rd_revision SET pages_done=?,pages=? WHERE id=?", (done, total, revision_id))
 
+    sketches = {}
+
+    def render(page, index, sheet):
+        cache_preview(page, index, digest)
+        boxes = {detail.sketch_bbox for table in sheet.tables for detail in table.details if detail.sketch_bbox}
+        for box in boxes:
+            if image := render_sketch(page, box):
+                path = Path(temp) / f"{len(sketches)}.webp"
+                path.write_bytes(image)
+                sketches[index, box] = path
+
     try:
-        doc = parse_document(pdf_path(digest), filename=row["filename"], file_sha256=digest,
-                             progress=progress, render=lambda page, index: cache_preview(page, index, digest))
-        with connection(write=True) as db:
-            persist(db, revision_id, doc)
+        with TemporaryDirectory(prefix="veles-sketches-") as temp:
+            doc = parse_document(pdf_path(digest), filename=row["filename"], file_sha256=digest,
+                                 progress=progress, render=render)
+            with connection(write=True) as db:
+                persist(db, revision_id, doc, sketches)
         log.info("Revision %s is ready for review", revision_id)
     except Exception as exc:
         log.exception("Could not process revision %s", revision_id)
@@ -57,14 +85,54 @@ def run_next():
     return True
 
 
+def backfill_sketches(revision_id):
+    with connection() as db:
+        record = revision(db, revision_id)
+        if not record or record["status"] not in ("review", "committed"):
+            raise ValueError("Нужна ревизия на проверке или опубликованная ревизия.")
+        candidates = db.execute("""
+            SELECT d.id,d.sheet_id,d.payload_json,s.page_index FROM rd_detail d
+            JOIN rd_sheet s ON s.id=d.sheet_id
+            LEFT JOIN rd_detail_image i ON i.detail_id=d.id
+            WHERE s.revision_id=? AND i.detail_id IS NULL ORDER BY s.page_index
+            """, (revision_id,)).fetchall()
+    pages = {}
+    for row in candidates:
+        bbox = json.loads(row["payload_json"])["prov"]["bbox"]
+        if bbox:
+            pages.setdefault(row["page_index"], []).append((row, tuple(bbox)))
+    added = 0
+    if not pages:
+        return added
+    with pymupdf.open(pdf_path(record["file_sha256"])) as pdf:
+        for index, rows in pages.items():
+            page = pdf[index]
+            words, lines, _ = page_words(page)
+            tables, _ = read_tables(page, words, lines, index)
+            boxes = {detail.prov.bbox: detail.sketch_bbox for table in tables for detail in table.details}
+            images = {box: render_sketch(page, box) for box in {boxes.get(bbox) for _, bbox in rows} if box}
+            with connection(write=True) as db:
+                for row, bbox in rows:
+                    box = boxes.get(bbox)
+                    if image := images.get(box):
+                        link_sketch(db, row["sheet_id"], row["id"], box, image)
+                        added += 1
+    return added
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--once", action="store_true", help="Process at most one queued revision")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Process at most one queued revision")
+    mode.add_argument("--backfill-sketches", type=int, metavar="REVISION_ID", help="Render sketches for an existing revision")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     initialize(root())
     with (root() / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.backfill_sketches is not None:
+            log.info("Linked %s sketch rows", backfill_sketches(args.backfill_sketches))
+            return
         # The lock also covers crash recovery and prevents competing PDF renders.
         with connection(write=True) as db:
             db.execute("""UPDATE rd_revision

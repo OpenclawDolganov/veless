@@ -522,6 +522,12 @@ def _active_album(db, aid):
 RD_IMPORT = "/work-places/albums/{aid}/rd-import"
 
 
+@router.get("/work-places/albums/{aid}/rd-sketches")
+def album_rd_sketches(aid: int, db: DbDep, user: AlbumEditor):
+    get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    return rd_album_import.album_sketches(db, aid)
+
+
 @router.get(RD_IMPORT)
 def album_rd_sources(aid: int, db: DbDep, user: AlbumEditor):
     album = _active_album(db, aid)

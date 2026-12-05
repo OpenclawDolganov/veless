@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
+import { RdSketchImage } from '../components/RdSketches';
 import './rdReview.css';
 
 const BASE = '/api/rd';
@@ -222,6 +223,17 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const reviewing = meta?.status === 'review';
   const ready = reviewing || meta?.status === 'committed';
   const table = data?.tables.find((t) => t.id === tableId) || data?.tables[0];
+  const sheetTables = data?.tables || [];
+  const tables = sheetTables.map((t) => {
+    const sameKind = sheetTables.filter((item) => item.kind === t.kind);
+    const name = sameKind.length > 1 ? `${KIND[t.kind]} ${sameKind.indexOf(t) + 1}` : KIND[t.kind];
+    const count = t.rows.length + t.vrs.length + t.details.length;
+    return { id: t.id, title: t.title_raw, label: `${name} · ${count} поз.` };
+  });
+
+  function selectTable(id) {
+    setTableId(id); setEditing(null); setFocus(null); setHovered(null);
+  }
 
   const albumId = album?.id;
   const loadList = useCallback(async () => {
@@ -300,6 +312,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     : ['vrs', 'vrs_opening'].includes(table?.kind) ? 'vrs' : null;
   const markKey = (r) => schedule ? `${schedule}-${r.id}` : r.id;
   const scheduleFocus = (row) => ({ id: markKey(row), bbox: row.prov.bbox });
+  const selectedSketch = table?.details.find((r) => r.has_image && focus?.id === markKey(r));
   const marks = table ? (schedule ? table[schedule] : table.rows)
     .filter((r) => r.prov.bbox).map((r) => ({ ...r, id: markKey(r) })) : [];
   async function saveChanges(changes) {
@@ -367,10 +380,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>
           {sheets.map((s) => <option key={s.id} value={s.id}>{sheetLabel(s)} · {s.title}{s.accepted ? ' ✓' : ''}</option>)}
         </select></label>
-        {!!data?.tables.length && <label>Таблица<select value={table?.id || ''} disabled={busy} onChange={(e) => {
-          setTableId(Number(e.target.value)); setEditing(null); setFocus(null);
-        }}>
-          {data.tables.map((t) => <option key={t.id} value={t.id}>{KIND[t.kind]} · {t.title_raw}</option>)}</select></label>}
+        {!!tables.length && <label>Таблица<select value={table?.id || ''} disabled={busy}
+          onChange={(e) => selectTable(Number(e.target.value))}>
+          {tables.map((t) => <option key={t.id} value={t.id}>{t.label} · {t.title}</option>)}</select></label>}
         {!!meta.related.length && <label>Сравнение<select value={diff?.base || ''} onChange={(e) => {
           const base = e.target.value;
           if (!base) setDiff(null);
@@ -378,6 +390,11 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         }}><option value="">Выберите ревизию</option>
           {meta.related.map((r) => <option key={r.id} value={r.id}>РЕВ {r.revision} · {r.filename}</option>)}</select></label>}
       </div>
+      {tables.length > 1 && <nav className="rd-actions" aria-label="Таблицы листа">
+        {tables.map((t) => <button key={t.id} type="button" title={t.title} disabled={busy}
+          className={t.id === table?.id ? 'rd-primary' : ''} aria-pressed={t.id === table?.id}
+          onClick={() => selectTable(t.id)}>{t.label}</button>)}
+      </nav>}
       {diff && <details className="rd-panel rd-diff" open>
         <summary>Изменения позиций: {diff.items.length}</summary>
         {diff.items.map((d) => {
@@ -437,7 +454,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
               <td>{r.variant_idx + 1}</td><td>{Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' · ')}{r.variable && ' · Неопределённо'}</td>
               {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button></td>}
             </tr>)}</tbody>
-          </table></div>}
+          </table>
+            {selectedSketch && <RdSketchImage id={selectedSketch.id} pos={selectedSketch.pos} />}
+          </div>}
           {table && !(table.rows.length || table.vrs.length || table.details.length) &&
             <p className="rd-empty">Нет извлечённых строк. Проверьте источник и замечания.</p>}
           {table && <div className="rd-table-footer">

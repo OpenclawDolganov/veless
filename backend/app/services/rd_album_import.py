@@ -87,6 +87,21 @@ def initialized_rd():
     return path
 
 
+def album_sketches(db, album_id):
+    publication = db.get(AlbumRdPublication, album_id)
+    if not publication:
+        return []
+    with rd.connection(initialized_rd()) as store:
+        return [dict(row) for row in store.execute("""
+            SELECT d.id, d.pos, d.variant_idx, s.sheet_no, s.title, r.revision
+            FROM rd_detail d JOIN rd_detail_image i ON i.detail_id=d.id
+            JOIN rd_sheet s ON s.id=d.sheet_id JOIN rd_revision r ON r.id=s.revision_id
+            JOIN rd_document doc ON doc.id=r.document_id
+            WHERE doc.cipher_norm=? AND r.file_sha256=? AND r.status='committed'
+            ORDER BY s.page_index, d.id
+            """, (publication.cipher_norm, publication.file_sha256))]
+
+
 def source_snapshot(revision_id):
     # The archive is immutable after review. No PDF extraction runs in this request.
     with rd.connection(initialized_rd()) as store:

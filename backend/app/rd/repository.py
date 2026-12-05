@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Provenance, Table
+from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Provenance, Source, Table, TableKind
 from .validate import document_issues
 
 SCHEMA = Path(__file__).with_name("db.sql")
@@ -75,7 +75,8 @@ def insert_issue(db, revision_id, issue, generated):
                                     issue.severity, issue.message, dumps(issue.payload), generated))
 
 
-def persist(db, revision_id, doc):
+def persist(db, revision_id, doc, sketches=None):
+    sketches = sketches or {}
     official = next(s.stamp for s in doc.sheets if s.sheet_no > 0)
     s = official.model_dump(mode="json")
     db.execute("""
@@ -101,9 +102,12 @@ def persist(db, revision_id, doc):
             db.executemany("""
                 INSERT INTO rd_vrs(sheet_id,table_id,scope,element_mark,diameter_mm,payload_json) VALUES(?,?,?,?,?,?)""",
                            ((sheet_id, table_id, r.scope, r.element_mark, r.diameter_mm, r.model_dump_json()) for r in table.vrs))
-            db.executemany("""
-                INSERT INTO rd_detail(sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?)""",
-                           ((sheet_id, table_id, r.pos, r.variant_idx, r.model_dump_json()) for r in table.details))
+            for detail in table.details:
+                detail_id = db.execute("""
+                    INSERT INTO rd_detail(sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?)""",
+                    (sheet_id, table_id, detail.pos, detail.variant_idx, detail.model_dump_json())).lastrowid
+                if image := sketches.get((sheet.page_index, detail.sketch_bbox)):
+                    link_sketch(db, sheet_id, detail_id, detail.sketch_bbox, image.read_bytes())
         db.executemany("INSERT INTO rd_placement(sheet_id,pos,payload_json) VALUES(?,?,?)",
                        ((sheet_id, r.pos, r.model_dump_json()) for r in sheet.placements))
         db.executemany("INSERT OR IGNORE INTO rd_link(revision_id,target_cipher_norm) VALUES(?,?)",
@@ -119,6 +123,15 @@ def revision(db, revision_id):
     return db.execute("""
         SELECT r.*, d.cipher_norm FROM rd_revision r LEFT JOIN rd_document d ON r.document_id=d.id
         WHERE r.id=?""", (revision_id,)).fetchone()
+
+
+def link_sketch(db, sheet_id, detail_id, bbox, image):
+    box = dumps(bbox)
+    db.execute("INSERT INTO rd_sketch_image(sheet_id,bbox,webp) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+               (sheet_id, box, image))
+    db.execute("""INSERT INTO rd_detail_image(detail_id,image_id)
+                  SELECT ?,id FROM rd_sketch_image WHERE sheet_id=? AND bbox=? ON CONFLICT DO NOTHING""",
+               (detail_id, sheet_id, box))
 
 
 def sheets(db, revision_id):
@@ -138,8 +151,12 @@ def unpack_issue(row):
     return result
 
 
-def unpack_item(row):
-    return {**json.loads(row["payload_json"]), "id": row["id"], "verified": bool(row["verified"])}
+def unpack_item(row, kind):
+    data = json.loads(row["payload_json"])
+    # Older parsers copied the concrete volume unit onto the quantity.
+    if kind == TableKind.spec_concrete and row["source"] == Source.rule and data["unit"] == "м³":
+        data["unit"] = "шт" if data["qty"] is not None else None
+    return {**data, "id": row["id"], "verified": bool(row["verified"])}
 
 
 def issues(db, revision_id, severity=None):
@@ -154,11 +171,14 @@ def sheet_tables(db, sheet_id):
     for table in db.execute("SELECT * FROM rd_table WHERE sheet_id=? ORDER BY ord", (sheet_id,)):
         output.append({
             **dict(table), "bbox": json.loads(table["bbox"]),
-            "rows": [unpack_item(row) for row in db.execute("SELECT * FROM rd_item WHERE table_id=? ORDER BY row_no", (table["id"],))],
+            "rows": [unpack_item(row, table["kind"]) for row in db.execute(
+                "SELECT * FROM rd_item WHERE table_id=? ORDER BY row_no", (table["id"],))],
             "vrs": [{**json.loads(row["payload_json"]), "id": row["id"]} for row in db.execute(
                 "SELECT id,payload_json FROM rd_vrs WHERE table_id=? ORDER BY id", (table["id"],))],
-            "details": [{**json.loads(row["payload_json"]), "id": row["id"]} for row in db.execute(
-                "SELECT id,payload_json FROM rd_detail WHERE table_id=? ORDER BY id", (table["id"],))],
+            "details": [{**json.loads(row["payload_json"]), "id": row["id"], "has_image": bool(row["has_image"])}
+                        for row in db.execute("""
+                SELECT d.id,d.payload_json,i.detail_id IS NOT NULL AS has_image FROM rd_detail d
+                LEFT JOIN rd_detail_image i ON i.detail_id=d.id WHERE d.table_id=? ORDER BY d.id""", (table["id"],))],
         })
     return output
 
