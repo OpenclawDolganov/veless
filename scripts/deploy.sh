@@ -16,8 +16,14 @@ echo "$PREV" > /root/veles-prev-commit.txt
 echo "локально: $(git rev-parse --short HEAD)  ->  origin: $(git rev-parse --short origin/$BRANCH)"
 git diff --stat HEAD "origin/$BRANCH" || true
 
+# Capture the queue used by the running API before installing new unit files.
+# This also preserves installations that still use backend/data/rd.
+source "$APP/scripts/rd-deploy.sh"
+RD_DIR=$(rd_api_dir /proc)
+echo "Очередь РД: $RD_DIR"
+
 echo "==> 1. Бэкап БД и .env"
-sudo -u veles bash "$APP/scripts/backup_db.sh"
+sudo -u veles env RD_DATA_DIR="$RD_DIR" bash "$APP/scripts/backup_db.sh"
 cp "$APP/.env" "/root/veles-env-$(date +%F-%H%M).bak"
 
 echo "==> 2. Pull"
@@ -45,15 +51,25 @@ if printf '%s\n' "$CHANGED" | grep -q '^deploy/nginx'; then
 fi
 
 echo "==> 6. Рестарт"
-install -d -o veles -g veles -m 0750 "$APP/data/rd"
+install -d -o veles -g veles -m 0750 "$RD_DIR"
 install -m 0644 "$APP/deploy/veles.service" /etc/systemd/system/veles.service
 install -m 0644 "$APP/deploy/veles-rd-worker.service" /etc/systemd/system/veles-rd-worker.service
+# Apply after older drop-ins, without deleting them or moving either database.
+rd_write_overrides /etc/systemd/system "$RD_DIR"
 systemctl daemon-reload
 systemctl enable veles-rd-worker
 systemctl restart veles veles-scheduler veles-rd-worker
 
 echo "==> 7. Проверка"
 systemctl is-active veles veles-scheduler veles-rd-worker
+# Check the running processes, not just their unit files. An additional drop-in
+# can override these values; fail deployment rather than report a false success.
+for i in 1 2 3; do
+  rd_verify_process veles "$RD_DIR" /proc
+  rd_verify_process veles-rd-worker "$RD_DIR" /proc
+  [ "$i" = 3 ] || sleep 1
+done
+echo "API и воркер используют очередь РД: $RD_DIR"
 for i in $(seq 1 40); do
   curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1 && break
   sleep 1
