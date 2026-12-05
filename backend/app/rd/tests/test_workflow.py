@@ -11,11 +11,11 @@ from PIL import Image
 import pymupdf
 import pytest
 
-from app.rd.repository import connection
+from app.rd.repository import connection, pdf_path
 from app.rd.router import router
 from app.security import current_user
 
-from test_golden import SAMPLE
+from test_golden import SAMPLE, VERTICAL_SAMPLE
 
 
 @pytest.fixture
@@ -29,6 +29,80 @@ def client(tmp_path, monkeypatch):
 
 def run_worker():
     subprocess.run([sys.executable, "-m", "app.rd.worker", "--once"], check=True, timeout=60)
+
+
+def test_reparse_review_is_atomic_and_preserves_checked_data(client, tmp_path):
+    api, app = client
+    part = tmp_path / VERTICAL_SAMPLE.name
+    with pymupdf.open(VERTICAL_SAMPLE) as original, pymupdf.open() as pdf:
+        pdf.insert_pdf(original, from_page=2, to_page=2)
+        pdf.save(part)
+    rid = api.post("documents", files={"file": (part.name, part.read_bytes())}).json()["revision_id"]
+    run_worker()
+    path = f"revisions/{rid}"
+    sheet_id = api.get(f"{path}/sheets").json()[0]["id"]
+    table = api.get(f"sheets/{sheet_id}/items").json()["tables"][0]
+    assert len(table["rows"]) == 15
+    # Simulate an incomplete parse with one old row and an open E114.
+    old_item = table["rows"][0]["id"]
+    with connection(write=True) as db:
+        db.execute("DELETE FROM rd_item WHERE table_id=? AND id<>?", (table["id"], old_item))
+        old_issue = db.execute("""INSERT INTO rd_issue(revision_id,sheet_no,code,severity,message,payload_json)
+                                 VALUES(?,2,'E114','error','Не разобрано','{}')""", (rid,)).lastrowid
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=44, effective_role="foreman")
+    assert api.post(f"{path}/reparse").status_code == 403
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
+    assert api.post(f"{path}/reparse").json()["status"] == "queued"
+    assert api.post(f"{path}/reparse").status_code == 409
+    # Failure keeps the existing result and allows another attempt.
+    digest = api.get(path).json()["file_sha256"]
+    saved = pdf_path(digest)
+    hidden = saved.with_suffix(".saved")
+    saved.rename(hidden)
+    try:
+        run_worker()
+    finally:
+        hidden.rename(saved)
+    failed = api.get(path).json()
+    assert (failed["status"], failed["pages_done"]) == ("review", 1)
+    assert "Предыдущий результат сохранён" in failed["failure"]
+    assert api.get(f"sheets/{sheet_id}/items").json()["tables"][0]["rows"] == [table["rows"][0]]
+    assert any(i["code"] == "E114" for i in api.get("issues", params={"revision_id": rid}).json())
+    assert api.post(f"{path}/reparse").status_code == 202
+    run_worker()
+    assert api.get(path).json()["status"] == "review"
+    new_sheet = api.get(f"{path}/sheets").json()[0]["id"]
+    rows = api.get(f"sheets/{new_sheet}/items").json()["tables"][0]["rows"]
+    assert len(rows) == 15 and sum(float(r["volume_m3"]) for r in rows) == pytest.approx(152.98)
+    assert api.post(f"sheets/{sheet_id}/accept").status_code == 404
+    assert api.patch(f"items/{old_item}", json={"note": "Старая вкладка"}).status_code == 404
+    assert api.post(f"issues/{old_issue}/resolve", json={"note": "Старая вкладка"}).status_code == 404
+    assert not any(i["code"] == "E114" for i in api.get("issues", params={"revision_id": rid}).json())
+    assert api.post("documents", files={"file": (part.name, part.read_bytes())}).json()["revision_id"] == rid
+    assert api.patch(f"items/{rows[0]['id']}", json={"note": "Ручная правка"}).status_code == 200
+    assert api.post(f"{path}/reparse").status_code == 409
+    assert api.get(f"sheets/{new_sheet}/items").json()["tables"][0]["rows"][0]["note"] == "Ручная правка"
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM rd_revision").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_interrupted_reparse_preserves_review(client):
+    api, _ = client
+    with VERTICAL_SAMPLE.open("rb") as pdf:
+        rid = api.post("documents", files={"file": (VERTICAL_SAMPLE.name, pdf)}).json()["revision_id"]
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_revision SET status='review' WHERE id=?", (rid,))
+    assert api.post(f"revisions/{rid}/reparse").status_code == 202
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_revision SET status='parsing' WHERE id=?", (rid,))
+    run_worker()
+    result = api.get(f"revisions/{rid}").json()
+    assert result["status"] == "review" and "Предыдущий результат сохранён" in result["failure"]
+    with connection(write=True) as db:
+        assert db.execute("SELECT count(*) FROM rd_reparse_job").fetchone()[0] == 0
+        db.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (rid,))
+    assert api.post(f"revisions/{rid}/reparse").status_code == 409
 
 
 @pytest.fixture

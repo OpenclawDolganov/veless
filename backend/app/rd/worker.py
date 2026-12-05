@@ -1,6 +1,7 @@
 """Run as a separate process: python -m app.rd.worker."""
 import argparse
 import fcntl
+from hashlib import file_digest
 from io import BytesIO
 import json
 import logging
@@ -14,7 +15,7 @@ import pymupdf
 
 from .pipeline import parse_document
 from .extract import page_words, read_tables
-from .repository import connection, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
+from .repository import clear_reparsed_data, connection, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
 
 log = logging.getLogger(__name__)
 DPI = 150
@@ -53,6 +54,7 @@ def run_next():
         if not row:
             return False
         revision_id, digest = row["id"], row["file_sha256"]
+        reparse = bool(db.execute("SELECT 1 FROM rd_reparse_job WHERE revision_id=?", (revision_id,)).fetchone())
         db.execute("UPDATE rd_revision SET status='parsing',pages_done=0 WHERE id=?", (revision_id,))
 
     def progress(done, total):
@@ -72,16 +74,31 @@ def run_next():
 
     try:
         with TemporaryDirectory(prefix="veles-sketches-") as temp:
-            doc = parse_document(pdf_path(digest), filename=row["filename"], file_sha256=digest,
+            source = pdf_path(digest)
+            if reparse:
+                with source.open("rb") as pdf:
+                    if file_digest(pdf, "sha256").hexdigest() != digest:
+                        raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
+            doc = parse_document(source, filename=row["filename"], file_sha256=digest,
                                  progress=progress, render=render)
             with connection(write=True) as db:
+                if reparse:
+                    clear_reparsed_data(db, revision_id)
                 persist(db, revision_id, doc, sketches)
+                if reparse:
+                    db.execute("DELETE FROM rd_reparse_job WHERE revision_id=?", (revision_id,))
         log.info("Revision %s is ready for review", revision_id)
     except Exception as exc:
         log.exception("Could not process revision %s", revision_id)
         failure = str(exc) if isinstance(exc, ValueError) else "Ошибка разбора PDF."
+        if reparse:
+            failure = f"Повторный разбор не удался. Предыдущий результат сохранён. {failure}"
         with connection(write=True) as db:
-            db.execute("UPDATE rd_revision SET status='failed',failure=? WHERE id=?", (failure, revision_id))
+            db.execute("UPDATE rd_revision SET status=?,failure=? WHERE id=?",
+                       ("review" if reparse else "failed", failure, revision_id))
+            if reparse:
+                db.execute("UPDATE rd_revision SET pages_done=coalesce(pages,0) WHERE id=?", (revision_id,))
+                db.execute("DELETE FROM rd_reparse_job WHERE revision_id=?", (revision_id,))
     return True
 
 
@@ -135,6 +152,11 @@ def main():
             return
         # The lock also covers crash recovery and prevents competing PDF renders.
         with connection(write=True) as db:
+            db.execute("""UPDATE rd_revision SET status='review', pages_done=coalesce(pages,0),
+                          failure='Воркер прервался при повторном разборе. Предыдущий результат сохранён.'
+                          WHERE status='parsing' AND id IN (SELECT revision_id FROM rd_reparse_job)""")
+            db.execute("""DELETE FROM rd_reparse_job WHERE revision_id IN
+                          (SELECT id FROM rd_revision WHERE status='review')""")
             db.execute("""UPDATE rd_revision
                            SET status=CASE WHEN failure IS NULL THEN 'queued' ELSE 'failed' END,
                                failure='Воркер прервался при разборе PDF.'

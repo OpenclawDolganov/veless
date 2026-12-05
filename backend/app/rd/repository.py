@@ -11,6 +11,7 @@ from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Prov
 from .validate import document_issues
 
 SCHEMA = Path(__file__).with_name("db.sql")
+REVIEW_ID_TABLES = ("rd_sheet", "rd_table", "rd_item", "rd_vrs", "rd_detail", "rd_issue")
 
 
 def root():
@@ -54,6 +55,24 @@ def preview_path(digest, index):
     return pdf_path(digest).with_suffix(f".{index}.webp")
 
 
+def next_review_id(db, table):
+    assert table in REVIEW_ID_TABLES
+    return db.execute(f"""SELECT max(
+        coalesce((SELECT max(id) FROM {table}),0),
+        coalesce((SELECT last_id FROM rd_id_floor WHERE table_name=?),0)
+    ) + 1""", (table,)).fetchone()[0]
+
+
+def clear_reparsed_data(db, revision_id):
+    # Preserve old ID ranges, so requests from a stale review cannot edit new rows.
+    db.executemany("""INSERT INTO rd_id_floor(table_name,last_id) VALUES (?,?)
+                   ON CONFLICT(table_name) DO UPDATE SET last_id=excluded.last_id""",
+                   ((table, next_review_id(db, table) - 1) for table in REVIEW_ID_TABLES))
+    db.execute("DELETE FROM rd_sheet WHERE revision_id=?", (revision_id,))
+    db.execute("DELETE FROM rd_issue WHERE revision_id=?", (revision_id,))
+    db.execute("DELETE FROM rd_link WHERE revision_id=?", (revision_id,))
+
+
 def save_item(db, table_id, row_no, row, item_id=None):
     values = (row.group, row.pos, row.diameter_mm, row.length_mm, row.element_mark, row.name,
               row.note, row.model_dump_json(), row.prov.source, row.verified)
@@ -63,15 +82,15 @@ def save_item(db, table_id, row_no, row, item_id=None):
                 payload_json=?,source=?,verified=? WHERE id=?""", (*values, item_id))
         return item_id
     return db.execute("""
-        INSERT INTO rd_item (table_id,row_no,grp,pos,diameter_mm,length_mm,element_mark,name,note,
-                             payload_json,source,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                      (table_id, row_no, *values)).lastrowid
+        INSERT INTO rd_item (id,table_id,row_no,grp,pos,diameter_mm,length_mm,element_mark,name,note,
+                             payload_json,source,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (next_review_id(db, "rd_item"), table_id, row_no, *values)).lastrowid
 
 
 def insert_issue(db, revision_id, issue, generated):
     db.execute("""
-        INSERT INTO rd_issue(revision_id,sheet_no,pos,code,severity,message,payload_json,generated)
-        VALUES(?,?,?,?,?,?,?,?)""", (revision_id, issue.sheet_no, issue.pos, issue.code,
+        INSERT INTO rd_issue(id,revision_id,sheet_no,pos,code,severity,message,payload_json,generated)
+        VALUES(?,?,?,?,?,?,?,?,?)""", (next_review_id(db, "rd_issue"), revision_id, issue.sheet_no, issue.pos, issue.code,
                                     issue.severity, issue.message, dumps(issue.payload), generated))
 
 
@@ -87,25 +106,28 @@ def persist(db, revision_id, doc, sketches=None):
     for sheet in doc.sheets:
         stamp = sheet.stamp
         sheet_id = db.execute("""
-            INSERT INTO rd_sheet(revision_id,sheet_no,page_index,width_pt,height_pt,title,format_label,stamp_json,notes_json)
-            VALUES(?,?,?,?,?,?,?,?,?)""", (revision_id, sheet.sheet_no, sheet.page_index,
+            INSERT INTO rd_sheet(id,revision_id,sheet_no,page_index,width_pt,height_pt,title,format_label,stamp_json,notes_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""", (next_review_id(db, "rd_sheet"), revision_id, sheet.sheet_no, sheet.page_index,
                                            sheet.width_pt, sheet.height_pt, stamp.title, stamp.format_label,
                                            stamp.model_dump_json(), dumps(sheet.notes))).lastrowid
         for n, table in enumerate(sheet.tables):
             table_id = db.execute("""
-                INSERT INTO rd_table(sheet_id,kind,title_raw,title_elevation,bbox,ord) VALUES(?,?,?,?,?,?)""",
-                                  (sheet_id, table.kind, table.title_raw,
+                INSERT INTO rd_table(id,sheet_id,kind,title_raw,title_elevation,bbox,ord) VALUES(?,?,?,?,?,?,?)""",
+                                  (next_review_id(db, "rd_table"), sheet_id, table.kind, table.title_raw,
                                    str(table.title_elevation) if table.title_elevation is not None else None,
                                    dumps(table.prov.bbox), n)).lastrowid
             for r, row in enumerate(table.rows, 1):
                 save_item(db, table_id, r, row)
-            db.executemany("""
-                INSERT INTO rd_vrs(sheet_id,table_id,scope,element_mark,diameter_mm,payload_json) VALUES(?,?,?,?,?,?)""",
-                           ((sheet_id, table_id, r.scope, r.element_mark, r.diameter_mm, r.model_dump_json()) for r in table.vrs))
+            for r in table.vrs:
+                db.execute("""
+                    INSERT INTO rd_vrs(id,sheet_id,table_id,scope,element_mark,diameter_mm,payload_json)
+                    VALUES(?,?,?,?,?,?,?)""", (next_review_id(db, "rd_vrs"), sheet_id, table_id, r.scope,
+                                             r.element_mark, r.diameter_mm, r.model_dump_json()))
             for detail in table.details:
                 detail_id = db.execute("""
-                    INSERT INTO rd_detail(sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?)""",
-                    (sheet_id, table_id, detail.pos, detail.variant_idx, detail.model_dump_json())).lastrowid
+                    INSERT INTO rd_detail(id,sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?,?)""",
+                    (next_review_id(db, "rd_detail"), sheet_id, table_id, detail.pos,
+                     detail.variant_idx, detail.model_dump_json())).lastrowid
                 if image := sketches.get((sheet.page_index, detail.sketch_bbox)):
                     link_sketch(db, sheet_id, detail_id, detail.sketch_bbox, image.read_bytes())
         db.executemany("INSERT INTO rd_placement(sheet_id,pos,payload_json) VALUES(?,?,?)",

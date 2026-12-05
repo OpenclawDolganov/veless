@@ -108,6 +108,32 @@ def get_revision(revision_id: int, path: DBPath):
         return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other}
 
 
+@router.post("/revisions/{revision_id}/reparse", status_code=202)
+def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        r = found(rd.revision(db, revision_id), "Ревизия")
+        review(r)
+        changed = db.execute("""
+            SELECT 1 FROM rd_audit WHERE revision_id=? AND action<>'request_reparse'
+            UNION ALL SELECT 1 FROM rd_sheet WHERE revision_id=? AND accepted=1
+            UNION ALL SELECT 1 FROM rd_issue WHERE revision_id=? AND resolved=1
+            UNION ALL SELECT 1 FROM rd_item i JOIN rd_table t ON t.id=i.table_id
+                JOIN rd_sheet s ON s.id=t.sheet_id
+                WHERE s.revision_id=? AND (i.verified=1 OR i.source<>'rule')
+            UNION ALL SELECT 1 FROM rd_vrs v JOIN rd_sheet s ON s.id=v.sheet_id
+                WHERE s.revision_id=? AND json_extract(v.payload_json,'$.prov.source')='manual'
+            UNION ALL SELECT 1 FROM rd_detail d JOIN rd_sheet s ON s.id=d.sheet_id
+                WHERE s.revision_id=? AND json_extract(d.payload_json,'$.prov.source')='manual'
+            LIMIT 1
+            """, (revision_id,) * 6).fetchone()
+        if changed:
+            raise HTTPException(409, "Повторный разбор недоступен: в ревизии есть правки или подтверждения.")
+        db.execute("INSERT INTO rd_reparse_job(revision_id,actor_id) VALUES (?,?)", (revision_id, actor.id))
+        db.execute("UPDATE rd_revision SET status='queued',pages_done=0,failure=NULL WHERE id=?", (revision_id,))
+        rd.audit(db, revision_id, actor.id, "request_reparse", revision_id)
+    return {"revision_id": revision_id, "status": "queued"}
+
+
 @router.get("/revisions/{revision_id}/sheets")
 def get_sheets(revision_id: int, path: DBPath):
     with rd.connection(path) as db:
@@ -259,10 +285,10 @@ def update_schedule_row(db, table_id, row_id, payload, actor):
     parameters = tuple(getattr(row, name) for name in cols) + (row.model_dump_json(),)
     fields = (*cols, "payload_json")
     if row_id is None:
-        placeholders = ",".join("?" for _ in range(len(fields) + 2))
+        placeholders = ",".join("?" for _ in range(len(fields) + 3))
         row_id = db.execute(
-            f"INSERT INTO {store}(sheet_id,table_id,{','.join(fields)}) VALUES({placeholders})",
-            (sheet["id"], table_id, *parameters),
+            f"INSERT INTO {store}(id,sheet_id,table_id,{','.join(fields)}) VALUES({placeholders})",
+            (rd.next_review_id(db, store), sheet["id"], table_id, *parameters),
         ).lastrowid
     else:
         assignments = ",".join(f"{name}=?" for name in fields)

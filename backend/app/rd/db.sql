@@ -14,6 +14,15 @@ CREATE TABLE IF NOT EXISTS rd_revision (
 );
 CREATE INDEX IF NOT EXISTS ix_rd_revision_queue ON rd_revision(status, id);
 CREATE INDEX IF NOT EXISTS ix_rd_revision_document ON rd_revision(document_id, id);
+CREATE TABLE IF NOT EXISTS rd_reparse_job (
+    revision_id INTEGER PRIMARY KEY REFERENCES rd_revision(id) ON DELETE CASCADE,
+    actor_id INTEGER NOT NULL,
+    requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rd_id_floor (
+    table_name TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rd_sheet (
     id INTEGER PRIMARY KEY, revision_id INTEGER NOT NULL REFERENCES rd_revision(id) ON DELETE CASCADE,
     sheet_no INTEGER NOT NULL, page_index INTEGER NOT NULL, width_pt REAL, height_pt REAL,
