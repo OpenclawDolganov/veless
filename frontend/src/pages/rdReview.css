@@ -68,6 +68,12 @@
 }
 .rd-album-body { padding: 0 13px 13px; }
 .rd-album-body p { margin: 10px 0; }
+.rd-work-sources { display: grid; gap: 6px; max-height: 26rem; overflow: auto; }
+.rd-work-sources details { border: 1px solid var(--border, #dbe3ed); border-radius: 6px; padding: 8px; min-width: 0; }
+.rd-work-sources summary { cursor: pointer; overflow-wrap: anywhere; }
+.rd-work-sources li button { margin: 2px 0; }
+.rd-work-sources .rd-actions { margin-top: 8px; flex-wrap: wrap; }
+.rd-work-sources select, .rd-work-sources input { max-width: 100%; min-width: 0; }
 .rd-album-body .rd-table-scroll { margin-top: 8px; }
 .rd-album-actions { margin: 10px 0; }
 .rd-album-actions input[type=checkbox] { vertical-align: middle; margin-right: 5px; }

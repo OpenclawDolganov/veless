@@ -565,6 +565,36 @@ def album_rd_sources(aid: int, db: DbDep, user: AlbumEditor):
     }
 
 
+class RdWorkIn(BaseModel):
+    table_id: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=255)
+    counts_in_summary: bool = False
+
+
+@router.get(RD_IMPORT + "/{revision_id}/work-options")
+def album_rd_work_options(aid: int, revision_id: int, db: DbDep, user: AlbumEditor):
+    album = _active_album(db, aid)
+    record, source = rd_album_import.source_snapshot(revision_id)
+    return rd_album_import.work_options(db, album, record, source)
+
+
+@router.post(RD_IMPORT + "/{revision_id}/work-types")
+def album_rd_create_work(aid: int, revision_id: int, body: RdWorkIn, request: Request, db: DbDep, user: AlbumEditor):
+    record, source = rd_album_import.source_snapshot(revision_id)
+    lock_catalog(db)
+    album = _active_album(db, aid)
+    work, created = rd_album_import.create_work(db, album, record, source, body.table_id, body.name,
+                                                counts_in_summary=body.counts_in_summary)
+    result = {"id": work.id, "name": work.name, "unit": work.unit.name, "created": created,
+              "is_concrete": work.is_concrete, "is_rebar": work.is_rebar}
+    if created:
+        write_audit(db, action="album_rd_work_type_create", user=user, request=request, entity="album",
+                    entity_id=aid, detail={"revision_id": revision_id, "table_id": body.table_id, **result},
+                    commit=False)
+    db.commit()
+    return result
+
+
 @router.post(RD_IMPORT + "/{revision_id}/preview")
 def album_rd_preview(aid: int, revision_id: int, options: rd_album_import.ImportOptions,
                      db: DbDep, user: AlbumEditor):

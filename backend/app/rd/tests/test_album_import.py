@@ -1,6 +1,7 @@
 """RD publication writes to the shared album plan, not a second catalog."""
 from collections import Counter
 from decimal import Decimal
+from datetime import date
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -14,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.models import (
     AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, DrawingAlbum,
-    ExcelHistoryBatch, ExcelHistoryRow, Material, Section, Site, Unit, WorkbookCatalogLink, WorkType,
+    ExcelHistoryBatch, ExcelHistoryRow, Material, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
@@ -23,8 +24,8 @@ from app.rd.schemas import DetailSketch
 from app.rd.worker import render_sketch
 from app.routers import work_places
 from app.security import current_user
-from app.services.concrete import concrete_view
-from app.services.rebar import rebar_view
+from app.services.concrete import concrete_fact_buckets, concrete_view
+from app.services.rebar import native_install_events, rebar_view
 from app.services.workbook_catalog import bind_rows
 
 from test_golden import SAMPLE
@@ -287,3 +288,90 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
             AlbumMaterialItem.construction_id == link.construction_id, AlbumMaterialItem.material_id == link.material_id))
         assert (item is None) == excel_first
         assert sum(r.volume for r in concrete_view(db)[0]) == pytest.approx(579.17)
+
+
+def test_assign_and_create_several_works_from_individual_specifications(env, parsed):
+    api, engine, role = env
+    doc = parsed.model_copy(deep=True)
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    revision = save_revision(doc, "committed")
+    legacy = {"concrete_work_id": 1}
+    initial = api.post(route(revision, "preview"), json=legacy).json()
+    assert api.post(route(revision, "apply"), json={**legacy, "token": initial["token"]}).status_code == 200
+
+    items = api.get(route(revision, "work-options")).json()
+    assert items["same_file"] and items["options"]["concrete_work_id"] == 1
+    couplers = [s for s in items["sources"] if s["kind"] == "spec_coupler"]
+    assert [(s["sheet_no"], Decimal(s["quantity"])) for s in couplers] == [(3, 78), (4, 98), (6, 1746)]
+    frame, = [s for s in items["sources"] if s["kind"] == "spec_assembly"]
+    assert (frame["sheet_no"], frame["unit"], Decimal(frame["quantity"])) == (3, "шт", 123)
+    assert all(s["quantity"] == "0" for s in items["sources"] if s["kind"] in ("spec_embedded", "spec_anchor"))
+    assert api.get(route(revision, "work-options", 2)).status_code == 409
+
+    create = route(revision, "work-types")
+    first = {"table_id": frame["id"], "name": "Изготовление каркасов"}
+    role.effective_role = "foreman"
+    assert api.post(create, json=first).status_code == 403
+    role.effective_role = "engineer"
+    fabrication = api.post(create, json=first).json()
+    assert fabrication["unit"] == "шт" and fabrication["created"]
+    reuse = api.post(create, json={**first, "name": "  изготовление  каркасов "}).json()
+    assert reuse["id"] == fabrication["id"] and not reuse["created"]
+    assert api.post(create, json={**first, "name": "Бетонирование"}).status_code == 409
+    install = api.post(create, json={**first, "name": "Монтаж каркасов"}).json()
+    fittings = api.post(create, json={"table_id": couplers[0]["id"], "name": "Установка муфт"}).json()
+
+    concrete, = [s for s in items["sources"] if s["kind"] == "spec_concrete"]
+    rebar = next(s for s in items["sources"] if s["kind"] == "spec_rebar")
+    concrete_work = api.post(create, json={"table_id": concrete["id"], "name": "Укладка бетона",
+                                           "counts_in_summary": True}).json()
+    assert concrete_work["is_concrete"] and not concrete_work["is_rebar"]
+    rebar_work = api.post(create, json={"table_id": rebar["id"], "name": "Монтаж стержней",
+                                        "counts_in_summary": True}).json()
+    assert rebar_work["is_rebar"] and not rebar_work["is_concrete"]
+    plain_work = api.post(create, json={"table_id": rebar["id"], "name": "Подготовка стержней"}).json()
+    assert not plain_work["is_rebar"]
+    assert api.post(create, json={"table_id": rebar["id"], "name": "Подготовка стержней",
+                                  "counts_in_summary": True}).status_code == 409
+    assert api.post(create, json={**first, "name": "Учёт каркаса", "counts_in_summary": True}).status_code == 422
+    available = api.get(route(revision, "work-options")).json()["works"]
+    assert next(w for w in available if w["id"] == concrete_work["id"])["is_concrete"]
+    assert next(w for w in available if w["id"] == rebar_work["id"])["is_rebar"]
+
+    invalid = api.post(route(revision, "preview"), json={"work_bindings": {frame["id"]: [1]}}).json()
+    assert not invalid["can_apply"] and invalid["issues"]
+    invalid = api.post(route(revision, "preview"), json={"work_bindings": {999999: [install["id"]]}}).json()
+    assert not invalid["can_apply"] and invalid["issues"]
+
+    opts = {**legacy, "work_bindings": {
+        frame["id"]: [fabrication["id"], install["id"], install["id"]],
+        couplers[0]["id"]: [fittings["id"]], couplers[1]["id"]: [fittings["id"]],
+    }}
+    preview = api.post(route(revision, "preview"), json=opts).json()
+    assert preview["can_apply"], preview["issues"]
+    expected = {"Изготовление каркасов": 123, "Монтаж каркасов": 123, "Установка муфт": 176}
+    works = {row["name"]: Decimal(row["quantity"]) for row in preview["rows"]
+             if row["kind"] == "works" and row["unit"] == "шт" and row["action"] == "create"}
+    assert works == expected  # The unassigned sheet 6 must not be included.
+    assert api.post(route(revision, "apply"), json={**opts, "token": preview["token"]}).status_code == 200
+    assert api.post(route(revision, "preview"), json=opts).json()["already_applied"]
+    saved = api.get(route(revision, "work-options")).json()
+    assert len(saved["options"]["work_bindings"][str(frame["id"])]) == 2
+    with Session(engine) as db:
+        rows = list(db.scalars(select(AlbumWorkItem).join(WorkType).where(
+            WorkType.id.in_([fabrication["id"], install["id"], fittings["id"]]))))
+        assert {row.work_type.name: row.planned_volume for row in rows} == expected
+        assert len(rows) == len(expected)
+        assert all(row.unit.name == "шт" and not row.work_type.is_rebar for row in rows)
+        assert db.scalar(select(func.count(AlbumWorkItem.id)).where(AlbumWorkItem.work_type_id == 1)) > 0
+        node = db.scalar(select(AlbumConstruction).where(AlbumConstruction.album_id == 1))
+        for work_id, volume in [(concrete_work["id"], 10), (rebar_work["id"], 100),
+                                (plain_work["id"], 200)]:
+            db.add(WorkFact(site_id=1, work_type_id=work_id, foreman_id=1, fact_date=date(2026, 1, 1),
+                            album_id=1, construction_id=node.id, volume=volume))
+        db.flush()
+        assert sum(row[-1] for row in concrete_fact_buckets(db)) == 10
+        assert sum(row[-2] for row in native_install_events(db)) == 100
