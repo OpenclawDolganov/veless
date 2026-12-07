@@ -16,9 +16,11 @@
 .rd-review button.rd-primary { background: #185b9e; color: #fff; border-color: #185b9e; }
 .rd-actions, .rd-zoom { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .rd-status { align-items: center; }
+.rd-publish-check { padding: 12px 15px; }
+.rd-publish-check p { margin: 5px 0 9px; color: var(--muted, #526076); }
 .rd-status small, .rd-panel-header small, .rd-issue small, .rd-table small { display: block; margin-top: 3px; font-size: .78rem; color: var(--muted, #526076); }
 .rd-selects { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .7fr); gap: 10px; }
-.rd-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.24fr); gap: 12px; align-items: start; }
+.rd-workspace { scroll-margin-top: 64px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.24fr); gap: 12px; align-items: start; }
 .rd-panel-header { padding: 11px 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--rd-border); }
 .rd-panel-header button, .rd-preview-footer button { font-size: .79rem; }
 .rd-pdf-scroll { overflow: auto; height: clamp(280px, 53vh, 760px); background: #dce3ec; }
