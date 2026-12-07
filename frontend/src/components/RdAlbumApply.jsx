@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { errText, get, post } from '../api';
 
+const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, work_bindings: {} };
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Снять старый план' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
@@ -9,24 +10,53 @@ const EXCLUDED = {
 };
 
 export default function RdAlbumApply({ album, revision, workTypes, onApplied }) {
-  const [options, setOptions] = useState({ concrete_work_id: '', rebar_work_id: '', replace_existing: false });
+  const [options, setOptions] = useState(INITIAL_OPTIONS);
+  const [data, setData] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [catalogNotice, setCatalogNotice] = useState('');
   const [preview, setPreview] = useState(null);
   const [tab, setTab] = useState('materials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const endpoint = `/api/work-places/albums/${album.id}/rd-import`;
+  const endpoint = `/api/work-places/albums/${album.id}/rd-import/${revision.id}`;
 
   useEffect(() => {
     let active = true;
-    get(endpoint).then(({ publication }) => {
-      if (active && publication) {
-        const { concrete_work_id, rebar_work_id } = publication.options;
-        setOptions({ concrete_work_id: concrete_work_id || '', rebar_work_id: rebar_work_id || '',
-          replace_existing: false });
-      }
-    }).catch(() => {});
+    get(`${endpoint}/work-options`).then((result) => {
+      if (!active) return;
+      setData(result);
+      const { concrete_work_id, rebar_work_id, work_bindings } = result.options;
+      setOptions({ ...INITIAL_OPTIONS, concrete_work_id: concrete_work_id || '', rebar_work_id: rebar_work_id || '',
+        work_bindings: result.same_file ? work_bindings || {} : {} });
+    }).catch((e) => { if (active) setError(errText(e)); });
     return () => { active = false; };
   }, [endpoint]);
+
+  function bind(tableId, id, remove = false) {
+    setOptions((current) => {
+      const ids = current.work_bindings[tableId] || [];
+      const next = remove ? ids.filter((workId) => workId !== id) : [...new Set([...ids, id])];
+      return { ...current, work_bindings: { ...current.work_bindings, [tableId]: next } };
+    });
+    setPreview(null);
+  }
+
+  async function createWork(source) {
+    setBusy(true); setError(''); setCatalogNotice('');
+    try {
+      const work = await post(`${endpoint}/work-types`, { table_id: source.id, name: draft.name, counts_in_summary: draft.counts_in_summary });
+      setData((current) => ({ ...current, works: [...current.works.filter((w) => w.id !== work.id), work],
+        sources: current.sources.map((entry) => entry.unit === source.unit
+          ? { ...entry, work_ids: [...new Set([...entry.work_ids, work.id])] } : entry) }));
+      bind(source.id, work.id);
+      setDraft(null);
+      setCatalogNotice(work.created ? `В справочник добавлен вид работ «${work.name}».` : `Выбран вид работ «${work.name}» из справочника.`);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function change(key, value) {
     setOptions((current) => ({ ...current, [key]: value }));
@@ -37,13 +67,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
     setBusy(true); setError('');
     const values = { ...options, concrete_work_id: options.concrete_work_id || null, rebar_work_id: options.rebar_work_id || null };
     try {
-      const path = `${endpoint}/${revision.id}`;
       if (apply) {
-        const result = await post(`${path}/apply`, { ...values, token: preview.token });
+        const result = await post(`${endpoint}/apply`, { ...values, token: preview.token });
         onApplied?.(result);
       } else {
-        const result = await post(`${path}/preview`, values);
+        const result = await post(`${endpoint}/preview`, values);
         setPreview(result);
+        if (Object.values(values.work_bindings).some((ids) => ids.length)) setTab('works');
       }
     } catch (e) {
       setError(errText(e));
@@ -62,20 +92,71 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
     </header>
     <div className="rd-album-body">
       <p>Арматура переносится во вкладку «Материалы» и в свод арматуры. Вид работы нужен только для заполнения вкладки «Работы».</p>
-      <div className="rd-fields">
-        {[['concrete', 'Бетон'], ['rebar', 'Арматура']].map(([kind, title]) =>
-          <label key={kind}>{title}: вид работы
-            <select value={options[`${kind}_work_id`]} disabled={busy} onChange={(e) => change(`${kind}_work_id`, e.target.value)}>
-              <option value="">Не добавлять работу</option>
-              {workTypes.filter((work) => work[`is_${kind}`] && !work.is_shop).map((work) =>
-                <option key={work.id} value={work.id}>{work.name}</option>)}
-            </select>
-          </label>)}
-      </div>
+      {data && <>
+        <p>Добавьте нужные виды работ к каждой спецификации. Один и тот же объём можно назначить
+          отдельным работам, например изготовлению и монтажу.</p>
+        <div className="rd-work-sources">
+          {data.sources.map((source) => {
+            const selected = options.work_bindings[source.id] || [];
+            const candidates = data.works.filter((work) => source.work_ids.includes(work.id) && !selected.includes(work.id));
+            const label = `Лист ${source.sheet_no} · ${source.title || source.label}`;
+            return <details key={source.id}>
+              <summary>{label} · {Number(source.quantity) > 0 ? rowText(source.quantity, source.unit) : 'нет подтверждённого количества'}
+                {selected.length > 0 && ` · работ: ${selected.length}`}</summary>
+              {Number(source.quantity) > 0 ? <>
+                {selected.length > 0 && <ul>{selected.map((id) => {
+                  const work = data.works.find((item) => item.id === id);
+                  const name = work?.name || `Вид работ №${id} недоступен`;
+                  return <li key={id}>{name}{work?.is_concrete ? ' · факт в своде бетона' : work?.is_rebar ? ' · факт в своде арматуры' : ''} <button type="button" disabled={busy}
+                    aria-label={`Убрать назначение: ${name}`} onClick={() => bind(source.id, id, true)}>Убрать</button></li>;
+                })}</ul>}
+                <div className="rd-actions">
+                  <select aria-label={`Добавить вид работ: ${label}`} value="" disabled={busy || !candidates.length}
+                    onChange={(event) => { if (event.target.value) bind(source.id, Number(event.target.value)); }}>
+                    <option value="">{candidates.length ? 'Выбрать вид работ' : 'Нет доступных видов работ'}</option>
+                    {candidates.map((work) => <option key={work.id} value={work.id}>{work.name} · {work.unit}{work.is_concrete ? ' · свод бетона' : work.is_rebar ? ' · свод арматуры' : ''}</option>)}
+                  </select>
+                  <button type="button" disabled={busy} onClick={() => setDraft({ id: source.id, name: '', counts_in_summary: false })}>Создать вид работ</button>
+                </div>
+                {draft?.id === source.id && <div className="rd-actions">
+                  <input aria-label="Название нового вида работ" placeholder="Название нового вида работ" value={draft.name}
+                    maxLength={255} disabled={busy} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+                  <span>{source.unit}</span>
+                  {(source.kind === 'spec_concrete' || source.kind === 'spec_rebar') && <label>
+                    <input type="checkbox" disabled={busy} checked={draft.counts_in_summary}
+                      onChange={(event) => setDraft({ ...draft, counts_in_summary: event.target.checked })} />
+                    {source.kind === 'spec_concrete' ? 'Учитывать факт в своде бетона' : 'Учитывать факт монтажа в своде арматуры'}
+                  </label>}
+                  {source.kind === 'spec_rebar' && draft.counts_in_summary &&
+                    <small>Для учёта монтажа привяжите работу к конструкции.</small>}
+                  <button type="button" disabled={busy || !draft.name.trim()} onClick={() => createWork(source)}>Добавить в справочник</button>
+                  <button type="button" disabled={busy} onClick={() => setDraft(null)}>Отмена</button>
+                </div>}
+              </> : <p>Для работы нужно количество готового изделия. Состав изделия, ВРС и эскизы не создают объём работ.</p>}
+            </details>;
+          })}
+        </div>
+        {(data.options.concrete_work_id || data.options.rebar_work_id) && <div className="rd-fields">
+          {[['concrete', 'Бетон'], ['rebar', 'Арматура']].filter(([kind]) => data.options[`${kind}_work_id`])
+            .map(([kind, title]) => <label key={kind}>{title}: прежнее назначение ко всем спецификациям
+              <select value={options[`${kind}_work_id`]} disabled={busy} onChange={(e) => change(`${kind}_work_id`, e.target.value)}>
+                <option value="">Снять общее назначение</option>
+                {workTypes.filter((work) => work[`is_${kind}`] && !work.is_shop).map((work) =>
+                  <option key={work.id} value={work.id}>{work.name}</option>)}
+                {!workTypes.some((work) => work.id === +data.options[`${kind}_work_id`]) &&
+                  <option value={data.options[`${kind}_work_id`]}>{data.works.find(
+                    (work) => work.id === +data.options[`${kind}_work_id`])?.name || 'Ранее выбранный вид работ'}</option>}
+              </select>
+            </label>)}
+        </div>}
+        {!data.same_file && Object.keys(data.options.work_bindings || {}).length > 0 &&
+          <p>Это другая ревизия. Выберите виды работ для её спецификаций и сверьте изменения в предпросмотре.</p>}
+      </>}
+      {catalogNotice && <p role="status">{catalogNotice}</p>}
       <div className="rd-actions rd-album-actions">
         <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
           onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
-        <button type="button" disabled={busy} onClick={() => run(false)}>Проверить перенос</button>
+        <button type="button" disabled={busy || !data} onClick={() => run(false)}>Проверить перенос</button>
       </div>
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
