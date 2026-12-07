@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { errText, get, post } from '../api';
+import { hasWorkAssignment } from './rdWorkAssignments';
 
 const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, work_bindings: {} };
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Снять старый план' };
@@ -9,10 +10,11 @@ const EXCLUDED = {
   missing_amount: 'нет количества', missing_material: 'не определён материал',
 };
 
-export default function RdAlbumApply({ album, revision, workTypes, onApplied }) {
+export default function RdAlbumApply({ album, revision, workTypes, onApplied, prioritizeUnassigned = false }) {
   const [options, setOptions] = useState(INITIAL_OPTIONS);
   const [data, setData] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [manualDrafts, setManualDrafts] = useState({});
   const [catalogNotice, setCatalogNotice] = useState('');
   const [preview, setPreview] = useState(null);
   const [tab, setTab] = useState('materials');
@@ -26,6 +28,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
       if (!active) return;
       setData(result);
       const { concrete_work_id, rebar_work_id, work_bindings } = result.options;
+      setManualDrafts(result.same_file ? result.options.manual_quantities || {} : {});
       setOptions({ ...INITIAL_OPTIONS, concrete_work_id: concrete_work_id || '', rebar_work_id: rebar_work_id || '',
         work_bindings: result.same_file ? work_bindings || {} : {} });
     }).catch((e) => { if (active) setError(errText(e)); });
@@ -41,10 +44,29 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
     setPreview(null);
   }
 
+  function changeManual(tableId, field, value) {
+    setManualDrafts((current) => ({ ...current, [tableId]: { ...current[tableId], [field]: value } }));
+    setPreview(null);
+  }
+
+  const manualValid = (value, source) => {
+    const qty = Number(String(value?.quantity ?? '').replace(',', '.'));
+    return Number.isFinite(qty) && qty > 0 && qty <= 1_000_000_000 &&
+      (source?.unit === 'шт' ? Number.isSafeInteger(qty) : /^\d+(?:[.,]\d{1,3})?$/.test(String(value?.quantity))) &&
+      !!value?.reason?.trim();
+  };
+  const manualValues = () => Object.fromEntries(Object.entries(manualDrafts)
+    .filter(([id, value]) => manualValid(value, data?.sources.find((source) => source.id === Number(id))))
+    .map(([id, value]) => [id, { quantity: String(value.quantity).replace(',', '.'), reason: value.reason.trim() }]));
+  const unfinishedManual = Object.entries(manualDrafts).some(([id, value]) =>
+    !manualValid(value, data?.sources.find((source) => source.id === Number(id))));
+
   async function createWork(source) {
     setBusy(true); setError(''); setCatalogNotice('');
     try {
-      const work = await post(`${endpoint}/work-types`, { table_id: source.id, name: draft.name, counts_in_summary: draft.counts_in_summary });
+      const work = await post(`${endpoint}/work-types`, { table_id: source.id, name: draft.name, counts_in_summary: draft.counts_in_summary,
+        manual_quantity: manualValid(manualDrafts[source.id], source)
+          ? manualValues()[source.id] : null });
       setData((current) => ({ ...current, works: [...current.works.filter((w) => w.id !== work.id), work],
         sources: current.sources.map((entry) => entry.unit === source.unit
           ? { ...entry, work_ids: [...new Set([...entry.work_ids, work.id])] } : entry) }));
@@ -65,7 +87,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
 
   async function run(apply) {
     setBusy(true); setError('');
-    const values = { ...options, concrete_work_id: options.concrete_work_id || null, rebar_work_id: options.rebar_work_id || null };
+    const values = { ...options, concrete_work_id: options.concrete_work_id || null,
+      rebar_work_id: options.rebar_work_id || null, manual_quantities: manualValues() };
     try {
       if (apply) {
         const result = await post(`${endpoint}/apply`, { ...values, token: preview.token });
@@ -84,6 +107,12 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
   const rowText = (value, unit) => value == null ? '—' : `${Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} ${unit || ''}`;
   const rows = preview?.rows.filter((row) => row.kind === tab) || [];
   const rebar = (preview?.rows || []).filter((row) => row.kind === 'materials' && row.steel);
+  const unassigned = (data?.sources || []).filter((source) => !hasWorkAssignment(source, options));
+  const savedOptions = { ...data?.options, work_bindings: data?.same_file ? data.options.work_bindings || {} : {} };
+  const orderedSources = prioritizeUnassigned
+    ? [...(data?.sources || [])].sort((a, b) =>
+      Number(hasWorkAssignment(a, savedOptions)) - Number(hasWorkAssignment(b, savedOptions)))
+    : data?.sources || [];
   const rebarWrites = rebar.filter((row) => row.action === 'create' || row.action === 'update').length;
   return <section className="rd-panel rd-album" aria-label="Заполнение вкладок альбома">
     <header className="rd-panel-header">
@@ -95,15 +124,46 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
       {data && <>
         <p>Добавьте нужные виды работ к каждой спецификации. Один и тот же объём можно назначить
           отдельным работам, например изготовлению и монтажу.</p>
+        {prioritizeUnassigned && <p role="status">
+          Спецификаций без назначенного вида работ: {unassigned.length} из {data.sources.length}.
+          {unassigned.length > 0 && ' При открытии списка такие спецификации показаны первыми.'}
+        </p>}
         <div className="rd-work-sources">
-          {data.sources.map((source) => {
+          {orderedSources.map((source) => {
             const selected = options.work_bindings[source.id] || [];
+            const manual = manualDrafts[source.id];
+            const ready = Number(source.quantity) > 0 || manualValid(manual, source);
+            const amount = Number(source.quantity) > 0 ? source.quantity : manualValid(manual, source) ? manual.quantity : null;
             const candidates = data.works.filter((work) => source.work_ids.includes(work.id) && !selected.includes(work.id));
             const label = `Лист ${source.sheet_no} · ${source.title || source.label}`;
             return <details key={source.id}>
-              <summary>{label} · {Number(source.quantity) > 0 ? rowText(source.quantity, source.unit) : 'нет подтверждённого количества'}
-                {selected.length > 0 && ` · работ: ${selected.length}`}</summary>
-              {Number(source.quantity) > 0 ? <>
+              <summary>{label} · {amount != null ? `${rowText(amount, source.unit)}${manualValid(manual, source) ? ' · ручной ввод' : ''}` : 'нет подтверждённого количества'}
+                {selected.length > 0 && ` · работ: ${selected.length}`}
+                {prioritizeUnassigned && !hasWorkAssignment(source, options) && ' · вид работ не назначен'}</summary>
+              {source.manual_allowed && <>
+                <p>Укажите объём работ по этой спецификации и источник данных.
+                  Ввод используется для работ; материалы и состав изделия не пересчитываются.</p>
+                <div className="rd-actions">
+                  <label>Объём работ, {source.unit}
+                    <input type="number" min={source.unit === 'шт' ? '1' : '0.001'} max="1000000000"
+                      step={source.unit === 'шт' ? '1' : '0.001'} disabled={busy}
+                      value={manual?.quantity ?? ''} onChange={(event) => changeManual(source.id, 'quantity', event.target.value)} />
+                  </label>
+                  <label>Источник или основание
+                    <input type="text" maxLength={300} disabled={busy} value={manual?.reason ?? ''}
+                      onChange={(event) => changeManual(source.id, 'reason', event.target.value)}
+                      placeholder="Например: уточнённый чертёж" />
+                  </label>
+                  {manual && <button type="button" disabled={busy} onClick={() => {
+                    setManualDrafts((current) => { const next = { ...current }; delete next[source.id]; return next; });
+                    setOptions((current) => { const next = { ...current.work_bindings }; delete next[source.id];
+                      return { ...current, work_bindings: next }; });
+                    setPreview(null);
+                  }}>Убрать ручной ввод и назначенные работы</button>}
+                </div>
+                {manual && !manualValid(manual, source) && <p>Укажите положительный объём и основание. Для штук допустимы только целые значения.</p>}
+              </>}
+              {ready ? <>
                 {selected.length > 0 && <ul>{selected.map((id) => {
                   const work = data.works.find((item) => item.id === id);
                   const name = work?.name || `Вид работ №${id} недоступен`;
@@ -132,7 +192,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
                   <button type="button" disabled={busy || !draft.name.trim()} onClick={() => createWork(source)}>Добавить в справочник</button>
                   <button type="button" disabled={busy} onClick={() => setDraft(null)}>Отмена</button>
                 </div>}
-              </> : <p>Для работы нужно количество готового изделия. Состав изделия, ВРС и эскизы не создают объём работ.</p>}
+              </> : !source.manual_allowed && <p>Для работы нужно подтверждённое количество. Состав изделия, ВРС и эскизы не создают объём работ.</p>}
             </details>;
           })}
         </div>
@@ -156,7 +216,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
       <div className="rd-actions rd-album-actions">
         <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
           onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
-        <button type="button" disabled={busy || !data} onClick={() => run(false)}>Проверить перенос</button>
+        <button type="button" disabled={busy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
       </div>
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
@@ -177,7 +237,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
           <tbody>{rows.map((r, i) => <tr key={i}>
             <td>{r.name}</td><td>{r.scope || 'Без привязки'}</td>
             <td>{tab === 'constructions' ? r.before || '—' : rowText(r.before?.quantity, r.unit)}</td>
-            <td>{rowText(r.quantity, r.unit)}</td>
+            <td>{rowText(r.quantity, r.unit)}{r.note && r.note.includes('Ручной ввод:') && <small>{r.note}</small>}</td>
             <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}</td>
           </tr>)}</tbody>
         </table></div>}

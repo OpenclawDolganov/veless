@@ -8,7 +8,7 @@ from math import isfinite
 import re
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, PositiveInt
+from pydantic import BaseModel, Field, PositiveInt, field_validator
 from sqlalchemy import select
 
 from ..models import (
@@ -42,10 +42,24 @@ NUMBERED_SECTION = re.compile(r"секция\s+(\d+)", re.I)
 CODE_TAIL = re.compile(r"(КЖ-\d+(?:\.\d+)?)(?:-РД)?$")
 
 
+class ManualQuantity(BaseModel):
+    quantity: Decimal = Field(gt=0, le=1_000_000_000, max_digits=13, decimal_places=3, allow_inf_nan=False)
+    reason: str = Field(min_length=1, max_length=300)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Укажите источник количества")
+        return value
+
+
 class ImportOptions(BaseModel):
     concrete_work_id: int | None = Field(default=None, gt=0)
     rebar_work_id: int | None = Field(default=None, gt=0)
     replace_existing: bool = False
+    manual_quantities: dict[PositiveInt, ManualQuantity] | None = Field(default=None, max_length=2000)
     work_bindings: dict[PositiveInt, Annotated[list[PositiveInt], Field(max_length=30)]] | None = Field(
         default=None, max_length=2000,
     )
@@ -361,6 +375,17 @@ def work_sources(record, source, proposals, construction):
     return entries
 
 
+def add_manual_quantities(specs, manual):
+    for table_id, value in manual.items():
+        entry = specs.get(table_id)
+        if not entry or entry["parts"]:
+            raise HTTPException(422, "Ручной объём доступен только для спецификации без подтверждённого объёма.")
+        if entry["family"] == "count" and value.quantity != value.quantity.to_integral_value():
+            raise HTTPException(422, "Количество в штуках должно быть целым.")
+        entry["parts"].append(("", f"manual:{table_id}", value.quantity))
+        entry["manual"] = value
+
+
 def work_factor(work, family, *, legacy=False):
     if not work or not work.is_active or work.is_shop or not work.unit or not work.unit.is_active:
         return None
@@ -405,6 +430,7 @@ def work_options(db, album, record, source):
     return {
         "sources": [{k: v for k, v in entry.items() if k not in ("family", "adapter", "parts")} | {
             "quantity": str(sum(part[2] for part in entry["parts"])),
+            "manual_allowed": not entry["parts"],
             "work_ids": [ref.id for ref in refs if work_factor(ref, entry["family"])],
         } for entry in entries.values()],
         "works": [{"id": ref.id, "name": ref.name, "unit": ref.unit.name,
@@ -416,10 +442,13 @@ def work_options(db, album, record, source):
     }
 
 
-def create_work(db, album, record, source, table_id, name, counts_in_summary=False):
+def create_work(db, album, record, source, table_id, name, counts_in_summary=False, manual_quantity=None):
     validate_target(db, album, record)
     construction, proposals, _ = source_rows(source)
-    entry = work_sources(record, source, proposals, construction).get(table_id)
+    specs = work_sources(record, source, proposals, construction)
+    if manual_quantity:
+        add_manual_quantities(specs, {table_id: manual_quantity})
+    entry = specs.get(table_id)
     if not entry or not entry["parts"]:
         raise HTTPException(422, "В спецификации нет подтверждённого количества для работы")
     if counts_in_summary and entry["family"] not in ("concrete", "rebar"):
@@ -458,19 +487,36 @@ def normalized_bindings(options, publication, record):
     return {int(k): sorted(set(v)) for k, v in bindings.items() if v}
 
 
+def normalized_manual(options, publication, record):
+    if options.manual_quantities is not None:
+        return options.manual_quantities
+    saved = publication.options.get("manual_quantities", {}) if (
+        publication and publication.file_sha256 == record["file_sha256"]) else {}
+    return {int(k): ManualQuantity.model_validate(value) for k, value in saved.items()}
+
+
+def manual_json(manual):
+    return {str(k): value.model_dump(mode="json") for k, value in sorted(manual.items())}
+
+
 def prepare(db, album, record, source, options):
     publication = validate_target(db, album, record)
     same_mapping = publication and all(publication.options.get(k) == getattr(options, k)
                                        for k in ("concrete_work_id", "rebar_work_id"))
     bindings = normalized_bindings(options, publication, record)
+    manual = normalized_manual(options, publication, record)
+    construction, proposals, excluded = source_rows(source)
+    specs = work_sources(record, source, proposals, construction)
+    add_manual_quantities(specs, manual)
+    if any(not bindings.get(table_id) for table_id in manual):
+        raise HTTPException(422, "Выберите вид работ для введённого количества.")
     if (same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
+            and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.file_sha256 == record["file_sha256"]
             and (not options.replace_existing or publication.options.get("replace_existing"))):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
 
-    construction, proposals, excluded = source_rows(source)
-    specs = work_sources(record, source, proposals, construction)
     nodes = defaultdict(list)
     for node in db.scalars(select(AlbumConstruction).where(AlbumConstruction.album_id == album.id)):
         nodes[scope_key(node.designation)].append(node)
@@ -529,7 +575,11 @@ def prepare(db, album, record, source, options):
         elif current is None:
             action = "create"
         elif abs(Decimal(old_state["quantity"]) - amount) < Decimal("0.0000001") and old_state["active"]:
-            reason, action = "Такой план уже сохранён", "skip"
+            if (note and "Ручной ввод:" in note and note != old_state["note"]
+                    and managed.get((kind, current.id)) == digest(old_state)):
+                action = "update"
+            else:
+                reason, action = "Такой план уже сохранён", "skip"
         elif (managed.get((kind, current.id)) == digest(old_state) or options.replace_existing):
             action = "update"
         else:
@@ -644,8 +694,20 @@ def prepare(db, album, record, source, options):
 
     for entry in specs.values():
         family, table_id = entry["family"], entry["id"]
+        if entry.get("manual") and family in ("concrete", "rebar"):
+            has_book_plan = any(row.stream == family + "_plan" and row.details.get("plan") is not None
+                                for _, row in book)
+            has_external_plan = any(
+                managed.get((WORKS if isinstance(item, AlbumWorkItem) else MATERIALS, item.id))
+                != digest(before(item, WORKS if isinstance(item, AlbumWorkItem) else MATERIALS))
+                for item, _ in specialty_plans[family]
+            )
+            if has_book_plan or has_external_plan or (original_concrete if family == "concrete" else original_rebar):
+                issues.append(f"Лист {entry['sheet_no']}: в альбоме уже есть план {family == 'concrete' and 'бетона' or 'арматуры'}; "
+                              "нельзя сопоставить его с ручным объёмом без привязки к конструкции.")
+                continue
         explicit = set(bindings.get(table_id, []))
-        inherited = legacy.get(family) if entry["adapter"] == "material" else None
+        inherited = legacy.get(family) if entry["adapter"] == "material" and not entry.get("manual") else None
         for work_id in sorted(explicit | ({inherited} if inherited else set())):
             ref = db.get(WorkType, work_id)
             factor = work_factor(ref, family, legacy=work_id not in explicit)
@@ -654,13 +716,17 @@ def prepare(db, album, record, source, options):
                     issues.append(f"Лист {entry['sheet_no']}: выбранный вид работ не подходит к единице «{entry['unit']}».")
                 continue
             for scope, row_id, amount in entry["parts"]:
-                if entry["adapter"] == "material" and row_id not in allowed_material_rows:
+                if entry["adapter"] == "material" and not entry.get("manual") and row_id not in allowed_material_rows:
                     continue
                 # The same operation and construction can be supplied by several tables.
                 key = (work_id, scope)
                 target = work_totals.setdefault(key, {"scope": scope, "name": ref.name, "unit": entry["unit"],
                     "steel": None, "notes": set(), "source_ids": [], "amount": Decimal(0), "factor": factor,
                     "ref": ref})
+                if entry.get("manual"):
+                    target["notes"].add(
+                        f"Ручной ввод: лист {entry['sheet_no']}, {entry['manual'].quantity} {entry['unit']}. "
+                        f"Основание: {entry['manual'].reason}")
                 if row_id not in target["source_ids"]:
                     target["amount"] += amount
                     target["source_ids"].append(row_id)
@@ -690,7 +756,8 @@ def prepare(db, album, record, source, options):
         "already_applied": False, "rows": rows, "excluded": excluded, "issues": issues,
         "counts": counts, "can_apply": bool(rows) and not issues,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
-                         record["file_sha256"], options.model_dump() | {"work_bindings": bindings},
+                         record["file_sha256"], options.model_dump() | {
+                             "work_bindings": bindings, "manual_quantities": manual_json(manual)},
                          rows, issues, publication.file_sha256 if publication else None]),
     }
 
@@ -698,6 +765,7 @@ def prepare(db, album, record, source, options):
 def apply(db, album, record, options, preview):
     publication = db.get(AlbumRdPublication, album.id)
     bindings = normalized_bindings(options, publication, record)
+    manual = normalized_manual(options, publication, record)
     managed = {(p["kind"], p["id"]): p["hash"] for p in publication.managed} if publication else {}
     scopes, refs, units = {}, {}, {}
     for row in preview["rows"]:
@@ -770,6 +838,7 @@ def apply(db, album, record, options, preview):
         db.add(publication)
     publication.file_sha256 = record["file_sha256"]
     publication.revision = record["revision"]
-    publication.options = options.model_dump(mode="json") | {"work_bindings": {str(k): v for k, v in bindings.items()}}
+    publication.options = options.model_dump(mode="json") | {
+        "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()

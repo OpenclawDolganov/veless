@@ -24,6 +24,7 @@ from ..models import (
     AlbumConstructionMember,
     AlbumMaterialItem,
     AlbumProgressLayout,
+    AlbumRdPublication,
     AlbumWorkItem,
     ConcreteStructure,
     DrawingAlbum,
@@ -597,6 +598,7 @@ class RdWorkIn(BaseModel):
     table_id: int = Field(gt=0)
     name: str = Field(min_length=1, max_length=255)
     counts_in_summary: bool = False
+    manual_quantity: rd_album_import.ManualQuantity | None = None
 
 
 @router.get(RD_IMPORT + "/{revision_id}/work-options")
@@ -612,7 +614,7 @@ def album_rd_create_work(aid: int, revision_id: int, body: RdWorkIn, request: Re
     lock_catalog(db)
     album = _active_album(db, aid)
     work, created = rd_album_import.create_work(db, album, record, source, body.table_id, body.name,
-                                                counts_in_summary=body.counts_in_summary)
+                                                counts_in_summary=body.counts_in_summary, manual_quantity=body.manual_quantity)
     result = {"id": work.id, "name": work.name, "unit": work.unit.name, "created": created,
               "is_concrete": work.is_concrete, "is_rebar": work.is_rebar}
     if created:
@@ -643,10 +645,15 @@ def album_rd_apply(aid: int, revision_id: int, body: rd_album_import.ConfirmImpo
         return {"already_applied": True, "counts": {}}
     if not preview["can_apply"] or preview["token"] != body.token:
         raise HTTPException(409, "План изменился. Сформируйте предпросмотр ещё раз")
+    prior = db.get(AlbumRdPublication, aid)
+    previous_manual = prior.options.get("manual_quantities", {}) if prior else {}
     rd_album_import.apply(db, album, record, options, preview)
     write_audit(db, action="album_rd_import", user=user, request=request, entity="album", entity_id=aid,
                 detail={"cipher": record["cipher_norm"], "revision": record["revision"],
                         "file_sha256": record["file_sha256"], "counts": preview["counts"],
+                        "manual_quantities_before": previous_manual,
+                        "manual_quantities_after": rd_album_import.manual_json(
+                            rd_album_import.normalized_manual(options, db.get(AlbumRdPublication, aid), record)),
                         "changes": [r for r in preview["rows"] if r["action"] != "skip"]}, commit=False)
     db.commit()
     return {"already_applied": False, "counts": preview["counts"]}

@@ -13,6 +13,7 @@ import {
 
 import AlbumImport from '../components/AlbumImport';
 import RdReview from './RdReview';
+import RdProgressWorks from '../components/RdProgressWorks';
 import RdAlbumSketches from '../components/RdSketches';
 import RdAlbumComments from '../components/RdAlbumComments';
 import AlbumProgressSettings from '../components/AlbumProgressSettings';
@@ -36,7 +37,7 @@ const historyBalance = (value, unit) => value < 0
 const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overlap']
   ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
-function MaterialHistory({ stats, compact = false, progress, onSettings }) {
+function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks }) {
   if (!stats && compact) return null;
   const history = stats || {};
   const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
@@ -52,7 +53,10 @@ function MaterialHistory({ stats, compact = false, progress, onSettings }) {
   };
   const historyKeys = { excel: '', overlap: '_overlap', web: '_web', total: '_total', unplanned: '_without_plan' };
   return <Card title="Прогресс по альбому"
-    right={onSettings && <Btn sm onClick={onSettings}>Настроить столбцы</Btn>}
+    right={(onSettings || onAddRdWorks) && <div className="btn-row">
+      {onAddRdWorks && <Btn sm onClick={onAddRdWorks}>Добавить работы из РД</Btn>}
+      {onSettings && <Btn sm onClick={onSettings}>Настроить столбцы</Btn>}
+    </div>}
     subtitle="Своды бетона и арматуры учитывают импорт Excel и пересечения с веб-фактами. Строки ведомости работ показывают план и веб-факт отдельно.">
     <Table compact rows={[...materials, ...(progress?.work_rows || [])]} empty="План и факт по альбому ещё не внесены"
       columns={(progress?.columns || []).map(({ source, title }) => ({
@@ -353,7 +357,8 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         <Btn sm onClick={() => setTab('rd')}>Открыть импорт РД</Btn>
       </Notice>}
       <MaterialHistory stats={d.excel_history} progress={d.progress}
-        onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined} />
+        onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
+        onAddRdWorks={canEdit && d.is_active ? () => setTab((current) => current === 'rd-works' ? 'works' : 'rd-works') : undefined} />
       <div className="spread" style={{ alignItems: 'center', marginBottom: 6 }}>
         <div className="btn-row">
           <Btn kind={tab === 'works' ? 'primary' : 'ghost'} onClick={() => setTab('works')}>Работы</Btn>
@@ -378,7 +383,16 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
           <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
         </div>}
       </div>
-      {tab === 'rd' && canEdit && d.is_active
+      {tab === 'rd-works' && canEdit && d.is_active
+        ? <RdProgressWorks key={albumId} album={d} workTypes={workTypes.data?.items || []}
+          onClose={() => setTab('works')} onReview={() => setTab('rd')} onApplied={({ counts, already_applied }) => {
+            toast(already_applied ? 'Ревизия уже сохранена в альбоме'
+              : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
+            setTab('works');
+            load();
+            workTypes.reload();
+          }} />
+        : tab === 'rd' && canEdit && d.is_active
         ? <RdReview album={d} workTypes={workTypes.data?.items || []} onApplied={({ counts, already_applied }) => {
           toast(already_applied ? 'Ревизия уже сохранена в альбоме'
             : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
