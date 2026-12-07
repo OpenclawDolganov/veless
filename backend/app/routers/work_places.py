@@ -460,7 +460,7 @@ def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
         .where(WorkFact.album_id == it.album_id,
                WorkFact.work_type_id == it.work_type_id,
                WorkFact.construction_id == it.construction_id)) or 0), 2)
-    planned = round(float(it.planned_volume or 0), 2)
+    planned = float(it.planned_volume or 0)
     return {
         "id": it.id, "album_id": it.album_id, "work_type_id": it.work_type_id,
         "construction_id": it.construction_id, "construction": album_constructions.brief(it.construction),
@@ -946,6 +946,7 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
                     admin=Depends(require_roles(*EDIT_REF_ROLES))):
     lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
+    _active_album(db, it.album_id)
     target = payload.construction_id if "construction_id" in payload.model_fields_set else it.construction_id
     album_constructions.resolve(db, target, it.album_id)
     if payload.work_type_id != it.work_type_id or target != it.construction_id:

@@ -60,6 +60,7 @@ def display_unit(unit):
 def work_rows(db, aid, works):
     """Use album plans and web facts, without attributing workbook totals to new works."""
     rows = {}
+    editable_ids = defaultdict(list)
     for row in works:
         if row.get("work_type_id") is None or row.get("planned_volume") is None or not row.get("is_active"):
             continue
@@ -67,6 +68,8 @@ def work_rows(db, aid, works):
         key = row["work_type_id"], unit
         group = rows.setdefault(key, {"name": row["work_type"], "unit": unit, "plan": 0})
         group["plan"] += row["planned_volume"]
+        if not row.get("read_only"):
+            editable_ids[key].append(row["id"])
 
     web = defaultdict(float)
     q = (select(WorkType.id, WorkType.name, Unit.name, func.sum(WorkFact.volume))
@@ -84,7 +87,7 @@ def work_rows(db, aid, works):
          "plan": round(row["plan"], 3) if row["plan"] is not None else None,
          "web": round(web[wid, unit], 3), "total": round(web[wid, unit], 3),
          "balance": round(row["plan"] - web[wid, unit], 3) if row["plan"] is not None else None,
-         "web_only": True}
+         "web_only": True, "editable_item_ids": editable_ids[wid, unit]}
         for (wid, unit), row in sorted(rows.items(), key=lambda item: (
             item[1]["name"] or "", item[0][0], item[0][1] or ""))
     ]
