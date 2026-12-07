@@ -53,13 +53,15 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
 
   const rowText = (value, unit) => value == null ? '—' : `${Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} ${unit || ''}`;
   const rows = preview?.rows.filter((row) => row.kind === tab) || [];
+  const rebar = (preview?.rows || []).filter((row) => row.kind === 'materials' && row.steel);
+  const rebarWrites = rebar.filter((row) => row.action === 'create' || row.action === 'update').length;
   return <section className="rd-panel rd-album" aria-label="Заполнение вкладок альбома">
     <header className="rd-panel-header">
       <div><strong>Сохранение в альбом {album.code}</strong>
         <small>Конструкции и материалы попадут в общие справочники и план этого альбома.</small></div>
     </header>
     <div className="rd-album-body">
-      <p>Если нужно заполнить вкладку «Работы», укажите, к какому виду работ отнести проектное количество.</p>
+      <p>Арматура переносится во вкладку «Материалы» и в свод арматуры. Вид работы нужен только для заполнения вкладки «Работы».</p>
       <div className="rd-fields">
         {[['concrete', 'Бетон'], ['rebar', 'Арматура']].map(([kind, title]) =>
           <label key={kind}>{title}: вид работы
@@ -78,6 +80,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied }) 
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
       {preview && !preview.already_applied && <>
+        {!!rebar.length && <p role="status">Арматура: к добавлению или обновлению — {rebarWrites},
+          без изменений — {rebar.length - rebarWrites}. Причины указаны во вкладке «Материалы» предпросмотра.</p>}
         <p>Добавить: {preview.counts.create || 0} · Обновить: {preview.counts.update || 0} · Оставить: {preview.counts.skip || 0}
           {preview.counts.remove > 0 && ` · Снять прежний план: ${preview.counts.remove}`}</p>
         {!!Object.keys(preview.excluded).length && <p className="muted">В план не войдут: {Object.entries(preview.excluded)

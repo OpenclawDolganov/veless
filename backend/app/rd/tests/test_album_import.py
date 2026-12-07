@@ -267,6 +267,7 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
 
     if excel_first:
         add_excel_plan()
+    assert api.get("/api/work-places/albums/1").json()["rebar_positions"] == 0
     opts = {"concrete_work_id": 1, "replace_existing": True}
     preview = api.post(route(revision, "preview"), json=opts).json()
     same = [r for r in preview["rows"] if r["kind"] == "materials" and r["scope"] == "Бм1.1" and r["name"].startswith("Бетон ")]
@@ -274,6 +275,8 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
     if excel_first:
         assert same[0]["action"] == "skip" and "Excel" in same[0]["reason"]
     assert api.post(route(revision, "apply"), json=dict(opts, token=preview["token"])).status_code == 200
+    album = api.get("/api/work-places/albums/1").json()
+    assert album["rebar_positions"] > 0 and album["rebar_planned"] > 0
     if not excel_first:
         add_excel_plan()
     with Session(engine) as db:
