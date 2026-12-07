@@ -323,6 +323,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   }
 
   function selectSheet(id, resetFocus = true) {
+    setError('');
     if (sheetId !== id) { setData(null); setTableId(null); setEditing(null); setHovered(null); setSheetId(id); }
     if (resetFocus) setFocus(null);
   }
@@ -359,6 +360,11 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     });
   }
   const errors = meta?.issue_counts.error || 0;
+  const unaccepted = sheets.filter((s) => !s.accepted);
+  function openPendingSheet(id) {
+    selectSheet(id);
+    document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' });
+  }
   const activeIssues = issues.filter((f) => !severity || f.severity === severity);
   const totals = table?.rows.length ? table.rows.reduce((total, r) =>
     total + Number(table.kind === 'spec_concrete' ? r.volume_m3 : r.mass_total_kg), 0) : null;
@@ -415,13 +421,22 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
     </div>}
+    {reviewing && meta.sheets_unaccepted > 0 && <section className="rd-panel rd-publish-check" aria-label="Готовность к публикации">
+      <strong>Осталось принять листов: {meta.sheets_unaccepted}</strong>
+      <p>Откройте и примите каждый оставшийся лист, включая титульные страницы и листы без таблиц.
+        Ошибки разбора публикацию не блокируют.</p>
+      {!!unaccepted.length && <div className="rd-actions">
+        {unaccepted.map((s) => <button type="button" key={s.id} disabled={busy}
+          title={s.title || undefined} onClick={() => openPendingSheet(s.id)}>{sheetLabel(s)}</button>)}
+      </div>}
+    </section>}
     <ComparisonReport comparison={meta?.comparison} />
     {album && meta?.status === 'committed' && <RdAlbumApply key={meta.id}
       album={album} revision={meta} workTypes={workTypes} onApplied={onApplied} />}
     {ready && <>
       <div className="rd-selects">
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>
-          {sheets.map((s) => <option key={s.id} value={s.id}>{sheetLabel(s)} · {s.title}{s.accepted ? ' ✓' : ''}</option>)}
+          {sheets.map((s) => <option key={s.id} value={s.id}>{sheetLabel(s)} · {s.title}{s.accepted ? ' ✓' : reviewing ? ' · не принят' : ''}</option>)}
         </select></label>
         {!!tables.length && <label>Таблица<select value={table?.id || ''} disabled={busy}
           onChange={(e) => selectTable(Number(e.target.value))}>
