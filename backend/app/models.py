@@ -1444,6 +1444,8 @@ class ExcelHistoryRow(Base):
     record_date: Mapped[datetime | None] = mapped_column(Date)
     amount: Mapped[float] = mapped_column(Float)
     details: Mapped[dict] = mapped_column(JSON)
+    original_values: Mapped[dict | None] = mapped_column(JSON)
+    is_excluded: Mapped[bool | None] = mapped_column(Boolean)
     catalog: Mapped["WorkbookCatalogLink | None"] = relationship(lazy="joined", passive_deletes=True)
 
 

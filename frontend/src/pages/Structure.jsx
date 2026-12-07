@@ -13,6 +13,7 @@ import {
 } from '../components/ui';
 
 import AlbumImport from '../components/AlbumImport';
+import { AlbumExcelHistory } from './ExcelHistory';
 import RdReview from './RdReview';
 import RdProgressWorks from '../components/RdProgressWorks';
 import RdAlbumSketches from '../components/RdSketches';
@@ -38,7 +39,7 @@ const historyBalance = (value, unit) => value < 0
 const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overlap']
   ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
-function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks, onEditWork }) {
+function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks, onEditWork, onRemoveWork, onOpenHistory }) {
   if (!stats && compact) return null;
   const history = stats || {};
   const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
@@ -48,15 +49,19 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
       {plan && <> · проект {historyPlan(history, plan, unit)} · остаток: {albumHistoryBalance(history, id, unit)}</>}
     </React.Fragment>)}</span>;
   const render = {
-    name: (r) => <>{r.name}{r.web_only && <div className="tiny muted">Ведомость работ · веб-факт</div>}</>,
+    name: (r) => <>{r.name}{r.web_only && <div className="tiny muted">
+      {r.has_excel_plan ? 'План из Excel' : r.plan == null ? 'Только веб-факт' : 'Ведомость работ · веб-факт'}
+      {r.has_excel_plan && r.editable_item_ids?.length > 0 && ' + ведомость работ'}
+    </div>}</>,
     plan: (r) => r.web_only ? historyAmount(r.plan, r.unit) : historyPlan(history, r.plan, r.unit),
     balance: (r) => r.web_only ? historyBalance(r.balance, r.unit) : albumHistoryBalance(history, r.id, r.unit),
   };
   const historyKeys = { excel: '', overlap: '_overlap', web: '_web', total: '_total', unplanned: '_without_plan' };
   return <Card title="Прогресс по альбому"
-    right={(onSettings || onAddRdWorks) && <div className="btn-row">
+    right={(onSettings || onAddRdWorks || onOpenHistory) && <div className="btn-row">
       {onAddRdWorks && <Btn sm onClick={onAddRdWorks}>Добавить работы из РД</Btn>}
       {onSettings && <Btn sm onClick={onSettings}>Настроить столбцы</Btn>}
+      {onOpenHistory && <Btn sm onClick={onOpenHistory}>Строки Excel</Btn>}
     </div>}
     subtitle="Своды бетона и арматуры учитывают импорт Excel и пересечения с веб-фактами. Строки ведомости работ показывают план и веб-факт отдельно.">
     <Table compact rows={[...materials, ...(progress?.work_rows || [])]} empty="План и факт по альбому ещё не внесены"
@@ -65,7 +70,10 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
           historyAmount(r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
       })), ...(onEditWork ? [{
         key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
-          ? <Btn sm aria-label={`Изменить план: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
+          ? <span className="btn-row">
+            <Btn sm aria-label={`Изменить план: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
+            <Btn sm kind="ghost" aria-label={`Удалить план: ${r.name}`} onClick={() => onRemoveWork(r)}>Удалить план</Btn>
+          </span>
           : null,
       }] : [])]} />
   </Card>;
@@ -308,6 +316,7 @@ function AlbumContent({ albumId }) {
   const [showWorkDetails, setShowWorkDetails] = useState(false);
   const [itemForm, setItemForm] = useState(null);
   const [progressWork, setProgressWork] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [materialForm, setMaterialForm] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [openRdWorks, setOpenRdWorks] = useState(false);
@@ -334,6 +343,15 @@ function AlbumContent({ albumId }) {
   const openImport = () => {
     setOpenRd(true);
     requestAnimationFrame(() => document.getElementById('album-rd')?.scrollIntoView({ block: 'start' }));
+  };
+
+  const removeProgressWork = (r) => {
+    const ids = r.editable_item_ids;
+    const message = `Удалить план «${r.name}» из этого альбома? Позиций: ${ids.length}.\n`
+      + 'Фактические объёмы и данные Excel сохранятся.';
+    if (window.confirm(message)) {
+      mutate(() => post(`/api/work-places/albums/${albumId}/boq/remove`, { item_ids: ids }), 'План удалён из альбома');
+    }
   };
 
   const materialRows = d.materials || [];
@@ -398,9 +416,15 @@ function AlbumContent({ albumId }) {
       <section id="album-progress" aria-label="Прогресс по альбому">
         <MaterialHistory stats={d.excel_history} progress={d.progress}
           onEditWork={canEdit && d.is_active ? editProgressWork : undefined}
+          onOpenHistory={canEdit && d.is_active ? () => setHistoryOpen(true) : undefined}
+          onRemoveWork={canEdit && d.is_active ? removeProgressWork : undefined}
           onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
           onAddRdWorks={canEdit && d.is_active ? () => setOpenRdWorks(true) : undefined} />
       </section>
+      {historyOpen && canEdit && <section className="card" aria-label="Строки Excel">
+        <div className="spread"><h2>Строки Excel по альбому</h2><Btn sm onClick={() => setHistoryOpen(false)}>Свернуть</Btn></div>
+        <AlbumExcelHistory albumId={albumId} siteId={d.site_id} onChange={load} />
+      </section>}
       {openRdWorks && canEdit && d.is_active &&
         <RdProgressWorks key={albumId} album={d} workTypes={workTypes.data?.items || []}
           onClose={() => setOpenRdWorks(false)} onReview={() => { setOpenRdWorks(false); openImport(); }}

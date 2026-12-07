@@ -1359,7 +1359,7 @@ def construction_rebar(rid: int, cid: int, db: DbDep, user=Depends(current_user)
         WorkbookCatalogLink, WorkbookCatalogLink.position_id == RebarPosition.id
     ).join(ExcelHistoryRow, ExcelHistoryRow.id == WorkbookCatalogLink.row_id).where(
         WorkbookCatalogLink.construction_id == cid, ExcelHistoryRow.album_id == album.id,
-        ExcelHistoryRow.stream == "rebar_plan", RebarPosition.album_id == album.id,
+        ExcelHistoryRow.is_excluded.is_not(True), ExcelHistoryRow.stream == "rebar_plan", RebarPosition.album_id == album.id,
         RebarPosition.is_active.is_(True)).distinct().order_by(RebarPosition.position_no, RebarPosition.id)))
     scope_ids = [cid, *db.scalars(select(AlbumConstructionMember.group_id).where(
         AlbumConstructionMember.member_id == cid))]
