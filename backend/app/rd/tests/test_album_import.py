@@ -449,6 +449,7 @@ def test_album_progress_layout_permissions_and_fact_without_plan(env):
         db.commit()
     base = api.get(path).json()["progress"]
     assert base["work_rows"][0]["web"] == 4
+    assert base["work_rows"][0]["editable_item_ids"] == []
     assert base["work_rows"][0]["plan"] is None and base["work_rows"][0]["balance"] is None
     custom = {"columns": [{"source": "web", "title": "Факт на площадке"},
                           {"source": "name", "title": "Операция"}]}
@@ -464,6 +465,39 @@ def test_album_progress_layout_permissions_and_fact_without_plan(env):
     assert api.put(f"{path}/progress", json=invalid).status_code == 422
     reset = {"columns": base["sources"]}
     assert api.put(f"{path}/progress", json=reset).json() == reset
+
+
+def test_progress_work_edit_uses_underlying_album_positions(env):
+    api, engine, role = env
+    with Session(engine) as db:
+        node = AlbumConstruction(album_id=1, name="Балка", designation="Б1", designation_key="б1")
+        db.add(node)
+        db.flush()
+        db.add_all([
+            AlbumWorkItem(id=1, album_id=1, work_type_id=1, unit_id=1, planned_volume=1.125),
+            AlbumWorkItem(id=2, album_id=1, construction_id=node.id, work_type_id=1, unit_id=1, planned_volume=2),
+            AlbumWorkItem(id=3, album_id=2, work_type_id=1, unit_id=1, planned_volume=10),
+            WorkFact(site_id=1, work_type_id=1, foreman_id=1, fact_date=date(2026, 1, 1), album_id=1, volume=1),
+        ])
+        db.commit()
+    path = "/api/work-places/albums/1"
+    work, = api.get(path).json()["progress"]["work_rows"]
+    assert work["editable_item_ids"] == [1, 2] and work["plan"] == 3.125
+    edit = "/api/work-places/album-work-items/1"
+    payload = {"work_type_id": 1, "unit_id": 1, "planned_volume": 3.125}
+    for unauthorized in ("foreman", "manager"):
+        role.effective_role = unauthorized
+        assert api.patch(edit, json=payload).status_code == 403
+    role.effective_role = "engineer"
+    assert api.patch(edit, json=payload).status_code == 200
+    work, = api.get(path).json()["progress"]["work_rows"]
+    assert (work["plan"], work["web"], work["balance"]) == (5.125, 1, 4.125)
+    role.effective_role = "admin"
+    assert api.patch(edit, json={**payload, "planned_volume": 4}).status_code == 200
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).is_active = False
+        db.commit()
+    assert api.patch(edit, json=payload).status_code == 409
 
 
 def test_manual_finished_product_quantity_is_verified_and_audited(env, parsed):

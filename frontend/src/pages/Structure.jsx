@@ -38,7 +38,7 @@ const historyBalance = (value, unit) => value < 0
 const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overlap']
   ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
-function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks }) {
+function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks, onEditWork }) {
   if (!stats && compact) return null;
   const history = stats || {};
   const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
@@ -60,10 +60,14 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
     </div>}
     subtitle="Своды бетона и арматуры учитывают импорт Excel и пересечения с веб-фактами. Строки ведомости работ показывают план и веб-факт отдельно.">
     <Table compact rows={[...materials, ...(progress?.work_rows || [])]} empty="План и факт по альбому ещё не внесены"
-      columns={(progress?.columns || []).map(({ source, title }) => ({
+      columns={[...(progress?.columns || []).map(({ source, title }) => ({
         key: source, title, render: render[source] || ((r) =>
           historyAmount(r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
-      }))} />
+      })), ...(onEditWork ? [{
+        key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
+          ? <Btn sm aria-label={`Изменить план: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
+          : null,
+      }] : [])]} />
   </Card>;
 }
 
@@ -303,6 +307,7 @@ function AlbumContent({ albumId }) {
   const [showDetails, setShowDetails] = useState(false);
   const [showWorkDetails, setShowWorkDetails] = useState(false);
   const [itemForm, setItemForm] = useState(null);
+  const [progressWork, setProgressWork] = useState(null);
   const [materialForm, setMaterialForm] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [openRdWorks, setOpenRdWorks] = useState(false);
@@ -341,6 +346,14 @@ function AlbumContent({ albumId }) {
     byConstruction.set(r.construction_id, items);
   });
   const workRows = d.boq || [];
+  const progressItems = progressWork
+    ? workRows.filter((item) => progressWork.editable_item_ids.includes(item.id) && !item.read_only)
+    : [];
+  const editProgressWork = (row) => {
+    const items = workRows.filter((item) => row.editable_item_ids.includes(item.id) && !item.read_only);
+    if (items.length === 1) setItemForm({ item: items[0] });
+    else if (items.length > 1) setProgressWork(row);
+  };
   const boq = showWorkDetails ? workRows : albumTotals(workRows.filter((r) => r.planned_volume != null), {
     ref: 'work_type_id', name: 'work_type', plan: 'planned_volume', actual: 'fact_volume',
   }).map((r) => ({ ...r, percent: r.planned_volume > 0 ? r.fact_volume / r.planned_volume * 100 : null }));
@@ -384,6 +397,7 @@ function AlbumContent({ albumId }) {
       </Notice>}
       <section id="album-progress" aria-label="Прогресс по альбому">
         <MaterialHistory stats={d.excel_history} progress={d.progress}
+          onEditWork={canEdit && d.is_active ? editProgressWork : undefined}
           onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
           onAddRdWorks={canEdit && d.is_active ? () => setOpenRdWorks(true) : undefined} />
       </section>
@@ -522,6 +536,19 @@ function AlbumContent({ albumId }) {
           toast('Материал сохранён', 'ok');
         }} />}
 
+      {progressWork && !itemForm && canEdit && d.is_active && (
+        <Modal open title={`Позиции ведомости: ${progressWork.name}`} onClose={() => setProgressWork(null)}>
+          <p>Выберите позицию, чтобы изменить план по конкретной конструкции.</p>
+          <Table compact rows={progressItems} empty="Доступных позиций нет" columns={[
+            ...scopeColumns,
+            { key: 'plan', title: 'План', render: (r) => historyAmount(r.planned_volume, r.unit) },
+            { key: 'act', title: 'Действия', render: (r) => (
+              <Btn sm onClick={() => setItemForm({ item: r })}>Изменить</Btn>
+            ) },
+          ]} />
+        </Modal>
+      )}
+
       {itemForm && (
         <BoqItemForm open item={itemForm.item} constructions={constructions.filter((r) => !r.is_group)} workTypes={(workTypes.data && workTypes.data.items) || []}
           onClose={() => setItemForm(null)}
@@ -529,6 +556,7 @@ function AlbumContent({ albumId }) {
             if (itemForm.item) await patch(`/api/work-places/album-work-items/${itemForm.item.id}`, body);
             else await post(`/api/work-places/albums/${albumId}/boq`, body);
             setItemForm(null);
+            setProgressWork(null);
             toast('Позиция сохранена', 'ok');
             load();
             if (body.reference) workTypes.reload();
@@ -620,7 +648,10 @@ function BoqItemForm({ open, onClose, onSave, item, workTypes, constructions }) 
     is_active: item ? item.is_active !== false : true,
   });
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  const wt = workTypes.find((w) => String(w.id) === String(f.work_type_id));
+  const savedWork = item && !workTypes.some((w) => w.id === item.work_type_id)
+    ? { id: item.work_type_id, name: item.work_type, unit: item.unit } : null;
+  const choices = savedWork ? [savedWork, ...workTypes] : workTypes;
+  const wt = choices.find((w) => String(w.id) === String(f.work_type_id));
   return (
     <Modal open={open} onClose={onClose} narrow title={item ? 'Позиция ведомости' : 'Новая работа в альбом'}
       footer={(
@@ -634,7 +665,8 @@ function BoqItemForm({ open, onClose, onSave, item, workTypes, constructions }) 
                   work_type_id: createRef ? null : Number(f.work_type_id),
                   ...(createRef ? { reference: referencePayload(draft) } : {}),
                   construction_id: Number(f.construction_id) || null,
-                  unit_id: createRef ? Number(draft.unit_id) : wt?.unit_id || null,
+                  unit_id: createRef ? Number(draft.unit_id)
+                    : item && String(item.work_type_id) === String(f.work_type_id) ? item.unit_id : wt?.unit_id || null,
                   planned_volume: Number(f.planned_volume || 0),
                   note: f.note.trim() || null,
                   sort_order: Number(f.sort_order || 0),
@@ -650,7 +682,7 @@ function BoqItemForm({ open, onClose, onSave, item, workTypes, constructions }) 
         onChange={(e) => setCreateRef(e.target.checked)} />}
       {createRef ? <NewAlbumReference draft={draft} onChange={setDraft} /> : <Field label="Вид работы *" hint={wt ? `Единица: ${wt.unit || '—'}` : undefined}>
         <Select value={f.work_type_id} placeholder="— выберите —" onChange={(e) => set('work_type_id', e.target.value)}>
-          {workTypes.map((w) => (
+          {choices.map((w) => (
             <option key={w.id} value={w.id}>{w.name}{w.code ? ` (${w.code})` : ''}</option>
           ))}
         </Select>
