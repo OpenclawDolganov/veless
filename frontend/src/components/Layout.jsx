@@ -254,9 +254,9 @@ export default function Layout() {
         )}
 
         <main className="content">
-          {app.hasActionRole && loc.pathname !== '/daily-headcount' && <AssistantCard />}
+          {app.hasActionRole && loc.pathname !== '/daily-headcount' && !/^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname) && <AssistantCard />}
           <Outlet />
-          {app.hasActionRole && loc.pathname === '/daily-headcount' && <AssistantCard />}
+          {app.hasActionRole && (loc.pathname === '/daily-headcount' || /^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname)) && <AssistantCard />}
         </main>
       </div>
 

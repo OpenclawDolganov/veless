@@ -15,7 +15,8 @@ export const normalizePagePath = (path) => path.toLowerCase().replace(/\/+$/, ''
 
 export function canOpenPage(role, rules, path) {
   const normalized = normalizePagePath(path);
-  const family = /^\/(reports|facts)\//.test(normalized) ? normalized.split('/').slice(0, 2).join('/') : normalized;
+  const family = /^\/structure\/albums\/[^/]+$/.test(normalized) ? '/structure'
+    : /^\/(reports|facts)\//.test(normalized) ? normalized.split('/').slice(0, 2).join('/') : normalized;
   if (family === '/profile') return true;
   if (family === '/rd') return EDIT.includes(role) && rules?.[family] !== 'closed';
   if (['menu', 'link'].includes(rules?.[family])) return true;
