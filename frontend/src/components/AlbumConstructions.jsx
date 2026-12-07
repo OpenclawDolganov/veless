@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useI18n } from '../i18n';
-import { errText } from '../api';
+import { errText, nf } from '../api';
 import { Btn, Check, Field, Input, Modal, Notice, Select, Table } from './ui';
 
 export const constructionLabel = (row, group = 'группа') => row ? `${row.designation} · ${row.name}${row.is_group ? ` (${group})` : ''}` : '';
@@ -15,14 +15,21 @@ export function ConstructionSelect({ rows, value, onChange, allowEmpty = false, 
   </Field>;
 }
 
-export function ConstructionList({ rows, canEdit, onEdit, onDelete }) {
+export function ConstructionList({ rows, materialsFor, canEdit, onEdit, onDelete }) {
   const byId = new Map(rows.map((row) => [row.id, row]));
   return <Table compact rows={rows} empty="В альбоме ещё нет конструкций" columns={[
     { key: 'designation', title: 'Обозначение' },
     { key: 'name', title: 'Наименование конструкции' },
-    { key: 'is_group', title: 'Тип', render: (r) => r.is_group ? 'Группа' : 'Конструкция' },
-    { key: 'members', title: 'Состав группы', render: (r) =>
-      r.member_ids.map((id) => byId.get(id)?.designation).filter(Boolean).join(', ') || '—' },
+    { key: 'materials', title: 'Материалы · план / расход', render: (r) => {
+      const materials = materialsFor(r);
+      const members = r.member_ids.map((id) => byId.get(id)?.designation).filter(Boolean);
+      return <>
+        {members.length > 0 && <div className="tiny muted">Группа: {members.join(', ')}</div>}
+        {materials.length ? <ul>{materials.map((item) => <li key={item.id}>
+          {item.name}: {item.planned_quantity == null ? '—' : nf(item.planned_quantity, 3)} / {nf(item.used_quantity || 0, 3)} {item.unit}
+        </li>)}</ul> : '—'}
+      </>;
+    } },
     canEdit && { key: 'actions', title: '', render: (r) => <span className="btn-row">
       <Btn sm onClick={() => onEdit(r)}>Изменить</Btn>
       <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить «${r.designation}»?`) && onDelete(r)}>

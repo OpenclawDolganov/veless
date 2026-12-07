@@ -23,6 +23,7 @@ from ..models import (
     AlbumConstruction,
     AlbumConstructionMember,
     AlbumMaterialItem,
+    AlbumProgressLayout,
     AlbumWorkItem,
     ConcreteStructure,
     DrawingAlbum,
@@ -40,10 +41,10 @@ from ..models import (
 )
 from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
-from ..services import album_import, album_constructions, rd_album_import
+from ..services import album_import, album_constructions, album_progress, rd_album_import
 from ..services.catalog_identity import material_identity
 from ..services.site_catalog import lock_catalog, new_reference, normalize
-from ..services.excel_history import rollup_history, tree_history
+from ..services.excel_history import add_balances, rollup_history, tree_history
 from ..services.concrete import concrete_view
 from ..services.rebar import normalize_album_code, rebar_view
 from ..services.work_location import section_for
@@ -491,11 +492,22 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     complete_album(db, aid, d["boq"], d["materials"])
     d["constructions"] = album_constructions.choices(db, album_id=aid)
     workbook_constructions = []
-    history = tree_history(db, a.site_id, [a], workbook_constructions).get(aid)
+    history = tree_history(db, a.site_id, [a], workbook_constructions, include_native=True).get(aid)
     if history:
+        for key, amount in (("concrete_plan", d["concrete_volume"]), ("rebar_plan", d["rebar_planned"])):
+            if amount and not history.get(key + "_missing"):
+                history.setdefault(key, amount)
+        add_balances(history)
         d["excel_history"] = history
         d["excel_constructions"] = workbook_constructions
+    d["progress"] = {
+        "columns": album_progress.layout(db, aid),
+        "sources": album_progress.column_catalog(),
+        "work_rows": album_progress.work_rows(db, aid, d["boq"]),
+    }
     d["can_edit"] = user.effective_role in EDIT_REF_ROLES
+    if d["can_edit"] and a.is_active and not d["rebar_positions"]:
+        d["rd_rebar_status"] = rd_album_import.rebar_status(db, a)
     return d
 
 
@@ -517,6 +529,22 @@ def _active_album(db, aid):
     if not album.is_active:
         raise HTTPException(409, "Альбом неактивен")
     return album
+
+
+@router.put("/work-places/albums/{aid}/progress")
+def update_album_progress(aid: int, payload: album_progress.ProgressLayout,
+                          request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    _active_album(db, aid)
+    row = db.get(AlbumProgressLayout, aid)
+    if row is None:
+        row = AlbumProgressLayout(album_id=aid)
+        db.add(row)
+    row.columns = payload.model_dump()["columns"]
+    write_audit(db, action="album_progress_layout", user=user, request=request,
+                entity="album", entity_id=aid, detail={"columns": row.columns}, commit=False)
+    db.commit()
+    return {"columns": row.columns}
 
 
 RD_IMPORT = "/work-places/albums/{aid}/rd-import"
@@ -549,8 +577,8 @@ def close_rd_comment(aid: int, issue_id: int, db: DbDep, user: AlbumEditor):
 
 @router.get("/work-places/albums/{aid}/rd-sketches")
 def album_rd_sketches(aid: int, db: DbDep, user: AlbumEditor):
-    get_or_404(db, DrawingAlbum, aid, "Альбом РД")
-    return rd_album_import.album_sketches(db, aid)
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
+    return rd_album_import.album_sketches(db, album)
 
 
 @router.get(RD_IMPORT)
