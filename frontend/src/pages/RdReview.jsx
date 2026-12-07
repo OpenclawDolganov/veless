@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
 import { RdSketchImage } from '../components/RdSketches';
@@ -429,6 +430,12 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         {unaccepted.map((s) => <button type="button" key={s.id} disabled={busy}
           title={s.title || undefined} onClick={() => openPendingSheet(s.id)}>{sheetLabel(s)}</button>)}
       </div>}
+    </section>}
+    {!album && meta?.status === 'committed' && <section className="rd-panel rd-publish-check" aria-label="Перенос данных РД">
+      <strong>Опубликованная ревизия готова к переносу в альбом</strong>
+      <p>Чтобы добавить бетон и арматуру в план, откройте нужный альбом → «Импорт РД (PDF)»,
+        выберите эту ревизию, нажмите «Проверить перенос» и подтвердите сохранение.</p>
+      <Link to="/structure">Открыть «Древо объекта»</Link>
     </section>}
     <ComparisonReport comparison={meta?.comparison} />
     {album && meta?.status === 'committed' && <RdAlbumApply key={meta.id}
