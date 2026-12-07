@@ -64,7 +64,7 @@ def material_usage(db, start=None, end=None, album_id=None):
     plan_scopes = {}
     links = select(WorkbookCatalogLink.position_id, WorkbookCatalogLink.construction_id,
                    WorkbookCatalogLink.material_id).join(ExcelHistoryRow).where(
-                   ExcelHistoryRow.stream == "rebar_plan", WorkbookCatalogLink.position_id.is_not(None))
+                   ExcelHistoryRow.is_excluded.is_not(True), ExcelHistoryRow.stream == "rebar_plan", WorkbookCatalogLink.position_id.is_not(None))
     if album_id:
         links = links.where(ExcelHistoryRow.album_id == album_id)
     for pid, cid, mid in db.execute(links):

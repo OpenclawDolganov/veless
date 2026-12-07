@@ -845,7 +845,7 @@ def create_specialty_plan(aid: int, payload: SpecialtyPlanIn, request: Request,
         in_history = db.scalar(select(WorkbookCatalogLink.row_id).join(ExcelHistoryRow,
             ExcelHistoryRow.id == WorkbookCatalogLink.row_id).where(
             WorkbookCatalogLink.construction_id == node.id, WorkbookCatalogLink.material_id == obj.id,
-            ExcelHistoryRow.stream == book_stream).limit(1))
+            ExcelHistoryRow.is_excluded.is_not(True), ExcelHistoryRow.stream == book_stream).limit(1))
         in_plan = db.scalar(select(AlbumMaterialItem.id).where(AlbumMaterialItem.album_id == aid,
             AlbumMaterialItem.construction_id == node.id, AlbumMaterialItem.material_id == obj.id))
         if in_history or in_plan:
@@ -977,14 +977,48 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
     return _boq_item_dict(it, db)
 
 
+def _delete_boq_items(db, aid, ids, request, user):
+    from ..services.album_accounting import complete_album
+
+    _active_album(db, aid)
+    items = list(db.scalars(select(AlbumWorkItem).where(
+        AlbumWorkItem.album_id == aid, AlbumWorkItem.id.in_(ids))))
+    if len(items) != len(ids):
+        raise HTTPException(409, "Ведомость изменилась. Обновите альбом и повторите попытку.")
+    works = [_boq_item_dict(item, db) for item in items]
+    complete_album(db, aid, works, [])
+    if any(row.get("read_only") and row["id"] in ids for row in works):
+        raise HTTPException(409, "Эта позиция входит в план из Excel. Измените источник плана.")
+
+    publication = db.get(AlbumRdPublication, aid)
+    if publication:
+        rd_album_import.remember_removed_works(publication, items)
+        publication.managed = [row for row in publication.managed
+                               if row["kind"] != "works" or row["id"] not in ids]
+    for item in items:
+        write_audit(db, action="album_boq_delete", user=user, request=request,
+                    entity="album_work_item", entity_id=item.id,
+                    detail={"album_id": aid, "work_type_id": item.work_type_id,
+                            "construction_id": item.construction_id, "planned_volume": item.planned_volume},
+                    commit=False)
+        db.delete(item)
+    db.commit()
+
+
+class RemoveBoqItems(BaseModel):
+    item_ids: set[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/work-places/albums/{aid}/boq/remove")
+def remove_album_boq_items(aid: int, payload: RemoveBoqItems, request: Request, db: DbDep, user: AlbumEditor):
+    lock_catalog(db)
+    _delete_boq_items(db, aid, payload.item_ids, request, user)
+    return {"ok": True, "deleted": sorted(payload.item_ids)}
+
+
 @router.delete("/work-places/album-work-items/{iid}")
-def delete_boq_item(iid: int, request: Request, db: DbDep,
-                    admin=Depends(require_roles(*EDIT_REF_ROLES))):
+def delete_boq_item(iid: int, request: Request, db: DbDep, user: AlbumEditor):
     lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
-    aid = it.album_id
-    db.delete(it)
-    db.commit()
-    write_audit(db, action="album_boq_delete", user=admin, request=request,
-                entity="album_work_item", entity_id=iid, detail={"album_id": aid})
+    _delete_boq_items(db, it.album_id, {iid}, request, user)
     return {"ok": True, "deleted": iid}

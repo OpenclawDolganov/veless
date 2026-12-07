@@ -38,7 +38,7 @@ def album_entries(kind, site_id):
     history = (select(field, ExcelHistoryRow.album_id, WorkbookCatalogLink.construction_id)
                .join(ExcelHistoryRow, ExcelHistoryRow.id == WorkbookCatalogLink.row_id)
                .join(DrawingAlbum, DrawingAlbum.id == ExcelHistoryRow.album_id)
-               .where(DrawingAlbum.site_id == site_id, DrawingAlbum.is_active.is_(True), field.is_not(None)))
+               .where(DrawingAlbum.site_id == site_id, ExcelHistoryRow.is_excluded.is_not(True), DrawingAlbum.is_active.is_(True), field.is_not(None)))
     return select(*saved.union(history).subquery().c)
 
 

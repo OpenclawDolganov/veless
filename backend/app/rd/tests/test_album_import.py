@@ -2,10 +2,12 @@
 from collections import Counter
 from decimal import Decimal
 from datetime import date
+from io import BytesIO
 from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 import pymupdf
 import pytest
 from sqlalchemy import create_engine, func, select
@@ -22,7 +24,7 @@ from app.rd.pipeline import parse_document
 from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch
 from app.rd.worker import render_sketch
-from app.routers import work_places
+from app.routers import excel_history, work_places
 from app.security import current_user
 from app.services.concrete import concrete_fact_buckets, concrete_view
 from app.services.rebar import native_install_events, rebar_view
@@ -70,6 +72,7 @@ def env(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(work_places.router, prefix="/api")
     app.include_router(rd_router, prefix="/api")
+    app.include_router(excel_history.router, prefix="/api")
     app.dependency_overrides[get_db] = local_db
     app.dependency_overrides[current_user] = lambda: role
     with TestClient(app) as api:
@@ -498,6 +501,175 @@ def test_progress_work_edit_uses_underlying_album_positions(env):
         db.get(DrawingAlbum, 1).is_active = False
         db.commit()
     assert api.patch(edit, json=payload).status_code == 409
+
+
+def test_delete_duplicate_work_plan_keeps_excel_and_fact(env):
+    api, engine, role = env
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция 4"))
+        db.get(DrawingAlbum, 1).section_id = 1
+        db.add(WorkType(id=2, name="Бетонирование из РД", unit_id=1, is_concrete=True))
+        db.add(ExcelHistoryBatch(id=1, site_id=1, kind="concrete", filename="Бетон.xlsx", digest="0" * 64,
+                                 applied_by_id=1, issues=[]))
+        db.add(ExcelHistoryRow(id=1, batch_id=1, album_id=1, stream="concrete_plan", sheet="Свод", row_no=10,
+                               amount=8.68, details={"construct": "Балка", "position": "Бм1.1", "grade": "B30",
+                                                     "plan": 8.68, "axis": "", "level": "", "work": "Бетонирование"}))
+        bind_rows(db)
+        cid = db.get(WorkbookCatalogLink, 1).construction_id
+        db.add_all([
+            AlbumWorkItem(id=1, album_id=1, work_type_id=2, unit_id=1, planned_volume=3),
+            AlbumWorkItem(id=2, album_id=1, work_type_id=2, construction_id=cid, unit_id=1, planned_volume=5),
+            AlbumWorkItem(id=3, album_id=2, work_type_id=2, unit_id=1, planned_volume=10),
+            AlbumWorkItem(id=4, album_id=1, work_type_id=1, construction_id=cid, unit_id=1, planned_volume=1),
+            WorkFact(site_id=1, work_type_id=2, foreman_id=1, fact_date=date(2026, 1, 1), album_id=1, volume=2),
+            AlbumRdPublication(album_id=1, cipher_norm="КЖ-44", file_sha256="0" * 64, revision="0",
+                               options={}, managed=[{"kind": "works", "id": 1, "hash": "old"}]),
+        ])
+        db.commit()
+
+    path = "/api/work-places/albums/1"
+    by_name = {r["name"]: r for r in api.get(path).json()["progress"]["work_rows"]}
+    assert by_name["Бетонирование"]["has_excel_plan"]
+    assert by_name["Бетонирование"]["editable_item_ids"] == []
+    assert by_name["Бетонирование из РД"]["editable_item_ids"] == [1, 2]
+    remove = f"{path}/boq/remove"
+    role.effective_role = "foreman"
+    assert api.post(remove, json={"item_ids": [1, 2]}).status_code == 403
+    role.effective_role = "engineer"
+    assert api.post(remove, json={"item_ids": [1, 3]}).status_code == 409
+    assert api.post(remove, json={"item_ids": [1, 4]}).status_code == 409
+    assert api.post(remove, json={"item_ids": [1, 2]}).json()["deleted"] == [1, 2]
+    by_name = {r["name"]: r for r in api.get(path).json()["progress"]["work_rows"]}
+    assert by_name["Бетонирование"]["plan"] == 8.68
+    assert by_name["Бетонирование из РД"]["plan"] is None
+    assert by_name["Бетонирование из РД"]["web"] == 2
+    with Session(engine) as db:
+        assert db.get(AlbumWorkItem, 3)
+        assert db.get(AlbumWorkItem, 4)
+        assert db.get(AlbumRdPublication, 1).managed == []
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "album_boq_delete")) == 2
+
+
+def test_correct_excel_plan_and_fact_then_reimport(env):
+    api, engine, role = env
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция 4"))
+        db.get(DrawingAlbum, 1).section_id = 1
+        db.commit()
+
+    def book(extra=False, original_plan=10):
+        wb = Workbook()
+        plan = wb.active
+        plan.title = "Свод"
+        plan.append(["Раздел", "Конструктив", "Позиция", "Работа", "Ось", "Отметка", "Класс",
+                     "Проект_м3", "Выполнение_м3"])
+        plan.append(["КЖ-44", "Балка", "Бм1.1", "Бетонирование", "", "", "B30", original_plan, 2])
+        if extra:
+            plan.append(["КЖ-44", "Стена", "Ст1", "Бетонирование", "", "", "B30", 7, 0])
+        fact = wb.create_sheet("Факт")
+        fact.append(["Раздел", "Конструктив", "Позиция", "Работа", "Ось", "Отметка", "Класс", "Дата",
+                     "День/ночь", "м3 по РД", "м3 по накладным", "Прораб", "Примечание"])
+        fact.append(["КЖ-44", "Балка", "Бм1.1", "Бетонирование", "", "", "B30", date(2025, 1, 3),
+                     "День", 2, 2, "", ""])
+        out = BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    base = "/api/imports/history"
+    def upload(action, data, **params):
+        return api.post(f"{base}/{action}", params={"kind": "concrete", **params},
+                        files={"file": ("history.xlsx", data)}).raise_for_status().json()
+
+    def journal():
+        return {r["stream"]: r for r in api.get(base, params={"kind": "concrete"}).raise_for_status().json()["rows"]}
+
+    def correct(row, values=None, excluded=None, album=1):
+        return api.patch(f"{base}/albums/{album}/rows/{row['id']}", json={"version": row["version"],
+                         "reason": "Сверка РД", "values": values or {}, "excluded": excluded})
+
+    original = book()
+    upload("apply", original, token=upload("preview", original)["token"], confirm_mapping=True)
+    plan = journal()["concrete_plan"]
+    role.effective_role = "foreman"
+    assert correct(plan, excluded=True).status_code == 403
+    role.effective_role = "engineer"
+    assert correct(plan, excluded=True, album=2).status_code == 404
+    assert correct(plan, {"plan": -1}).status_code == 422
+    assert correct(plan, {"plan": 12, "work": "Основное бетонирование"}).status_code == 200
+    assert correct(plan, excluded=True).status_code == 409
+    corrected = journal()
+    assert corrected["concrete_plan"]["original"]["details"]["plan"] == 10
+    with Session(engine) as db:
+        stored = db.get(ExcelHistoryRow, plan["id"])
+        assert stored.amount == stored.details["plan"] == 12
+        assert stored.catalog.work_type_id
+        assert db.get(WorkType, stored.catalog.work_type_id).name == "Основное бетонирование"
+        assert sum(r.volume or 0 for r in concrete_view(db)[0]) == 12
+    detail = api.get("/api/work-places/albums/1").json()
+    assert any(r["name"] == "Бетон B30" and r["planned_quantity"] == 12 for r in detail["materials"])
+    assert any(r["work_type"] == "Основное бетонирование" and r["planned_volume"] == 12 for r in detail["boq"])
+    assert correct(corrected["concrete_fact"], {"volume": 3, "day": "2025-01-04"}).status_code == 200
+    role.effective_role = "admin"
+    assert correct(journal()["concrete_plan"], excluded=True).status_code == 200
+    with Session(engine) as db:
+        rows = concrete_view(db)[0]
+        assert [r.volume for r in rows] == [None]
+        assert rows[0].poured_volume == 3
+    assert upload("preview", original)["unchanged"]
+    next_book = book(extra=True)
+    preview = upload("preview", next_book)
+    assert preview["carried_corrections"] == 2
+    upload("apply", next_book, token=preview["token"], confirm_mapping=True)
+    first = api.get(base, params={"kind": "concrete", "stream": "concrete_plan"}).json()["rows"][0]
+    assert first["excluded"] and first["amount"] == 12
+    assert correct(first, excluded=False).status_code == 200
+    with Session(engine) as db:
+        assert sum(r.volume or 0 for r in concrete_view(db)[0]) == 19
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "excel_history_correct")) == 4
+
+    # A changed source row cannot silently erase the engineer's correction.
+    changed_book = book(extra=True, original_plan=11)
+    preview = upload("preview", changed_book)
+    assert preview["not_carried_corrections"] == 1
+    assert preview["unmatched_corrections"][0]["effective"]["amount"] == 12
+    def try_apply(token, confirm=False):
+        return api.post(f"{base}/apply", params={"kind": "concrete", "token": token,
+                        "confirm_mapping": True, "confirm_discard_corrections": confirm},
+                        files={"file": ("history.xlsx", changed_book)})
+    assert try_apply(preview["token"]).status_code == 409
+    current = api.get(base, params={"kind": "concrete", "stream": "concrete_plan"}).json()["rows"][0]
+    assert correct(current, {"plan": 13}).status_code == 200
+    assert try_apply(preview["token"], confirm=True).status_code == 409
+    preview = upload("preview", changed_book)
+    assert preview["unmatched_corrections"][0]["effective"]["amount"] == 13
+    assert try_apply(preview["token"], confirm=True).status_code == 200
+    with Session(engine) as db:
+        assert sum(r.volume or 0 for r in concrete_view(db)[0]) == 18
+        audit = db.scalar(select(AuditLog).where(AuditLog.action == "excel_history_apply").order_by(AuditLog.id.desc()))
+        assert audit.detail["discarded_corrections"][0]["effective"]["amount"] == 13
+
+
+def test_excluded_rd_work_returns_only_on_explicit_restore(env, parsed):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    revision = save_revision(doc, "committed")
+    opts = {"concrete_work_id": 1}
+    preview = api.post(route(revision, "preview"), json=opts).json()
+    assert api.post(route(revision, "apply"), json={**opts, "token": preview["token"]}).status_code == 200
+    path = "/api/work-places/albums/1"
+    work, = api.get(path).json()["progress"]["work_rows"]
+    assert api.post(f"{path}/boq/remove", json={"item_ids": work["editable_item_ids"]}).status_code == 200
+    replay = api.post(route(revision, "preview"), json={**opts, "replace_existing": True}).json()
+    assert not any(row["kind"] == "works" and row["action"] == "create" for row in replay["rows"])
+    restore = {**opts, "restore_removed_works": True}
+    preview = api.post(route(revision, "preview"), json=restore).json()
+    assert any(row["kind"] == "works" and row["action"] == "create" for row in preview["rows"])
+    assert api.post(route(revision, "apply"), json={**restore, "token": preview["token"]}).status_code == 200
+    assert api.get(path).json()["progress"]["work_rows"][0]["plan"] == work["plan"]
 
 
 def test_manual_finished_product_quantity_is_verified_and_audited(env, parsed):

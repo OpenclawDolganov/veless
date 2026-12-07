@@ -273,6 +273,16 @@ def prepare(db, site_id, kind, data):
     branches = {aid: place_path(a.section, a) for aid, a in albums.items() if active_branch(a)}
     skips = web_activity(db, site_id, albums)
     previous = list(db.scalars(select(ExcelHistoryRow).where(ExcelHistoryRow.batch_id == edition.id))) if edition else []
+    from .excel_corrections import snapshot, source_key
+    corrections = {source_key(r.album_id, r.stream, r.row_no, (r.original_values or snapshot(r))["details"]): r
+                   for r in previous if r.original_values or r.is_excluded}
+    carried = []
+    for row in accepted:
+        key = source_key(row["album_id"], row["stream"], row["row_no"], row["values"])
+        if old := corrections.get(key):
+            row["correction"] = {"original": old.original_values, "effective": snapshot(old)}
+            carried.append(key)
+
     overlaps = Counter()
     group_totals = defaultdict(float)
     mapping = Counter()
@@ -310,19 +320,30 @@ def prepare(db, site_id, kind, data):
     def signature(aid, stream, values):
         return fingerprint([aid, stream, {k: v for k, v in values.items() if k != "plan_row"}])
 
-    before = Counter(signature(r.album_id, r.stream, r.details) for r in previous)
+    before = Counter(signature(r.album_id, r.stream, (r.original_values or snapshot(r))["details"]) for r in previous)
     after = Counter(signature(r["album_id"], r["stream"], r["values"]) for r in accepted)
     checksum = sha256(data).hexdigest()
+    # Include even unmatched corrections in the token: replacing an edition
+    # must not race with a user editing a row that no longer appears in it.
+    unmatched_keys = corrections.keys() - set(carried)
+    unmatched = [{
+        "row_id": corrections[key].id, "album_id": corrections[key].album_id,
+        "stream": corrections[key].stream, "sheet": corrections[key].sheet,
+        "row_no": corrections[key].row_no, "original": corrections[key].original_values,
+        "effective": snapshot(corrections[key]),
+    } for key in sorted(unmatched_keys)]
     token = fingerprint([site_id, kind, checksum, edition.revision if edition else 0,
                          [(aid, albums[aid].section_id, albums[aid].name, branches[aid])
                           for aid in sorted({r["album_id"] for r in accepted})],
-                         accepted, issues, excluded_by_web])
+                         accepted, issues, excluded_by_web, unmatched])
     unchanged = bool(edition and edition.digest == checksum and edition.issues == issues and before == after and
-                     {(r.album_id, r.stream, r.row_no, r.details.get("plan_row")) for r in previous} ==
+                     {(r.album_id, r.stream, r.row_no, (r.original_values or snapshot(r))["details"].get("plan_row")) for r in previous} ==
                      {(r["album_id"], r["stream"], r["row_no"], r.get("plan_row")) for r in accepted})
     summary = {
         "token": token, "streams": stats, "issues": issues, "unchanged": unchanged,
         "previous": edition.revision if edition else None, "previous_rows": len(previous),
+        "carried_corrections": len(carried), "not_carried_corrections": len(unmatched),
+        "unmatched_corrections": unmatched,
         "added": sum((after - before).values()), "removed": sum((before - after).values()),
         "declared": declared,
         "mapping": [{"code": code, "album_id": aid, "album": albums[aid].code,
@@ -411,7 +432,7 @@ def history_entries(db, site_id, albums, streams=None, start=None, end=None):
     by_id = {a.id: a for a in albums if active_branch(a)}
     if not by_id:
         return
-    query = select(ExcelHistoryRow).where(ExcelHistoryRow.album_id.in_(by_id))
+    query = select(ExcelHistoryRow).where(ExcelHistoryRow.album_id.in_(by_id), ExcelHistoryRow.is_excluded.is_not(True))
     if streams is not None:
         query = query.where(ExcelHistoryRow.stream.in_(streams))
     if start:

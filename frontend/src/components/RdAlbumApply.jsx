@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 
-const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, work_bindings: {} };
+const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {} };
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Снять старый план' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
@@ -134,6 +134,11 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       <div className="rd-actions rd-album-actions">
         <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
           onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
+        {!!data?.options.removed_work_scopes?.length && <label>
+          <input type="checkbox" checked={options.restore_removed_works} disabled={busy}
+            onChange={(e) => change('restore_removed_works', e.target.checked)} />
+          Разрешить восстановление удалённых работ из РД
+        </label>}
         <button className="rd-primary" type="button" disabled={busy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
         {changed && <strong role="status">Изменения ещё не сохранены</strong>}
         {unfinishedManual && <span>Заполните объём и основание ручного ввода.</span>}

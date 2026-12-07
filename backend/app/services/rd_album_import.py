@@ -59,6 +59,7 @@ class ImportOptions(BaseModel):
     concrete_work_id: int | None = Field(default=None, gt=0)
     rebar_work_id: int | None = Field(default=None, gt=0)
     replace_existing: bool = False
+    restore_removed_works: bool = False
     manual_quantities: dict[PositiveInt, ManualQuantity] | None = Field(default=None, max_length=2000)
     work_bindings: dict[PositiveInt, Annotated[list[PositiveInt], Field(max_length=30)]] | None = Field(
         default=None, max_length=2000,
@@ -499,6 +500,18 @@ def manual_json(manual):
     return {str(k): value.model_dump(mode="json") for k, value in sorted(manual.items())}
 
 
+def removed_work_scopes(publication):
+    options = (publication.options or {}) if publication else {}
+    return {tuple(key) for key in options.get("removed_work_scopes", [])}
+
+
+def remember_removed_works(publication, items):
+    removed = removed_work_scopes(publication)
+    removed.update((item.work_type_id, scope_key(item.construction.designation if item.construction else None))
+                   for item in items)
+    publication.options = {**publication.options, "removed_work_scopes": sorted(removed)}
+
+
 def prepare(db, album, record, source, options):
     publication = validate_target(db, album, record)
     same_mapping = publication and all(publication.options.get(k) == getattr(options, k)
@@ -510,7 +523,9 @@ def prepare(db, album, record, source, options):
     add_manual_quantities(specs, manual)
     if any(not bindings.get(table_id) for table_id in manual):
         raise HTTPException(422, "Выберите вид работ для введённого количества.")
-    same_publication = (same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
+    restore = options.restore_removed_works and bool(removed_work_scopes(publication))
+    removed_works = set() if restore else removed_work_scopes(publication)
+    same_publication = (not restore and same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.file_sha256 == record["file_sha256"]
             and (not options.replace_existing or publication.options.get("replace_existing")))
@@ -567,6 +582,8 @@ def prepare(db, album, record, source, options):
         note = " · ".join(sorted(proposal["notes"])) or None
         if current:
             touched.add((kind, current.id))
+        if kind == WORKS and current is None and (ref.id, key) in removed_works:
+            reason = "План исключён вручную. Для возврата выберите восстановление удалённых планов."
         if not reason and current and current.unit_id != unit.id:
             message = f"Единица существующей позиции «{proposal['name']}» отличается от справочника."
             issues.append(message)
@@ -870,7 +887,9 @@ def apply(db, album, record, options, preview):
         db.add(publication)
     publication.file_sha256 = record["file_sha256"]
     publication.revision = record["revision"]
-    publication.options = options.model_dump(mode="json") | {
+    removed = [] if options.restore_removed_works else sorted(removed_work_scopes(publication))
+    publication.options = options.model_dump(mode="json", exclude={"restore_removed_works"}) | {
+        "removed_work_scopes": removed,
         "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()

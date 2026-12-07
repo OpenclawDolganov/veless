@@ -47,11 +47,13 @@ def bind_rows(db):
         db.flush([obj])
         return obj
 
-    plans = {(r.batch_id, r.row_no): r for r in rows if r.stream.endswith("_plan")}
+    plans = {(r.batch_id, r.row_no): r for r in db.scalars(select(ExcelHistoryRow).where(
+        ExcelHistoryRow.batch_id.in_({row.batch_id for row in rows}),
+        ExcelHistoryRow.stream.in_(("concrete_plan", "rebar_plan"))))}
     types = {}
     for r in rows:
         plan = plans.get((r.batch_id, r.details.get("plan_row")))
-        v = (plan or r).details
+        v = (plan if plan and plan.album_id == r.album_id else r).details
         steel = r.stream.startswith("rebar")
         mark = v["element" if steel else "position"]
         aid = r.album_id
