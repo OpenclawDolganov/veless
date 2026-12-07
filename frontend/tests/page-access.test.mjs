@@ -8,8 +8,11 @@ test('open pages show native screens and closed rules cover detail URLs', () => 
     assert.equal(canOpenPage(role, { '/reports': 'link' }, '/reports/123'), true);
     assert.equal(canOpenPage(role, { '/reports': 'closed' }, '/Reports/123/'), false);
     assert.equal(canOpenPage(role, {}, '/profile'), true);
+    assert.equal(canOpenPage(role, { '/structure': 'link' }, '/structure/albums/42'), true);
+    assert.equal(canOpenPage(role, { '/structure': 'closed' }, '/structure/albums/42'), false);
   }
   assert.equal(canOpenPage('observer', {}, '/headcount'), false);
+  assert.equal(canOpenPage('observer', {}, '/structure/albums/42'), false);
   assert.equal(canOpenPage('foreman', {}, '/headcount'), false);
 });
 

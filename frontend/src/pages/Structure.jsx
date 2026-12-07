@@ -4,6 +4,7 @@
  * Паспорт площадки и показатели структуры — компактно сверху.
  */
 import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { del, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
@@ -84,7 +85,6 @@ export default function Structure() {
   const [sectionForm, setSectionForm] = useState(null); // null | {section?, zone_id?}
   const [albumForm, setAlbumForm] = useState(null);    // null | {album?, section_id?}
   const [siteForm, setSiteForm] = useState(false);
-  const [albumOpen, setAlbumOpen] = useState(null);    // id альбома для панели
 
   const sites = useLoad(() => get('/api/sites'), []);
   const tree = useLoad(() => get('/api/object-tree'), []);
@@ -174,9 +174,9 @@ export default function Structure() {
         <div className="object-tree-node album" key={nodeKey(n)}>
           <span className="object-tree-spacer" />
           <span aria-hidden="true">📄</span>
-          <button type="button" className="album-leaf" onClick={() => setAlbumOpen(n.id)}>
+          <Link className="album-leaf" to={`/structure/albums/${n.id}`}>
             <b>{n.code}</b>
-          </button>
+          </Link>
           {n.name && <span className="muted">{n.name}</span>}
           {n.kind && <Badge kind="brand">{n.kind}</Badge>}
           {n.boq_lines > 0 && <Badge kind="ok">ВОР: {n.boq_lines}</Badge>}
@@ -186,7 +186,7 @@ export default function Structure() {
           {!n.is_active && <Badge kind="err">неактивен</Badge>}
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
-              <Btn sm onClick={() => setAlbumOpen(n.id)}>Открыть</Btn>
+              <Link className="btn sm" to={`/structure/albums/${n.id}`}>Открыть</Link>
               <Btn sm kind="ghost" aria-label={`Изменить альбом ${n.code}`} onClick={() => setAlbumForm({ album: n })}>✎</Btn>
               <Btn sm kind="ghost" aria-label={`Удалить альбом ${n.code}`} onClick={() => window.confirm(`Удалить альбом «${n.code}»? Если используется — будет деактивирован.`)
                 && mutate(() => del(`/api/work-places/albums/${n.id}`), 'Альбом удалён')}>✕</Btn>
@@ -281,10 +281,6 @@ export default function Structure() {
             setSiteForm(false);
           }} />
       )}
-      {albumOpen != null && (
-        <AlbumDrawer albumId={albumOpen} canEdit={canEdit}
-          onClose={() => { setAlbumOpen(null); tree.reload(); }} />
-      )}
     </div>
   );
 }
@@ -292,27 +288,48 @@ export default function Structure() {
 /* ------------------------------------------------------------------ *
  * Панель альбома: краткая информация + ведомость объёмов работ (ВОР)
  * ------------------------------------------------------------------ */
-function AlbumDrawer({ albumId, canEdit, onClose }) {
+export function AlbumPage() {
+  const { albumId } = useParams();
+  return <AlbumContent key={albumId} albumId={albumId} />;
+}
+
+function AlbumContent({ albumId }) {
+  const app = useApp();
   const { toast } = useToast();
   const [d, setD] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const canEdit = !!d?.can_edit && app.can.editRefs;
   const [progressOpen, setProgressOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [showWorkDetails, setShowWorkDetails] = useState(false);
   const [itemForm, setItemForm] = useState(null);
   const [materialForm, setMaterialForm] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [tab, setTab] = useState('works');
+  const [openRdWorks, setOpenRdWorks] = useState(false);
+  const [openRd, setOpenRd] = useState(false);
+  const [openSketches, setOpenSketches] = useState(false);
+  const [openComments, setOpenComments] = useState(false);
   const [constructionForm, setConstructionForm] = useState(null);   // null | {item?}
-  const load = () => get(`/api/work-places/albums/${albumId}`).then(setD).catch((e) => toast(errText(e), 'err'));
+  const load = () => get(`/api/work-places/albums/${albumId}`).then((value) => {
+    setLoadError('');
+    setD(value);
+  }).catch((e) => { setLoadError(errText(e)); toast(errText(e), 'err'); });
   useEffect(() => { load(); }, [albumId]);           // eslint-disable-line
-  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), [], { skip: !canEdit });
+  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), [canEdit], { skip: !canEdit });
 
   const mutate = async (fn, okText) => {
     try { await fn(); toast(okText, 'ok'); load(); }
     catch (e) { toast(errText(e), e && e.status === 409 ? 'warn' : 'err', 9000); load(); }
   };
 
-  if (!d) return <Modal open wide onClose={onClose} title="Альбом РД"><Loading /></Modal>;
+  if (loadError && !d) return <div className="stack"><Link to="/structure">← Древо объекта</Link>
+    <Notice kind="err" title="Не удалось открыть альбом">{loadError}</Notice></div>;
+  if (!d) return <div className="stack"><Link to="/structure">← Древо объекта</Link><Loading /></div>;
+
+  const openImport = () => {
+    setOpenRd(true);
+    requestAnimationFrame(() => document.getElementById('album-rd')?.scrollIntoView({ block: 'start' }));
+  };
 
   const materialRows = d.materials || [];
   const materials = showDetails ? materialRows : albumTotals(materialRows, MATERIAL_TOTALS);
@@ -335,9 +352,18 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
     { key: 'designation', title: 'Обозначение', render: (r) => r.construction?.designation || '—' },
   ];
   return (
-    <Modal open wide onClose={importOpen || materialForm || itemForm || constructionForm || progressOpen ? undefined : onClose}
-      title={`Альбом ${d.code}${d.name ? ` — ${d.name}` : ''}`}
-      footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
+    <div className="album-page stack">
+      <Link className="album-back" to="/structure">← Древо объекта</Link>
+      <PageHeader title={`Альбом ${d.code}`} subtitle={d.name || undefined} />
+      <nav className="album-page-nav" aria-label="Разделы альбома">
+        <a href="#album-progress">Прогресс</a>
+        <a href="#album-works">Работы</a>
+        <a href="#album-materials">Материалы</a>
+        <a href="#album-constructions">Конструкции</a>
+        {canEdit && d.is_active && <a href="#album-rd" onClick={openImport}>Импорт РД</a>}
+        {canEdit && <a href="#album-sketches" onClick={() => setOpenSketches(true)}>Эскизы</a>}
+        {canEdit && <a href="#album-comments" onClick={() => setOpenComments(true)}>Комментарии</a>}
+      </nav>
       <div className="pill-list" style={{ marginBottom: 8 }}>
         {d.kind && <span className="chip">Раздел: {d.kind}</span>}
         {d.section && <span className="chip">Секция: {d.section}</span>}
@@ -352,60 +378,33 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         {d.rd_rebar_status === 'ready'
           ? 'Арматура распознана в утверждённом PDF. Подтвердите перенос, чтобы она появилась в плане.'
           : d.rd_rebar_status === 'check_transfer'
-            ? 'В утверждённом PDF есть арматура, но в плане альбома её нет. Проверьте подтверждённые позиции в спецификации и план на вкладке «Материалы».'
+            ? 'В утверждённом PDF есть арматура, но в плане альбома её нет. Проверьте подтверждённые позиции в спецификации и план в разделе «Материалы».'
             : 'В плане альбома нет арматуры. Проверьте спецификации в РД или добавьте план вручную.'}{' '}
-        <Btn sm onClick={() => setTab('rd')}>Открыть импорт РД</Btn>
+        <Btn sm onClick={openImport}>Открыть импорт РД</Btn>
       </Notice>}
-      <MaterialHistory stats={d.excel_history} progress={d.progress}
-        onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
-        onAddRdWorks={canEdit && d.is_active ? () => setTab((current) => current === 'rd-works' ? 'works' : 'rd-works') : undefined} />
-      <div className="spread" style={{ alignItems: 'center', marginBottom: 6 }}>
-        <div className="btn-row">
-          <Btn kind={tab === 'works' ? 'primary' : 'ghost'} onClick={() => setTab('works')}>Работы</Btn>
-          <Btn kind={tab === 'materials' ? 'primary' : 'ghost'} onClick={() => setTab('materials')}>Материалы</Btn>
-          <Btn kind={tab === 'constructions' ? 'primary' : 'ghost'}
-            onClick={() => setTab('constructions')}>Конструкции</Btn>
-          {canEdit && d.is_active && <Btn kind={tab === 'rd' ? 'primary' : 'ghost'}
-            onClick={() => setTab('rd')}>Импорт РД (PDF)</Btn>}
-          {canEdit && <Btn kind={tab === 'sketches' ? 'primary' : 'ghost'}
-            onClick={() => setTab('sketches')}>Эскизы деталей</Btn>}
-          {canEdit && <Btn kind={tab === 'comments' ? 'primary' : 'ghost'}
-            onClick={() => setTab('comments')}>Комментарии</Btn>}
-        </div>
-        {canEdit && d.is_active && ['works', 'materials', 'constructions'].includes(tab) && <div className="btn-row">
-          {tab === 'constructions' ? <>
-            <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
-            <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
-              onClick={() => setConstructionForm({ is_group: true })}>Создать группу</Btn>
-          </> : <Btn sm kind="primary" icon="+" onClick={() => tab === 'works' ? setItemForm({}) : setMaterialForm({})}>
-            {tab === 'works' ? 'Добавить работу' : 'Добавить материал'}
-          </Btn>}
-          <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
-        </div>}
-      </div>
-      {tab === 'rd-works' && canEdit && d.is_active
-        ? <RdProgressWorks key={albumId} album={d} workTypes={workTypes.data?.items || []}
-          onClose={() => setTab('works')} onReview={() => setTab('rd')} onApplied={({ counts, already_applied }) => {
+      <section id="album-progress" aria-label="Прогресс по альбому">
+        <MaterialHistory stats={d.excel_history} progress={d.progress}
+          onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
+          onAddRdWorks={canEdit && d.is_active ? () => setOpenRdWorks(true) : undefined} />
+      </section>
+      {openRdWorks && canEdit && d.is_active &&
+        <RdProgressWorks key={albumId} album={d} workTypes={workTypes.data?.items || []}
+          onClose={() => setOpenRdWorks(false)} onReview={() => { setOpenRdWorks(false); openImport(); }}
+          onApplied={({ counts, already_applied }) => {
             toast(already_applied ? 'Ревизия уже сохранена в альбоме'
               : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
-            setTab('works');
+            setOpenRdWorks(false);
             load();
             workTypes.reload();
-          }} />
-        : tab === 'rd' && canEdit && d.is_active
-        ? <RdReview album={d} workTypes={workTypes.data?.items || []} onApplied={({ counts, already_applied }) => {
-          toast(already_applied ? 'Ревизия уже сохранена в альбоме'
-            : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
-          setTab('materials');
-          load();
-        }} />
-        : tab === 'sketches' && canEdit ? <RdAlbumSketches key={albumId} albumId={albumId} />
-        : tab === 'comments' && canEdit ? <RdAlbumComments key={albumId} albumId={albumId} />
-        : tab === 'constructions' ? <ConstructionList rows={constructions} materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)} canEdit={canEdit && d.is_active}
-        onEdit={setConstructionForm} onDelete={(r) =>
-          mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
-        : tab === 'works' ? <>
-        <h3>Ведомость объёмов работ</h3>
+          }} />}
+      <section id="album-works" className="card album-section" aria-labelledby="album-works-title">
+        <header className="spread album-section-header">
+          <div><h2 id="album-works-title">Работы</h2><p>Ведомость объёмов работ по альбому</p></div>
+          {canEdit && d.is_active && <div className="btn-row">
+            <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>
+            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+          </div>}
+        </header>
       <Btn sm onClick={() => setShowWorkDetails((prev) => !prev)}>
         {showWorkDetails ? 'Свод по видам работ' : 'Детализация работ по конструкциям'}
       </Btn>
@@ -430,7 +429,16 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
         {showWorkDetails ? ' Факт показан по альбому, виду работ и конструкции.' : ' Суммы по видам работ и единицам для позиций ведомости.'}
       </div>
 
-      </> : <>
+      </section>
+
+      <section id="album-materials" className="card album-section" aria-labelledby="album-materials-title">
+        <header className="spread album-section-header">
+          <div><h2 id="album-materials-title">Материалы</h2><p>Плановая потребность и расход</p></div>
+          {canEdit && d.is_active && <div className="btn-row">
+            <Btn sm kind="primary" icon="+" onClick={() => setMaterialForm({})}>Добавить материал</Btn>
+            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+          </div>}
+        </header>
         <Btn sm onClick={() => setShowDetails((prev) => !prev)}>
           {showDetails ? 'Свод по материалам' : 'Детализация по конструкциям'}
         </Btn>
@@ -447,7 +455,45 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
             Удалить
           </Btn>
         </span> },
-      ].filter(Boolean)} /></>}
+      ].filter(Boolean)} />
+      </section>
+
+      <section id="album-constructions" className="card album-section" aria-labelledby="album-constructions-title">
+        <header className="spread album-section-header">
+          <div><h2 id="album-constructions-title">Конструкции</h2><p>Материалы по конструкциям</p></div>
+          {canEdit && d.is_active && <div className="btn-row">
+            <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
+            <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
+              onClick={() => setConstructionForm({ is_group: true })}>Создать группу</Btn>
+            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+          </div>}
+        </header>
+        <ConstructionList rows={constructions} materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)}
+          canEdit={canEdit && d.is_active} onEdit={setConstructionForm} onDelete={(r) =>
+            mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
+      </section>
+
+      {canEdit && d.is_active && <details id="album-rd" className="card album-extra"
+        open={openRd} onToggle={(e) => setOpenRd(e.currentTarget.open)}>
+        <summary>Импорт РД (PDF)</summary>
+        {openRd && <RdReview album={d} workTypes={workTypes.data?.items || []}
+          onApplied={({ counts, already_applied }) => {
+            toast(already_applied ? 'Ревизия уже сохранена в альбоме'
+              : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
+            load();
+            workTypes.reload();
+          }} />}
+      </details>}
+      {canEdit && <details id="album-sketches" className="card album-extra"
+        open={openSketches} onToggle={(e) => setOpenSketches(e.currentTarget.open)}>
+        <summary>Эскизы деталей</summary>
+        {openSketches && <RdAlbumSketches key={albumId} albumId={albumId} />}
+      </details>}
+      {canEdit && <details id="album-comments" className="card album-extra"
+        open={openComments} onToggle={(e) => setOpenComments(e.currentTarget.open)}>
+        <summary>Комментарии</summary>
+        {openComments && <RdAlbumComments key={albumId} albumId={albumId} />}
+      </details>}
       {progressOpen && <AlbumProgressSettings albumId={albumId} progress={d.progress}
         onClose={() => setProgressOpen(false)} onSave={(columns) => {
           setD((prev) => ({ ...prev, progress: { ...prev.progress, columns } }));
@@ -488,7 +534,7 @@ function AlbumDrawer({ albumId, canEdit, onClose }) {
             if (body.reference) workTypes.reload();
           }} />
       )}
-    </Modal>
+    </div>
   );
 }
 
