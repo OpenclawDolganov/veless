@@ -299,6 +299,55 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
         assert sum(r.volume for r in concrete_view(db)[0]) == pytest.approx(579.17)
 
 
+def test_explicit_work_survives_excel_material_overlap(env, parsed):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    revision = save_revision(doc, "committed")
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция 4"))
+        db.get(DrawingAlbum, 1).section_id = 1
+        db.add(WorkType(id=2, name="Уход за бетоном", unit_id=1))
+        db.add(ExcelHistoryBatch(id=1, site_id=1, kind="concrete", filename="Бетон.xlsx", digest="0" * 64,
+                                 applied_by_id=1, issues=[]))
+        db.add(ExcelHistoryRow(id=1, batch_id=1, album_id=1, stream="concrete_plan", sheet="Свод", row_no=10,
+                               amount=8.68, details={"construct": "Балка", "position": "Бм1.1", "grade": "B30",
+                                                     "plan": 8.68, "axis": "", "level": "", "work": "Бетонирование"}))
+        bind_rows(db)
+        db.commit()
+    sources = api.get(route(revision, "work-options")).json()["sources"]
+    concrete = next(source for source in sources if source["kind"] == "spec_concrete")
+    # Simulate the old importer recording an assignment whose work was skipped
+    # because the matching material was already present in Excel.
+    initial_options = {"work_bindings": {concrete["id"]: [1]}}
+    initial = api.post(route(revision, "preview"), json=initial_options).json()
+    assert api.post(route(revision, "apply"), json={**initial_options, "token": initial["token"]}).status_code == 200
+    with Session(engine) as db:
+        publication = db.get(AlbumRdPublication, 1)
+        publication.options = {**publication.options, "work_bindings": {str(concrete["id"]): [1, 2]}}
+        assert not db.scalar(select(func.count()).select_from(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 2))
+        db.commit()
+
+    options = {"work_bindings": {concrete["id"]: [1, 2]}}
+    preview = api.post(route(revision, "preview"), json=options).json()
+    assert preview["can_apply"]
+    assert any("Бетонирование" in warning and "Excel" in warning for warning in preview["work_warnings"])
+    beam_works = [row for row in preview["rows"] if row["kind"] == "works" and row["scope"] == "Бм1.1"]
+    assert [(r["name"], r["action"], Decimal(r["quantity"])) for r in beam_works] == [
+        ("Уход за бетоном", "create", Decimal("8.68")),
+    ]
+    assert api.post(route(revision, "apply"), json={**options, "token": preview["token"]}).status_code == 200
+    with Session(engine) as db:
+        count = db.scalar(select(func.count()).select_from(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 2))
+        assert count > 0
+        assert sum(row.volume for row in concrete_view(db)[0]) == pytest.approx(579.17)
+    retry = api.post(route(revision, "preview"), json=options).json()
+    assert not any(row["kind"] == "works" and row["action"] == "create" for row in retry["rows"])
+
+
 def test_assign_and_create_several_works_from_individual_specifications(env, parsed):
     api, engine, role = env
     doc = parsed.model_copy(deep=True)

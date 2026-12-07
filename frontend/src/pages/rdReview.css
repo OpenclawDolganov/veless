@@ -77,3 +77,7 @@
 .rd-album-body .rd-table-scroll { margin-top: 8px; }
 .rd-album-actions { margin: 10px 0; }
 .rd-album-actions input[type=checkbox] { vertical-align: middle; margin-right: 5px; }
+
+.rd-progress-works { gap: 0; }
+.rd-progress-works > .rd-album { margin: 0 12px 12px; }
+.rd-transfer-result { scroll-margin-top: 76px; }

@@ -510,10 +510,11 @@ def prepare(db, album, record, source, options):
     add_manual_quantities(specs, manual)
     if any(not bindings.get(table_id) for table_id in manual):
         raise HTTPException(422, "Выберите вид работ для введённого количества.")
-    if (same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
+    same_publication = (same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.file_sha256 == record["file_sha256"]
-            and (not options.replace_existing or publication.options.get("replace_existing"))):
+            and (not options.replace_existing or publication.options.get("replace_existing")))
+    if same_publication and not bindings:
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
 
@@ -651,6 +652,7 @@ def prepare(db, album, record, source, options):
         return None
 
     allowed_material_rows = set()
+    material_skip_reasons = {}
     for proposal in proposals:
         family, steel = proposal["family"], proposal["steel"]
         matches = material_names[material_identity(proposal["name"])]
@@ -681,8 +683,12 @@ def prepare(db, album, record, source, options):
         # Do not backfill works from a material whose conflicting plan was kept.
         if not why and (action != "skip" or reason == "Такой план уже сохранён"):
             allowed_material_rows.update(proposal["source_ids"])
+        elif reason:
+            material_skip_reasons.update(dict.fromkeys(proposal["source_ids"], reason))
 
     work_totals = {}
+    blocked_work = defaultdict(set)
+    protected_work = set()
     legacy = {family: getattr(options, f"{family}_work_id") for family in ("concrete", "rebar")}
     for family, work_id in legacy.items():
         if work_id and not work_factor(db.get(WorkType, work_id), family, legacy=True):
@@ -716,7 +722,20 @@ def prepare(db, album, record, source, options):
                     issues.append(f"Лист {entry['sheet_no']}: выбранный вид работ не подходит к единице «{entry['unit']}».")
                 continue
             for scope, row_id, amount in entry["parts"]:
-                if entry["adapter"] == "material" and not entry.get("manual") and row_id not in allowed_material_rows:
+                # Independent operations do not feed the specialist material plan.
+                # Keep the overlap guard for work types that can feed that plan.
+                if (entry["adapter"] == "material" and not entry.get("manual")
+                        and row_id not in allowed_material_rows
+                        and (work_id not in explicit or ref.is_concrete or ref.is_rebar)):
+                    blocked_work[table_id, ref.id].add(material_skip_reasons.get(
+                        row_id, "Не удалось подготовить связанный план материалов"))
+                    # A skipped contribution must not remove an existing work plan.
+                    node = nodes[scope][0] if len(nodes[scope]) == 1 else None
+                    if node or not scope:
+                        current = existing[WORKS].get((node.id if node else None, ref.id))
+                        if current:
+                            touched.add((WORKS, current.id))
+                            protected_work.add((ref.id, scope))
                     continue
                 # The same operation and construction can be supplied by several tables.
                 key = (work_id, scope)
@@ -733,7 +752,15 @@ def prepare(db, album, record, source, options):
 
     for proposal in work_totals.values():
         ref = proposal["ref"]
-        plan(WORKS, proposal, ref, ref.unit, proposal["factor"])
+        reason = ("Существующий план работ сохранён: часть объёма пересекается с другим планом"
+                  if (ref.id, proposal["scope"]) in protected_work else None)
+        plan(WORKS, proposal, ref, ref.unit, proposal["factor"], reason)
+    work_warnings = [
+        f"Лист {specs[table_id]['sheet_no']} · {specs[table_id]['title'] or specs[table_id]['label']}: "
+        f"«{db.get(WorkType, work_id).name}» — объём полностью или частично пропущен. "
+        + "; ".join(sorted(reasons))
+        for (table_id, work_id), reasons in sorted(blocked_work.items())
+    ]
 
     for (kind, item_id), old_hash in managed.items():
         if (kind, item_id) in touched:
@@ -752,13 +779,18 @@ def prepare(db, album, record, source, options):
         })
 
     counts = dict(Counter(r["action"] for r in rows))
+    if same_publication and not issues and not work_warnings and not any(
+        row["kind"] == WORKS and row["action"] != "skip" for row in rows
+    ):
+        return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
+                "can_apply": False, "counts": {}, "token": None}
     return {
         "already_applied": False, "rows": rows, "excluded": excluded, "issues": issues,
-        "counts": counts, "can_apply": bool(rows) and not issues,
+        "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows) and not issues,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
                          record["file_sha256"], options.model_dump() | {
                              "work_bindings": bindings, "manual_quantities": manual_json(manual)},
-                         rows, issues, publication.file_sha256 if publication else None]),
+                         rows, issues, work_warnings, publication.file_sha256 if publication else None]),
     }
 
 

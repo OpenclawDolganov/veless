@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 
@@ -20,6 +20,12 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   const [tab, setTab] = useState('materials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const resultSection = useRef(null);
+  const [changed, setChanged] = useState(false);
+
+  useEffect(() => {
+    if (preview || error) resultSection.current?.scrollIntoView({ block: 'start' });
+  }, [preview, error]);
   const endpoint = `/api/work-places/albums/${album.id}/rd-import/${revision.id}`;
 
   useEffect(() => {
@@ -42,11 +48,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       return { ...current, work_bindings: { ...current.work_bindings, [tableId]: next } };
     });
     setPreview(null);
+    setChanged(true);
   }
 
   function changeManual(tableId, field, value) {
     setManualDrafts((current) => ({ ...current, [tableId]: { ...current[tableId], [field]: value } }));
     setPreview(null);
+    setChanged(true);
   }
 
   const manualValid = (value, source) => {
@@ -83,6 +91,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   function change(key, value) {
     setOptions((current) => ({ ...current, [key]: value }));
     setPreview(null);
+    setChanged(true);
   }
 
   async function run(apply) {
@@ -92,11 +101,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
     try {
       if (apply) {
         const result = await post(`${endpoint}/apply`, { ...values, token: preview.token });
+        setChanged(false);
+        setPreview(null);
         onApplied?.(result);
       } else {
         const result = await post(`${endpoint}/preview`, values);
         setPreview(result);
-        if (Object.values(values.work_bindings).some((ids) => ids.length)) setTab('works');
+        setTab(prioritizeUnassigned || Object.values(values.work_bindings).some((ids) => ids.length) ? 'works' : 'materials');
       }
     } catch (e) {
       setError(errText(e));
@@ -120,6 +131,14 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
         <small>Конструкции и материалы попадут в общие справочники и план этого альбома.</small></div>
     </header>
     <div className="rd-album-body">
+      <div className="rd-actions rd-album-actions">
+        <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
+          onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
+        <button className="rd-primary" type="button" disabled={busy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
+        {changed && <strong role="status">Изменения ещё не сохранены</strong>}
+        {unfinishedManual && <span>Заполните объём и основание ручного ввода.</span>}
+      </div>
+
       <p>Арматура переносится во вкладку «Материалы» и в свод арматуры. Вид работы нужен только для заполнения вкладки «Работы».</p>
       {data && <>
         <p>Добавьте нужные виды работ к каждой спецификации. Один и тот же объём можно назначить
@@ -159,6 +178,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
                     setOptions((current) => { const next = { ...current.work_bindings }; delete next[source.id];
                       return { ...current, work_bindings: next }; });
                     setPreview(null);
+                    setChanged(true);
                   }}>Убрать ручной ввод и назначенные работы</button>}
                 </div>
                 {manual && !manualValid(manual, source) && <p>Укажите положительный объём и основание. Для штук допустимы только целые значения.</p>}
@@ -213,16 +233,20 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
           <p>Это другая ревизия. Выберите виды работ для её спецификаций и сверьте изменения в предпросмотре.</p>}
       </>}
       {catalogNotice && <p role="status">{catalogNotice}</p>}
-      <div className="rd-actions rd-album-actions">
-        <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
-          onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
-        <button type="button" disabled={busy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
-      </div>
+      <div ref={resultSection} className="rd-transfer-result">
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
       {preview && !preview.already_applied && <>
         {!!rebar.length && <p role="status">Арматура: к добавлению или обновлению — {rebarWrites},
           без изменений — {rebar.length - rebarWrites}. Причины указаны во вкладке «Материалы» предпросмотра.</p>}
+        <div className="rd-actions rd-album-actions">
+          <button type="button" className="rd-primary" disabled={busy || !preview.can_apply}
+            onClick={() => run(true)}>Подтвердить сохранение в альбом</button>
+          <span>Сверьте объёмы и причины пропусков перед сохранением.</span>
+        </div>
+        {!!preview.work_warnings?.length && <ul className="rd-alert">{preview.work_warnings.map((warning) =>
+          <li key={warning}>{warning}</li>)}</ul>}
+        {tab === 'works' && !rows.length && <p>Нет строк работ для переноса. Проверьте назначения и объёмы спецификаций.</p>}
         <p>Добавить: {preview.counts.create || 0} · Обновить: {preview.counts.update || 0} · Оставить: {preview.counts.skip || 0}
           {preview.counts.remove > 0 && ` · Снять прежний план: ${preview.counts.remove}`}</p>
         {!!Object.keys(preview.excluded).length && <p className="muted">В план не войдут: {Object.entries(preview.excluded)
@@ -241,11 +265,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
             <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}</td>
           </tr>)}</tbody>
         </table></div>}
-        <div className="rd-actions rd-album-actions">
-          <button type="button" className="rd-primary" disabled={busy || !preview.can_apply}
-            onClick={() => run(true)}>Подтвердить сохранение в альбом</button>
-        </div>
       </>}
+      </div>
     </div>
   </section>;
 }

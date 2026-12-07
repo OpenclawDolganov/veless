@@ -22,10 +22,10 @@ export default function RdProgressWorks({ album, workTypes, onApplied, onReview,
   }, [album.id]);
 
   const revision = revisions?.find((item) => String(item.id) === selected);
-  return <section ref={section} tabIndex={-1} className="rd-panel" aria-label="Добавление работ из РД">
+  return <section ref={section} tabIndex={-1} className="rd-review rd-progress-works rd-panel" aria-label="Добавление работ из РД">
     <div className="rd-panel-header">
       <strong>Добавление работ из РД</strong>
-      <button type="button" onClick={onClose}>К ведомости работ</button>
+      <button type="button" onClick={onClose}>Закрыть форму</button>
     </div>
     <div className="rd-album-body">
       <p>Назначьте виды работ нужным спецификациям, проверьте объёмы и подтвердите перенос.</p>
