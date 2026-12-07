@@ -136,19 +136,64 @@ def change_album_issue(catalog, album, issue_id, actor_id, *, note=None, close=F
         return {**row, **patch}
 
 
-def album_sketches(db, album_id):
-    publication = db.get(AlbumRdPublication, album_id)
-    if not publication:
-        return []
+def approved_album_revisions(catalog, album, store):
+    publication = catalog.get(AlbumRdPublication, album.id)
+    rows = store.execute("""
+        SELECT r.id, r.file_sha256, r.revision, d.cipher_norm,
+            (SELECT s.stamp_json FROM rd_sheet s WHERE s.revision_id=r.id AND s.sheet_no>0
+             ORDER BY s.page_index LIMIT 1) AS stamp_json
+        FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
+        WHERE r.status='committed' ORDER BY r.id DESC
+        """).fetchall()
+    allowed = {}
+    target = NUMBERED_SECTION.fullmatch(normalize(album.section.name)) if album.section else None
+    for row in rows:
+        cipher = row["cipher_norm"]
+        if publication and cipher != publication.cipher_norm:
+            continue
+        if cipher not in allowed:
+            owner = catalog.scalar(select(AlbumRdPublication.album_id).where(AlbumRdPublication.cipher_norm == cipher))
+            allowed[cipher] = (owner in (None, album.id)
+                               and {a.id for a in candidates(catalog, album.site_id, cipher)} == {album.id})
+        if not allowed[cipher]:
+            continue
+        section = json.loads(row["stamp_json"]).get("section") if row["stamp_json"] else None
+        actual = NUMBERED_SECTION.fullmatch(normalize(section))
+        if not (actual and target and int(actual[1]) != int(target[1])):
+            yield row
+
+
+def rebar_status(db, album):
+    publication = db.get(AlbumRdPublication, album.id)
     with rd.connection(initialized_rd()) as store:
-        return [dict(row) for row in store.execute("""
-            SELECT d.id, d.pos, d.variant_idx, s.sheet_no, s.title, r.revision
-            FROM rd_detail d JOIN rd_detail_image i ON i.detail_id=d.id
-            JOIN rd_sheet s ON s.id=d.sheet_id JOIN rd_revision r ON r.id=s.revision_id
-            JOIN rd_document doc ON doc.id=r.document_id
-            WHERE doc.cipher_norm=? AND r.file_sha256=? AND r.status='committed'
-            ORDER BY s.page_index, d.id
-            """, (publication.cipher_norm, publication.file_sha256))]
+        for revision in approved_album_revisions(db, album, store):
+            has_rebar = store.execute("""
+                SELECT 1 FROM rd_item i JOIN rd_table t ON t.id=i.table_id
+                JOIN rd_sheet s ON s.id=t.sheet_id WHERE s.revision_id=? AND t.kind='spec_rebar' LIMIT 1
+                """, (revision["id"],)).fetchone()
+            if has_rebar:
+                return "check_transfer" if publication and revision["file_sha256"] == publication.file_sha256 else "ready"
+    return "not_found"
+
+
+def album_sketches(db, album):
+    with rd.connection(initialized_rd()) as store:
+        for revision in approved_album_revisions(db, album, store):
+            rows = store.execute("""
+                SELECT d.id, d.pos, d.variant_idx, s.sheet_no, s.title, r.revision, s.id AS sheet_id,
+                    d.payload_json, i.detail_id IS NOT NULL AS has_image
+                FROM rd_detail d LEFT JOIN rd_detail_image i ON i.detail_id=d.id
+                JOIN rd_sheet s ON s.id=d.sheet_id JOIN rd_revision r ON r.id=s.revision_id
+                WHERE r.id=? ORDER BY s.page_index, d.id
+                """, (revision["id"],)).fetchall()
+            if rows:
+                result = []
+                for row in rows:
+                    item = dict(row)
+                    item["params"] = json.loads(item.pop("payload_json")).get("params", {})
+                    result.append(item)
+                return result
+    return []
 
 
 def source_snapshot(revision_id):

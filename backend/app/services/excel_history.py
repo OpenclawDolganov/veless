@@ -477,15 +477,16 @@ def rollup_history(items):
     return {k: round(sum(x.get(k, 0) for x in items), 3) for k in keys} | {"has_history": True}
 
 
-def tree_history(db, site_id, albums, constructions=None):
+def tree_history(db, site_id, albums, constructions=None, *, include_native=False):
     """Include native volumes separately, and exclude historical overlap from the total."""
     totals = history_totals(db, site_id, albums, constructions)
-    if not totals:
+    if not totals and not include_native:
         return {}
     from sqlalchemy import func
     from ..models import RebarPosition
 
-    ids = [a.id for a in albums if active_branch(a)]
+    ids = [a.id for a in albums if active_branch(a)
+           or (include_native and a.is_active and a.section_id is None)]
     native = {
         "concrete_fact": select(WorkFact.album_id, func.sum(WorkFact.volume))
         .join(WorkType, WorkType.id == WorkFact.work_type_id)

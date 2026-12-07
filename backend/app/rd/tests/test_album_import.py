@@ -106,6 +106,12 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
     assert api.post(route(revision, "preview"), json=opts).status_code == 409
     with staging.connection(write=True) as store:
         store.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (revision,))
+    before = api.get("/api/work-places/albums/1").json()
+    assert before["rd_rebar_status"] == "ready" and before["rebar_positions"] == 0
+    sketches = api.get(sketches_url).json()
+    assert any(not row["has_image"] and row["sheet_id"] for row in sketches)
+    sketch = next(row for row in sketches if row["pos"] == "Д5" and row["has_image"])
+    assert api.get(f"/api/rd/details/{sketch['id']}/image").headers["content-type"] == "image/webp"
     for bad in ("foreman", "manager"):
         role.effective_role = bad
         assert api.post(route(revision, "preview"), json=opts).status_code == 403
@@ -121,8 +127,8 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
         assert not db.scalar(select(func.count(AlbumMaterialItem.id)))
     saved = api.post(route(revision, "apply"), json=dict(opts, token=pending["token"]))
     assert saved.status_code == 200, saved.text
-    item, = api.get(sketches_url).json()
-    assert (item["pos"], item["sheet_no"], item["revision"]) == ("Д5", 3, "00")
+    assert api.get(sketches_url).json() == sketches
+    assert (sketch["pos"], sketch["sheet_no"], sketch["revision"]) == ("Д5", 3, "00")
     assert api.get(sketches_url.replace("/1/", "/2/")).json() == []
     again = api.post(route(revision, "apply"), json=dict(opts, token=pending["token"])).json()
     assert again["already_applied"] is True
@@ -132,6 +138,9 @@ def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
     assert data["concrete_volume"] == 579.17
     assert data["rebar_positions"] and data["rebar_planned"] > 0
     assert data["boq"] and data["materials"] and data["constructions"]
+    assert data["excel_history"]["rebar_plan"] == data["rebar_planned"]
+    work, = data["progress"]["work_rows"]
+    assert work["name"] == "Бетонирование" and work["plan"] == pytest.approx(579.17)
     with Session(engine) as db:
         count = Counter((p.material_id, p.construction_id) for p in db.scalars(select(AlbumMaterialItem)))
         assert max(count.values()) == 1
@@ -375,3 +384,34 @@ def test_assign_and_create_several_works_from_individual_specifications(env, par
         db.flush()
         assert sum(row[-1] for row in concrete_fact_buckets(db)) == 10
         assert sum(row[-2] for row in native_install_events(db)) == 100
+
+
+
+def test_album_progress_layout_permissions_and_fact_without_plan(env):
+    api, engine, role = env
+    path = "/api/work-places/albums/1"
+    with Session(engine) as db:
+        work = WorkType(name="Монтаж", unit_id=3)
+        db.add(work)
+        db.flush()
+        for album, volume in [(1, 4), (2, 9)]:
+            db.add(WorkFact(site_id=1, work_type_id=work.id, foreman_id=1,
+                            fact_date=date(2026, 1, 1), album_id=album, volume=volume))
+        db.commit()
+    base = api.get(path).json()["progress"]
+    assert base["work_rows"][0]["web"] == 4
+    assert base["work_rows"][0]["plan"] is None and base["work_rows"][0]["balance"] is None
+    custom = {"columns": [{"source": "web", "title": "Факт на площадке"},
+                          {"source": "name", "title": "Операция"}]}
+    for user_role in ("foreman", "manager"):
+        role.effective_role = user_role
+        assert api.put(f"{path}/progress", json=custom).status_code == 403
+    role.effective_role = "engineer"
+    assert api.put(f"{path}/progress", json=custom).json() == custom
+    role.effective_role = "admin"
+    assert api.get(path).json()["progress"]["columns"] == custom["columns"]
+    assert api.get(path.replace("/1", "/2")).json()["progress"]["columns"] == base["columns"]
+    invalid = {"columns": [{"source": "work_facts.volume", "title": "Факт"}]}
+    assert api.put(f"{path}/progress", json=invalid).status_code == 422
+    reset = {"columns": base["sources"]}
+    assert api.put(f"{path}/progress", json=reset).json() == reset

@@ -301,6 +301,15 @@ class DrawingAlbum(Base):
     __table_args__ = (UniqueConstraint("site_id", "code", name="uq_album_site_code"),)
 
 
+class AlbumProgressLayout(Base):
+    """Shared progress view configured for one album."""
+
+    __tablename__ = "album_progress_layouts"
+
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), primary_key=True)
+    columns: Mapped[list] = mapped_column(JSON)
+
+
 class AlbumConstruction(Base):
     """A construction or a material specification group within one RD album."""
 
