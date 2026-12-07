@@ -415,3 +415,115 @@ def test_album_progress_layout_permissions_and_fact_without_plan(env):
     assert api.put(f"{path}/progress", json=invalid).status_code == 422
     reset = {"columns": base["sources"]}
     assert api.put(f"{path}/progress", json=reset).json() == reset
+
+
+def test_manual_finished_product_quantity_is_verified_and_audited(env, parsed):
+    api, engine, role = env
+    doc = parsed.model_copy(deep=True)
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    rid = save_revision(doc, "committed")
+    options = api.get(route(rid, "work-options")).json()
+    embedded, = [item for item in options["sources"] if item["kind"] == "spec_embedded"]
+    coupler = next(item for item in options["sources"] if item["kind"] == "spec_coupler")
+    assert embedded["manual_allowed"] and embedded["quantity"] == "0"
+    assert not coupler["manual_allowed"]
+
+    manual = {"quantity": 7, "reason": "Согласованный чертёж Зд1"}
+    creation = {"table_id": embedded["id"], "name": "Установка закладных", "manual_quantity": manual}
+    role.effective_role = "foreman"
+    assert api.post(route(rid, "work-types"), json=creation).status_code == 403
+    assert api.post(route(rid, "preview"), json={"manual_quantities": {embedded["id"]: manual}}).status_code == 403
+    role.effective_role = "engineer"
+    for invalid in ({"quantity": 0, "reason": "РД"}, {"quantity": -1, "reason": "РД"},
+                    {"quantity": 1.5, "reason": "РД"}, {"quantity": 1, "reason": "  "}):
+        assert api.post(route(rid, "work-types"), json={**creation, "manual_quantity": invalid}).status_code == 422
+    assert api.post(route(rid, "work-types"), json={**creation, "table_id": coupler["id"]}).status_code == 422
+    assert api.post(route(rid, "work-types"), json={**creation, "table_id": 999999}).status_code == 422
+    work = api.post(route(rid, "work-types"), json=creation)
+    assert work.status_code == 200, work.text
+    work_id = work.json()["id"]
+    second = api.post(route(rid, "work-types"), json={**creation, "name": "Изготовление закладных"})
+    assert second.status_code == 200
+    second_id = second.json()["id"]
+    opts = {"work_bindings": {embedded["id"]: [work_id, second_id]}, "manual_quantities": {embedded["id"]: manual}}
+    preview = api.post(route(rid, "preview"), json=opts).json()
+    assert preview["can_apply"], preview
+    row, = [row for row in preview["rows"] if row["kind"] == "works" and row["ref_id"] == work_id]
+    assert Decimal(row["quantity"]) == 7 and row["unit"] == "шт"
+    assert "Ручной ввод:" in row["note"] and manual["reason"] in row["note"]
+    second_row, = [row for row in preview["rows"] if row["kind"] == "works" and row["ref_id"] == second_id]
+    assert Decimal(second_row["quantity"]) == 7 and second_row["unit"] == "шт"
+    assert api.post(route(rid, "preview"), json={"manual_quantities": {embedded["id"]: manual}}).status_code == 422
+    changed = {**opts, "manual_quantities": {embedded["id"]: {**manual, "quantity": 8}}}
+    assert api.post(route(rid, "apply"), json={**changed, "token": preview["token"]}).status_code == 409
+    assert api.post(route(rid, "apply"), json={**opts, "token": preview["token"]}).status_code == 200
+    assert api.post(route(rid, "preview"), json=opts).json()["already_applied"]
+    again = api.get(route(rid, "work-options")).json()
+    assert again["options"]["manual_quantities"][str(embedded["id"])] == {"quantity": "7", "reason": manual["reason"]}
+    with Session(engine) as db:
+        saved, = list(db.scalars(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == work_id)))
+        assert saved.planned_volume == 7 and manual["reason"] in saved.note
+        assert db.scalar(select(AlbumWorkItem.planned_volume).where(AlbumWorkItem.work_type_id == second_id)) == 7
+        materials = {r.material.name: r.planned_quantity for r in db.scalars(select(AlbumMaterialItem))
+                     if r.material.name.startswith("Закладная Зд1")}
+        assert sorted(materials.values()) == [1, 5]
+        event = db.scalar(select(AuditLog).where(AuditLog.action == "album_rd_import"))
+        assert event.detail["manual_quantities_before"] == {}
+        assert event.detail["manual_quantities_after"][str(embedded["id"])] == {"quantity": "7", "reason": manual["reason"]}
+
+    revised = {**manual, "reason": "Уточнение по ведомости"}
+    opts["manual_quantities"][embedded["id"]] = revised
+    preview = api.post(route(rid, "preview"), json=opts).json()
+    row, = [row for row in preview["rows"] if row["kind"] == "works" and row.get("ref_id") == work_id]
+    assert row["action"] == "update"
+    assert api.post(route(rid, "apply"), json={**opts, "token": preview["token"]}).status_code == 200
+    with Session(engine) as db:
+        saved, = list(db.scalars(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == work_id)))
+        assert revised["reason"] in saved.note and saved.planned_volume == 7
+        latest = db.scalar(select(AuditLog).where(AuditLog.action == "album_rd_import").order_by(AuditLog.id.desc()))
+        assert latest.detail["manual_quantities_before"][str(embedded["id"])] == {"quantity": "7", "reason": manual["reason"]}
+        assert latest.detail["manual_quantities_after"][str(embedded["id"])] == {"quantity": "7", "reason": revised["reason"]}
+
+
+
+def test_manual_volume_when_concrete_table_has_no_usable_quantity(env, parsed):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    sheet = next(sheet for sheet in doc.sheets if sheet.sheet_no == 2)
+    concrete = next(table for table in sheet.tables if table.kind == "spec_concrete")
+    sheet.tables = [concrete]
+    doc.sheets = [sheet]
+    for row in concrete.rows:
+        row.verified = True
+        row.volume_m3 = None
+    rid = save_revision(doc, "committed")
+    source, = api.get(route(rid, "work-options")).json()["sources"]
+    assert source["manual_allowed"] and source["unit"] == "м3"
+    with Session(engine) as db:
+        explicit = WorkType(name="Укладка бетона", unit_id=1, is_concrete=True)
+        db.add(explicit)
+        db.flush()
+        explicit_id = explicit.id
+        db.commit()
+    opts = {"concrete_work_id": 1, "work_bindings": {source["id"]: [explicit_id]},
+            "manual_quantities": {source["id"]: {"quantity": "12.375", "reason": "Ведомость объёмов"}}}
+    preview = api.post(route(rid, "preview"), json=opts).json()
+    assert preview["can_apply"], preview
+    row, = [r for r in preview["rows"] if r["kind"] == "works"]
+    assert row["ref_id"] == explicit_id
+    assert Decimal(row["quantity"]) == Decimal("12.375")
+    assert api.post(route(rid, "apply"), json={**opts, "token": preview["token"]}).status_code == 200
+    with Session(engine) as db:
+        row, = db.scalars(select(AlbumWorkItem)).all()
+        assert row.planned_volume == pytest.approx(12.375)
+        assert row.construction_id is None
+        assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 0
+        db.add(AlbumMaterialItem(album_id=1, material_id=1, unit_id=1, planned_quantity=12.375))
+        db.commit()
+    opts["manual_quantities"][source["id"]]["quantity"] = "13"
+    overlap = api.post(route(rid, "preview"), json=opts).json()
+    assert not overlap["can_apply"]
+    assert any("уже есть план бетона" in issue for issue in overlap["issues"])
