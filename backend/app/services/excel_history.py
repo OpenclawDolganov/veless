@@ -454,10 +454,15 @@ def history_entries(db, site_id, albums, streams=None, start=None, end=None):
 def history_totals(db, site_id, albums, constructions=None):
     """Rollups use current album parents, even after a move in the tree."""
     totals = defaultdict(lambda: defaultdict(float))
+    from .album_pdf_plan import rows_by_album
+
+    published = rows_by_album(db, [album.id for album in albums])
     scopes = {}
     for _, row, position, overlap, at_album in history_entries(db, site_id, albums):
         stats = totals[row.album_id]
-        add_history(stats, row, overlap, position)
+        if row.album_id not in published or not row.stream.endswith("_plan"):
+            # An Excel plan is journal evidence only once a PDF is published.
+            add_history(stats, row, overlap, position if row.album_id not in published else None)
         if overlap and row.amount and not at_album:
             stats[row.stream + "_unallocated_overlap"] += row.amount
         if constructions is not None:
@@ -498,13 +503,16 @@ def rollup_history(items):
     return {k: round(sum(x.get(k, 0) for x in items), 3) for k in keys} | {"has_history": True}
 
 
-def tree_history(db, site_id, albums, constructions=None, *, include_native=False):
+def tree_history(db, site_id, albums, constructions=None, *, include_native=False, pdf_stats=None):
     """Include native volumes separately, and exclude historical overlap from the total."""
     totals = history_totals(db, site_id, albums, constructions)
-    if not totals and not include_native:
-        return {}
     from sqlalchemy import func
     from ..models import RebarPosition
+    from .album_pdf_plan import rows_by_album
+
+    published = rows_by_album(db, pdf_stats) if pdf_stats else {}
+    if not totals and not include_native and not published:
+        return {}
 
     ids = [a.id for a in albums if active_branch(a)
            or (include_native and a.is_active and a.section_id is None)]
@@ -517,7 +525,7 @@ def tree_history(db, site_id, albums, constructions=None, *, include_native=Fals
         .join(ShopRecord, ShopRecord.position_id == RebarPosition.id)
         .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id),
     }
-    result = {aid: dict(totals.get(aid, {}), has_history=aid in totals) for aid in ids}
+    result = {aid: dict(totals.get(aid, {}), has_history=aid in totals or aid in published) for aid in ids}
     for stream, q in native.items():
         by_album = dict(db.execute(q).all())
         for aid, stats in result.items():
@@ -534,6 +542,16 @@ def tree_history(db, site_id, albums, constructions=None, *, include_native=Fals
         stats["rebar_install_total"] = round(installed[aid] + stats.get("rebar_install", 0)
                                               - stats.get("rebar_install_overlap", 0), 3)
         add_balances(stats)
+        if aid in published:
+            for stream, stem, plan_key, done_key in (
+                ("concrete_fact", "concrete", "concrete_volume", "concrete_done_on_plan"),
+                ("rebar_install", "rebar", "rebar_planned", "rebar_done_on_plan"),
+            ):
+                plan = pdf_stats[aid][plan_key]
+                if plan:
+                    stats[f"{stem}_plan"] = plan
+                    if not stats.get(stream + "_unallocated_overlap"):
+                        stats[stream + "_balance"] = round(plan - pdf_stats[aid][done_key], 3)
     return result
 
 

@@ -282,7 +282,7 @@ def body(s: Suite) -> None:
     txt = _texts(ws)
     s.check("заголовок свода", any("СВОД" in t.upper() or "бетонирован" in t.lower() for t in txt))
     s.check("шапка: Альбом РД / Секция / Конструкция / Объём / Уложено",
-            all(h in txt for h in ("Альбом РД", "Секция", "Конструкция", "Объём, м³",
+            all(h in txt for h in ("Альбом РД", "Секция", "Конструкция", "Объём работ по РД (м³)",
                                    "Уложено, м³")), str(txt[:14]))
     s.check("в файле шифр альбома КЖ-15.1", any("КЖ-15.1" in t for t in txt))
     s.check("в файле итог 12 881,56", any("12881" in t.replace(" ", "") for t in txt),

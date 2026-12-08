@@ -175,7 +175,7 @@ def _recipients(db: Session, sched: ReportSchedule) -> list[dict]:
 
 def run_schedule_once(db: Session, sched: ReportSchedule, *, trigger: str = "scheduler",
                       user=None) -> dict:
-    filters = dict(sched.config or {})
+    filters = rc.report_config(sched.report_code, sched.config)
     filters.setdefault("date_to", datetime.now().date().isoformat())
     filters.setdefault("date_from",
                        (datetime.now().date() - timedelta(days=6)).isoformat())

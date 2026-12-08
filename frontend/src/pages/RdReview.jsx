@@ -22,7 +22,7 @@ const FIELDS = [
   ['steel_class', 'Класс стали'], ['concrete_class', 'Класс бетона'], ['concrete_grade', 'Марка бетона'],
   ['diameter_mm', 'Диаметр, мм'], ['length_mm', 'Длина, мм'], ['qty', 'Количество'], ['unit', 'Ед.'],
   ['mass_unit_kg', 'Масса ед., кг'], ['mass_total_kg', 'Масса всего, кг'],
-  ['volume_m3', 'Объём, м³'], ['plate_thickness_mm', 'Толщина плиты, мм'], ['note', 'Примечание'],
+  ['volume_m3', 'Объём работ по РД (м³)'], ['plate_thickness_mm', 'Толщина плиты, мм'], ['note', 'Примечание'],
   ['uncertain', 'Неопределённо'], ['length_variable', 'Переменная длина'], ['length_is_total', 'Погонная длина'],
 ];
 const MiB = 1024 * 1024;
@@ -433,7 +433,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     </section>}
     {!album && meta?.status === 'committed' && <section className="rd-panel rd-publish-check" aria-label="Перенос данных РД">
       <strong>Опубликованная ревизия готова к переносу в альбом</strong>
-      <p>Чтобы добавить бетон и арматуру в план, откройте нужный альбом → «Импорт РД (PDF)»,
+      <p>Чтобы перенести объёмы по бетону и арматуре, откройте нужный альбом → «Импорт РД (PDF)»,
         выберите эту ревизию, нажмите «Проверить перенос» и подтвердите сохранение.</p>
       <Link to="/structure">Открыть «Древо объекта»</Link>
     </section>}
@@ -480,7 +480,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           </header>
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
-            <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th><th>{table.kind === 'spec_concrete' ? 'Объём, м³' : 'Масса всего, кг'}</th><th>Проверка</th></tr></thead>
+            <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th><th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : 'Масса всего, кг'}</th><th>Проверка</th></tr></thead>
             <tbody>{table.rows.map((r) => {
               const linked = issues.filter((f) => !f.resolved && f.sheet_no === sheet.sheet_no && f.pos === r.pos &&
                 (!f.payload.bbox || String(f.payload.bbox) === String(r.prov.bbox)));

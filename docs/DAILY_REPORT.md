@@ -80,11 +80,21 @@
 
 ## 3. Заморозка дня (409)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e92eae982b1f1744502390e0ea0b8ce2f599f98851712e3a8ad8e3e09f18937c -->
+
 После `submitted` **факты и работы за эту дату заморожены**: любые изменения
 фактов прорабом возвращают **409** до возврата отчёта офисом (`returned`).
 После возврата правки снова разрешены; после `verified` отчёт не правится никем,
 кроме администраторского аудита. Офис **не редактирует** чужие отчёты и факты
 (403) — только просматривает, проверяет и возвращает с причиной.
+
+В карточке отчёта кнопка «Удалить отчёт» доступна только администратору. После подтверждения отчёт любого статуса и его перекличка, табель и строки отчёта удаляются. Факты выполнения, записи журнала цеха и история подписей сохраняются. Удаление записывается в аудит.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ---
 
@@ -187,13 +197,18 @@
 
 ## 8. Карта API цикла
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:8371d3c6373e6fcea581b837716e97d952f3bb5a9abd5744675afc6f9022db87 -->
+
 | Метод и путь | Назначение |
 |---|---|
 | `GET /api/daily-report` | экран прораба за дату/смену (+ next_actions, frozen, office_view) |
 | `GET /api/daily-report/history` | история черновиков/отправок прораба |
-| `GET /api/reports`, `GET /api/reports/{id}` | реестр офиса и карточка отчёта (can_edit/can_verify/can_return) |
+| `GET /api/reports`, `GET /api/reports/{id}` | реестр офиса и карточка отчёта (can_edit/can_delete/can_verify/can_return) |
 | `POST/PATCH /api/reports/{id}/rollcall`, `DELETE …/rollcall/{rid}` | перекличка |
 | `PATCH /api/reports/{id}` | смена, погода, примечание |
+| `DELETE /api/reports/{id}` | удаление отчёта с записью в аудит; только администратор |
 | `POST/PATCH/DELETE /api/reports/{id}/work-items[/{iid}]` | работы за смену (+ арматурные подпозиции) |
 | `POST/PATCH/DELETE /api/reports/{id}/machinery[/{mid}]` | техника и машино-часы |
 | `POST/PATCH/DELETE /api/reports/{id}/materials[/{mid}]` | материалы |
@@ -203,5 +218,7 @@
 | `GET /api/reports/{id}/shift.xlsx` и др. | выгрузки (§6) |
 | `GET/POST/PATCH/DELETE /api/facts[…]` | журнал фактов выполнения (синхронен с отчётом) |
 | `GET /api/facts/today` | «Работы на сегодня»: сменное задание + факты прораба |
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Права доступа цикла — в `docs/ARCHITECTURE.md` §4 (матрица RBAC).

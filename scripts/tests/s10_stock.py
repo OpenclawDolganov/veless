@@ -64,9 +64,9 @@ def body(s: Suite) -> None:
     s.near("изготовлено = KPI свода армирования", k["manufactured_weight"],
            rk["manufactured"], 0.5)
     s.near("смонтировано = KPI свода армирования", k["installed_weight"], rk["installed"], 0.5)
-    s.near("остаток = проект − смонтировано", k["remaining_weight"],
+    s.near("остаток = объём по рд − смонтировано", k["remaining_weight"],
            k["planned_weight"] - k["installed_weight"], 0.2)
-    s.near("остаток в штуках = проект − смонтировано", k["remaining_count"],
+    s.near("остаток в штуках = объём по рд − смонтировано", k["remaining_count"],
            k["planned_count"] - k["installed_count"], 0.2)
     s.near("% монтажа = смонтировано/проект", k["install_percent"],
            k["installed_weight"] / k["planned_weight"] * 100, 0.05)
@@ -119,7 +119,7 @@ def body(s: Suite) -> None:
                 for x in sec["rows"]),
             str([(x["title"], x["manufactured_weight"],
                   [c["manufactured_weight"] for c in x["children"]]) for x in sec["rows"]][:2]))
-    s.check("остаток = проект − смонтировано (секции)",
+    s.check("остаток = объём по рд − смонтировано (секции)",
             all(abs(float(x["remaining_weight"])
                     - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in sec["rows"]))
@@ -159,7 +159,7 @@ def body(s: Suite) -> None:
            k["planned_weight"], 1)
     s.near("изготовлено по альбомам = разрезу секций", alb["total"]["manufactured_weight"],
            sec["total"]["manufactured_weight"], 0.5)
-    s.check("остаток = проект − смонтировано (альбомы)",
+    s.check("остаток = объём по рд − смонтировано (альбомы)",
             all(abs(float(x["remaining_weight"])
                     - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in alb["rows"]))
@@ -223,7 +223,7 @@ def body(s: Suite) -> None:
            k["planned_weight"], 1)
     s.near("изготовлено по позициям = журналу без непривязанных",
            pos["total"]["manufactured_weight"], SHOP_WEIGHT - UNLINKED_WEIGHT, 1)
-    s.check("остаток = проект − смонтировано (позиции)",
+    s.check("остаток = объём по рд − смонтировано (позиции)",
             all(abs(float(x["remaining_weight"])
                     - (float(x["planned_weight"]) - float(x["installed_weight"]))) < 0.2
                 for x in pos["rows"]))
@@ -374,10 +374,10 @@ def body(s: Suite) -> None:
         txt = _texts(wb["Склад"])
         s.check(f"заголовок разреза ({cut})", any(TITLES[cut] in t for t in txt), str(txt[:3]))
         s.check(f"в файле правило остатка ({cut})",
-                any("проект − смонтировано" in t.lower() for t in txt), str(txt[:4]))
+                any("объём по рд − смонтировано" in t.lower() for t in txt), str(txt[:4]))
         s.check(f"шапка колонок ({cut})",
-                all(h in txt for h in ("План, кг", "Изготовлено, кг", "Смонтировано, кг",
-                                       "Остаток монтажа, кг", "% монтажа", "% плана")), str(txt[:14]))
+                all(h in txt for h in ("Объём работ по РД (кг)", "Изготовлено, кг", "Смонтировано, кг",
+                                       "Остаток монтажа, кг", "% монтажа", "Готовность по РД, %")), str(txt[:14]))
         s.check(f"строка ИТОГО ({cut})", "ИТОГО" in txt)
         s.check(f"выпуск без привязки вынесен отдельно ({cut})",
                 any("без привязки" in t for t in txt),

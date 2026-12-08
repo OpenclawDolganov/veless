@@ -69,14 +69,14 @@ function SvodTab() {
     <div>
       <p className="small muted">Итоги по проекту. Изготовление в цеху и монтаж в конструкциях учитываются отдельно.</p>
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
-        <Kpi label="Проект, кг" value={nf(k.planned, 1)} sub={`${nf(k.positions, 0)} позиций · ${k.albums} альбомов`} />
+        <Kpi label="Объём работ по РД (кг)" value={nf(k.planned, 1)} sub={`${nf(k.positions, 0)} позиций · ${k.albums} альбомов`} />
         <Kpi label="Изготовлено, кг" value={nf(k.manufactured, 1)} kind="info"
           sub={`${nf(k.shop_records, 0)} записей цеха`} />
         <Kpi label="Смонтировано, кг" value={nf(k.installed, 1)} kind="ok" />
         <Kpi label="Осталось смонтировать, кг" value={nf(k.remaining, 1)} kind="warn"
-          sub="проект − монтаж по позициям с планом" />
-        <Kpi label="Готовность монтажа" value={`${nf(k.readiness, 2)} %`} sub="смонтировано / проект" />
-        <Kpi label="Готовность изготовления" value={`${nf(k.manufacture_readiness, 2)} %`} sub="изготовлено / проект" />
+          sub="объём по РД − монтаж по позициям с указанным объёмом" />
+        <Kpi label="Готовность монтажа" value={`${nf(k.readiness, 2)} %`} sub="смонтировано / объём по РД" />
+        <Kpi label="Готовность изготовления" value={`${nf(k.manufacture_readiness, 2)} %`} sub="изготовлено / объём по РД" />
       </div>
 
       <Card title="Разбивка по альбомам РД" flat
@@ -93,7 +93,7 @@ function SvodTab() {
           { key: 'section', title: 'Секция' },
           { key: 'positions', title: 'Позиций', num: true },
           { key: 'pieces', title: 'Штук', num: true, render: (r) => nf(r.pieces, 0) },
-          { key: 'planned', title: 'Проект, кг', num: true, render: (r) => nf(r.planned, 1) },
+          { key: 'planned', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned, 1) },
           { key: 'manufactured', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured, 1) },
           { key: 'installed', title: 'Смонтировано, кг', num: true, render: (r) => nf(r.installed, 1) },
           { key: 'remaining', title: 'Остаток монтажа, кг', num: true, render: (r) => nf(r.remaining, 1) },
@@ -115,7 +115,7 @@ function SvodTab() {
           { key: 'diameter', title: 'Ø', num: true, render: (r) => nf(r.diameter, 0) },
           { key: 'grade', title: 'Класс' },
           { key: 'weight_per_meter', title: 'кг/м', num: true, render: (r) => nf(r.weight_per_meter, 3) },
-          { key: 'planned', title: 'Проект, кг', num: true, render: (r) => nf(r.planned, 1) },
+          { key: 'planned', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned, 1) },
           { key: 'manufactured', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured, 1) },
           { key: 'installed', title: 'Смонтировано, кг', num: true, render: (r) => nf(r.installed, 1) },
           { key: 'remaining', title: 'Остаток монтажа, кг', num: true, render: (r) => nf(r.remaining, 1) },
@@ -163,7 +163,7 @@ function SvodTab() {
                 { key: 'length', title: 'Длина, м', num: true, render: (r) => nf(r.length, 2) },
                 { key: 'total_count', title: 'Шт', num: true, render: (r) => nf(r.total_count, 0) },
                 { key: 'weight_per_meter', title: 'кг/м', num: true, render: (r) => nf(r.weight_per_meter, 3) },
-                { key: 'planned_weight', title: 'Проект, кг', num: true, render: (r) => nf(r.planned_weight, 1) },
+                { key: 'planned_weight', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned_weight, 1) },
                 { key: 'manufactured_weight', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured_weight, 1) },
                 { key: 'installed_weight', title: 'Смонтировано, кг', num: true, render: (r) => nf(r.installed_weight, 1) },
                 { key: 'readiness', title: '%', num: true, render: (r) => nf(r.readiness, 1) },
@@ -173,7 +173,7 @@ function SvodTab() {
               onPage={(pg) => setOffset((pg - 1) * LIMIT)} />
             {p.totals && (
               <div className="muted small" style={{ marginTop: 6 }}>
-                По выборке: проект {nf(p.totals.planned, 1)} кг · изготовлено {nf(p.totals.manufactured, 1)} кг ·
+                По выборке: объём работ по РД {nf(p.totals.planned, 1)} кг · изготовлено {nf(p.totals.manufactured, 1)} кг ·
                 смонтировано {nf(p.totals.installed, 1)} кг · штук {nf(p.totals.pieces, 0)}
               </div>
             )}
@@ -186,7 +186,7 @@ function SvodTab() {
           setPlanForm(false);
           if (material) { setPlace({ album_id: aid }); setDiameter(''); setGrade(''); setSearch(''); setOnlyMoving(false); setOffset(0); }
           kpi.reload(); facets.reload(); albums.reload(); materials.reload(); pos.reload();
-          toast(material ? 'Проектная масса сохранена' : 'Конструкция добавлена в альбом РД', 'ok');
+          toast(material ? 'Масса по РД сохранена' : 'Конструкция добавлена в альбом РД', 'ok');
         }} />}
       {detail && <PositionModal pid={detail} onClose={() => setDetail(null)} />}
     </div>
@@ -210,7 +210,7 @@ function PositionModal({ pid, onClose }) {
             <span className="chip">{data.section}</span>
             <span className="chip">{data.construct} · {data.element}</span>
             <span className="chip">Ф{nf(data.diameter, 0)} {data.grade} · L={nf(data.length, 2)} м · {nf(data.weight_per_meter, 3)} кг/м</span>
-            <span className="chip">Проект: {nf(data.planned_weight, 1)} кг ({nf(data.total_count, 0)} шт)</span>
+            <span className="chip">Объём работ по РД: {nf(data.planned_weight, 1)} кг ({nf(data.total_count, 0)} шт)</span>
             <span className="chip">Изготовлено: {nf(data.manufactured_weight, 1)} кг</span>
             <span className="chip">Смонтировано: {nf(data.installed_weight, 1)} кг</span>
             <span className="chip">Остаток монтажа: {nf(data.remaining_weight, 1)} кг</span>
@@ -368,7 +368,7 @@ function ShopTab() {
           { key: 'former_codes', title: 'Прежние шифры', cls: 'detailed', render: (x) => (x.former_codes || []).join(', ') || '—' },
           { key: 'section', title: 'Секция' },
           { key: 'positions', title: 'Позиций', num: true },
-          { key: 'planned', title: 'Проект, кг', num: true, render: (x) => nf(x.planned, 1) },
+          { key: 'planned', title: 'Объём работ по РД (кг)', num: true, render: (x) => nf(x.planned, 1) },
           { key: 'manufactured', title: 'Изготовлено, кг', num: true, render: (x) => nf(x.manufactured, 1) },
           { key: 'period_weight', title: 'За период, кг', num: true, render: (x) => nf(x.period_weight, 1) },
           { key: 'installed', title: 'Смонтировано, кг', num: true, render: (x) => nf(x.installed, 1) },
@@ -574,12 +574,12 @@ function StockTab() {
     <div>
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
         <Kpi label="Остаток монтажа, кг" value={nf(k.remaining_weight, 1)} kind="warn"
-          sub="проект − монтаж по позициям с планом" />
+          sub="объём по РД − монтаж по позициям с указанным объёмом" />
         <Kpi label="Остаток монтажа, шт" value={nf(k.remaining_count, 0)} />
         <Kpi label="Изготовлено, кг" value={nf(k.manufactured_weight, 1)} />
         <Kpi label="Смонтировано, кг" value={nf(k.installed_weight, 1)} kind="ok" />
-        <Kpi label="Проект, кг" value={nf(k.planned_weight, 1)} sub={`${nf(k.positions, 0)} позиций`} />
-        <Kpi label="Готовность монтажа" value={`${nf(k.plan_percent, 2)} %`} sub="от проекта" />
+        <Kpi label="Объём работ по РД (кг)" value={nf(k.planned_weight, 1)} sub={`${nf(k.positions, 0)} позиций`} />
+        <Kpi label="Готовность монтажа" value={`${nf(k.plan_percent, 2)} %`} sub="от объёма по РД" />
       </div>
 
       {k.unlinked && k.unlinked.weight > 0 && (
@@ -627,8 +627,8 @@ function StockTab() {
                 <span style={{ paddingLeft: r.__level ? 18 : 0 }}>{r.__level ? '└ ' : ''}{r.work_place_path && r.work_place_path !== r.title ? `${r.work_place_path} · ` : ''}{r.title}</span>
               ) },
               { key: 'positions', title: 'Позиций', num: true },
-              { key: 'planned_count', title: 'Проект, шт', num: true, render: (r) => nf(r.planned_count, 0) },
-              { key: 'planned_weight', title: 'Проект, кг', num: true, render: (r) => nf(r.planned_weight, 1) },
+              { key: 'planned_count', title: 'Количество по РД (шт)', num: true, render: (r) => nf(r.planned_count, 0) },
+              { key: 'planned_weight', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned_weight, 1) },
               { key: 'manufactured_count', title: 'Изготовлено, шт', num: true, render: (r) => nf(r.manufactured_count, 0) },
               { key: 'manufactured_weight', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured_weight, 1) },
               { key: 'installed_count', title: 'Смонтировано, шт', num: true, render: (r) => nf(r.installed_count, 0) },
@@ -672,7 +672,7 @@ function StockDetailModal({ cut, rowKey, title, onClose }) {
               <Table compact rows={data.albums} empty="—" columns={[
                 { key: 'title', title: 'Альбом' },
                 { key: 'positions', title: 'Позиций', num: true },
-                { key: 'planned_weight', title: 'Проект, кг', num: true, render: (r) => nf(r.planned_weight, 1) },
+                { key: 'planned_weight', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned_weight, 1) },
                 { key: 'manufactured_weight', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured_weight, 1) },
                 { key: 'installed_weight', title: 'Смонтировано, кг', num: true, render: (r) => nf(r.installed_weight, 1) },
                 { key: 'remaining_weight', title: 'Остаток монтажа, кг', num: true, render: (r) => nf(r.remaining_weight, 1) },
@@ -682,8 +682,8 @@ function StockDetailModal({ cut, rowKey, title, onClose }) {
           <Card title="Позиции" flat>
             <Table compact rows={data.positions || []} empty="—" columns={[
               { key: 'title', title: 'Позиция' },
-              { key: 'positions', title: 'Шт по проекту', num: true, render: (r) => nf(r.planned_count, 0) },
-              { key: 'planned_weight', title: 'Проект, кг', num: true, render: (r) => nf(r.planned_weight, 1) },
+              { key: 'positions', title: 'Количество по РД (шт)', num: true, render: (r) => nf(r.planned_count, 0) },
+              { key: 'planned_weight', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.planned_weight, 1) },
               { key: 'manufactured_weight', title: 'Изготовлено, кг', num: true, render: (r) => nf(r.manufactured_weight, 1) },
               { key: 'installed_weight', title: 'Смонтировано, кг', num: true, render: (r) => nf(r.installed_weight, 1) },
               { key: 'remaining_weight', title: 'Остаток монтажа, кг', num: true, render: (r) => nf(r.remaining_weight, 1) },

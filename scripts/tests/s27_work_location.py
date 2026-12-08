@@ -16,7 +16,7 @@ def walk(nodes):
 
 
 def body(s):
-    pro, eng = s.client("prorab"), s.client("engineer")
+    pro, eng, admin = s.client("prorab"), s.client("engineer"), s.client("admin")
     day = (date.today() - timedelta(days=400)).isoformat()
     marker = uid("place")
     tree = eng.get("/api/object-tree", params={"with_stats": False}).json()
@@ -113,9 +113,10 @@ def body(s):
             for item in current.json()["work_items"]:
                 if not item["is_auto"]:
                     pro.delete(f"{path}/work-items/{item['id']}").raise_for_status()
-            pro.delete(path).raise_for_status()
+            admin.delete(path).raise_for_status()
         pro.close()
         eng.close()
+        admin.close()
 
 
 if __name__ == "__main__":

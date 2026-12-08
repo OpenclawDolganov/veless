@@ -186,7 +186,7 @@ def _brief_shop(db: Session, user: User) -> list[dict]:
             if over_plan <= 3:
                 items.append(_item(f"shop.overplan.{pos_id}", "check", "warn",
                                    f"Позиция {pos.album_code or ''} {pos.position_no or ''}: изготовлено больше РД",
-                                   f"Изготовлено {pos.manufactured_weight or 0:.1f} кг при плане РД "
+                                   f"Изготовлено {pos.manufactured_weight or 0:.1f} кг при объёме работ по РД "
                                    f"{pos.planned_weight or 0:.1f} кг — укажите причину (обрезь, замена Ø, ошибка РД) "
                                    "или скорректируйте записи цеха.",
                                    {"type": "goto", "to": "/rebar"}))
@@ -231,7 +231,7 @@ def _brief_manager(db: Session, user: User) -> list[dict]:
     plan, made = steel["planned"], steel["manufactured"]
     if plan > 0:
         items.append(_item("digest.rebar", "digest", "info",
-                           f"Арматура: изготовлено {made / plan * 100:.0f}% плана РД",
+                           f"Арматура: изготовлено {made / plan * 100:.0f}% объёма работ по РД",
                            f"{made:,.0f} кг из {plan:,.0f} кг по активным позициям.".replace(",", " "),
                            {"type": "goto", "to": "/rebar"}))
     return items

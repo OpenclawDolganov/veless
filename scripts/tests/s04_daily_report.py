@@ -365,7 +365,7 @@ def body(s: Suite) -> None:
     r = pro.post(f"/api/reports/{rid}/sign", json={})
     s.status("повторная подпись отправленного отчёта", r, 409)
     r = pro.delete(f"/api/reports/{rid}")
-    s.status("прораб не может удалить отправленный отчёт", r, 409)
+    s.status("прораб не может удалить отправленный отчёт", r, 403)
     r = pro.get("/api/facts", params={"date_from": DAY.isoformat(), "date_to": DAY.isoformat()})
     s.status("чтение своих фактов за замороженную дату", r, 200)
     s.check("факты дня привязаны к отчёту",
@@ -484,11 +484,19 @@ def body(s: Suite) -> None:
     s.status("история смен прораба", r, 200)
     s.check("отчёт в истории", any(x["id"] == rid for x in r.json()["items"]))
     r = pro.delete(f"/api/reports/{night_id}")
-    s.status("прораб удаляет свой пустой черновик", r, 200)
+    s.status("прораб не удаляет свой пустой черновик", r, 403)
+    for client, role in ((eng, "инженер"), (mgr, "руководитель"), (pro, "прораб"), (admin, "администратор")):
+        detail = client.get(f"/api/reports/{night_id}").raise_for_status().json()
+        s.eq(f"право удаления в карточке: {role}", detail["can_delete"], client is admin)
+    with s.client() as anon:
+        s.status("без авторизации отчёт не удаляется", anon.delete(f"/api/reports/{night_id}"), 401)
+    s.status("администратор удаляет черновик", admin.delete(f"/api/reports/{night_id}"), 200)
     r = admin.delete(f"/api/reports/{rid}")
     s.status("админ удаляет проверенный отчёт (уборка набора)", r, 200)
     r = pro.get(f"/api/reports/{rid}")
     s.status("отчёта больше нет", r, 404)
+    history = pro.get("/api/daily-report/history", params={"days": 45}).raise_for_status().json()
+    s.check("удалённых отчётов нет в истории", all(x["id"] not in (rid, night_id) for x in history["items"]))
 
     for c in (pro, eng, mgr, admin, other):
         c.close()

@@ -159,13 +159,13 @@ const ru = {
   'rebar.tab.svod': 'Свод',
   'rebar.tab.shop': 'Цех',
   'rebar.tab.stock': 'Склад',
-  'rebar.planned': 'Проект, кг',
+  'rebar.planned': 'Объём работ по РД (кг)',
   'rebar.manufactured': 'Изготовлено, кг',
   'rebar.installed': 'Смонтировано, кг',
   'rebar.remaining': 'Остаток, кг',
   'rebar.readiness': 'Готовность',
 
-  'concrete.volume': 'Объём, м³',
+  'concrete.volume': 'Объём работ по РД (м³)',
   'concrete.poured': 'Уложено, м³',
   'concrete.remaining': 'Остаток, м³',
 

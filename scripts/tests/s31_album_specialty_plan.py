@@ -67,7 +67,19 @@ def body(s):
             "filters": {"album_id": str(aid)},
         }).raise_for_status().json()["rows"]
         s.check("реестр центра отчётов содержит новую позицию",
-                any(row["Элемент"] == key and row["План, кг"] == 2250 for row in registry))
+                any(row["Элемент"] == key and row["Объём работ по РД (кг)"] == 2250 for row in registry))
+
+        selected = eng.post("/api/reports-center/rebar_registry/run", json={
+            "filters": {"album_id": str(aid)}, "columns": ["Элемент", "План, кг"],
+        }).raise_for_status().json()
+        s.eq("старый выбор столбца возвращает новые подписи и прежние объёмы", selected["rows"],
+             [{"Элемент": row["Элемент"], "Объём работ по РД (кг)": row["Объём работ по РД (кг)"]}
+              for row in registry])
+        exported = eng.get("/api/reports-center/rebar_registry/export", params={
+            "album_id": aid, "fmt": "csv", "columns": "Элемент,План, кг",
+        }).raise_for_status().content.decode("utf-8-sig")
+        s.check("старый выбор столбца в CSV отдаёт новую подпись и объём",
+                "Объём работ по РД (кг)" in exported and "2250" in exported)
 
         report = pro.get("/api/daily-report", params={"on_date": "2025-04-12"}).raise_for_status().json()
         report_path = f"/api/reports/{report['id']}"

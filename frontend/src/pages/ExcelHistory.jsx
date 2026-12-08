@@ -10,9 +10,9 @@ const UNMAPPED = {
   inactive: 'Нет действующей секции или ветки',
 };
 const STREAMS = {
-  concrete_plan: 'Бетон: проект по РД',
+  concrete_plan: 'Бетон: объём работ по РД',
   concrete_fact: 'Бетон: уложено по РД',
-  rebar_plan: 'Арматура: проект по РД',
+  rebar_plan: 'Арматура: объём работ по РД',
   rebar_install: 'Арматура: смонтировано',
   rebar_shop: 'Арматура: изготовлено',
 };
@@ -133,10 +133,11 @@ function Confirmed({ kind, albumId, siteId, onChange }) {
       { key: 'position', title: 'Позиция', render: (r) => r.details.position },
       { key: 'work', title: 'Работа / конструкция', render: (r) => r.details.work || r.details.construct },
       { key: 'amount', title: 'Объём / масса', render: (r) => r.stream.endsWith('_plan') && r.details.plan == null
-        ? 'Проект не указан' : volume(r.amount, r.stream) },
+        ? 'Объём по РД не указан' : volume(r.amount, r.stream) },
       { key: 'delivery', title: 'По накладным', render: (r) => volume(r.details.delivery, r.stream) },
       { key: 'status', title: 'В своде дерева', render: (r) =>
-        r.excluded ? 'Исключено вручную' : !r.active ? 'Ветка неактивна' : r.web_overlap ? 'Пересечение с веб‑учётом'
+        r.excluded ? 'Исключено вручную' : !r.active ? 'Ветка неактивна' : r.pdf_plan ? 'Для сверки с объёмами по РД'
+          : r.web_overlap ? 'Пересечение с веб‑учётом'
           : r.date && r.details.plan_row == null ? 'Учтено без строки «Свода»' : 'Учтено' },
       ...(can.editRefs ? [{ key: 'actions', title: 'Действия', render: (row) => row.active && <span className="btn-row">
         <Btn sm onClick={() => setCorrection({ row, action: 'edit' })}>Исправить</Btn>
@@ -203,7 +204,7 @@ export default function ExcelHistory() {
   }
   return <>
     <Card title="История строительства">
-      {can.editRefs && <p>Загрузите полную книгу с планом и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
+      {can.editRefs && <p>Загрузите полную книгу с объёмами по РД и журналами. Секция определяется по альбому РД в <Link to="/structure">дереве объекта</Link>.
         Если шифр не распознан, сначала добавьте альбом или укажите прежний шифр в его карточке.</p>}
       <div className="filters">
         <Field label="Тип книги">
@@ -235,7 +236,7 @@ export default function ExcelHistory() {
         { key: 'raw_amount', title: 'В файле', render: (r) => volume(r.raw_amount, r.stream) },
         { key: 'declared', title: 'Итог «Свода»', render: (r) => volume(preview.declared[r.stream], r.stream) },
         { key: 'amount', title: 'Готово к загрузке', render: (r) => volume(r.amount, r.stream) },
-        { key: 'missing_plan', title: 'Пробелы в проекте', render: (r) => r.missing_plan
+        { key: 'missing_plan', title: 'Не указан объём по РД', render: (r) => r.missing_plan
           ? `Без объёма: ${r.missing_plan}` : r.without_plan_row ? `Факт без строки «Свода»: ${r.without_plan_row}` : '—' },
         { key: 'overlap', title: 'Пересечения с вебом', render: (r) =>
           r.web_overlap ? `${r.web_overlap} строк · ${volume(r.overlap_amount, r.stream)}` : '—' },
@@ -293,7 +294,7 @@ export default function ExcelHistory() {
         </div>
       </>}
       <p className="small muted">При совпадении даты и места в итог дерева попадает веб‑факт.
-        Строка Excel остаётся в журнале. После загрузки проект, выполнение и остаток можно посмотреть
+        Строка Excel остаётся в журнале. После загрузки объём по РД, выполнение и остаток можно посмотреть
         в <Link to="/structure">дереве объекта</Link>, а детализацию — в карточке альбома.</p>
     </Card>}
     <Confirmed key={`${kind}-${refresh}`} kind={kind} />

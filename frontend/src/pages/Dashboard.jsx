@@ -123,7 +123,7 @@ export default function Dashboard() {
           <div>
             <h4>Арматура</h4>
             <div className="pill-list">
-              <span className="chip">Проект: {nf(data.progress.rebar.planned, 1)} кг</span>
+              <span className="chip">Объём работ по РД: {nf(data.progress.rebar.planned, 1)} кг</span>
               <span className="chip">Изготовлено: {nf(data.progress.rebar.manufactured, 1)} кг</span>
               <span className="chip">Смонтировано: {nf(data.progress.rebar.installed, 1)} кг</span>
               <span className="chip">Остаток монтажа: {nf(data.progress.rebar.remaining, 1)} кг</span>
@@ -134,7 +134,7 @@ export default function Dashboard() {
             <h4>Бетон</h4>
             <div className="pill-list">
               <span className="chip">Конструкций: {data.progress.concrete.structures}</span>
-              <span className="chip">Объём: {nf(data.progress.concrete.volume, 1)} м³</span>
+              <span className="chip">Объём работ по РД: {nf(data.progress.concrete.volume, 1)} м³</span>
               <span className="chip">Уложено: {nf(data.progress.concrete.poured, 1)} м³</span>
               <span className="chip">{nf(data.progress.concrete.percent, 1)} %</span>
             </div>

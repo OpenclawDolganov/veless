@@ -17,6 +17,7 @@ from ..security import EDIT_REF_ROLES, require_roles
 from ..services.excel_history import BOOKS, active_branch, overlaps_web, prepare, web_activity
 from ..services.work_location import place_path
 from ..services import excel_corrections
+from ..services.album_pdf_plan import rows_by_album
 from ..services.site_catalog import lock_catalog
 
 router = APIRouter(prefix="/imports/history", tags=["imports"])
@@ -147,6 +148,7 @@ def journal(kind: Book, db: Db, user: Reader, album_id: int | None = None, strea
     aids = {r.album_id for r in rows}
     albums = {a.id: a for a in db.scalars(select(DrawingAlbum).where(DrawingAlbum.id.in_(aids)))}
     activity = web_activity(db, site_id, albums) if rows else {}
+    published = rows_by_album(db, aids) if aids else {}
     return {
         "batch": {"revision": batch.revision, "filename": batch.filename, "applied_at": batch.applied_at,
                   "issues": batch.issues},
@@ -154,6 +156,7 @@ def journal(kind: Book, db: Db, user: Reader, album_id: int | None = None, strea
                   "excluded": bool(r.is_excluded), "original": r.original_values, "stream": r.stream, "sheet": r.sheet, "row_no": r.row_no, "date": r.record_date,
                   "path": place_path(albums[r.album_id].section, albums[r.album_id]),
                   "amount": r.amount, "details": r.details, "active": active_branch(albums[r.album_id]),
+                  "pdf_plan": r.album_id in published and r.stream.endswith("_plan"),
                   "web_overlap": bool(r.record_date and active_branch(albums[r.album_id]) and
                                       overlaps_web(activity, r.stream, r.record_date, albums[r.album_id]))}
                  for r in rows],

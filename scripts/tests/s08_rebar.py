@@ -189,7 +189,8 @@ def body(s: Suite) -> None:
 
     # ------------------------------------------------------------------ #
     s.section("карточка позиции")
-    mv = rm["items"][0]
+    # Movement includes installations, including facts retained after deleting a report.
+    mv = next(row for row in rm["items"] if row["manufactured_weight"] > 0)
     rd1 = eng.get(f"/api/rebar/positions/{mv['id']}")
     s.status("GET /api/rebar/positions/{id} 200", rd1, 200)
     d1 = rd1.json()
@@ -277,7 +278,7 @@ def body(s: Suite) -> None:
     txt = _texts(ws)
     s.check("шапка реестра", all(h in txt for h in
                                 ("Альбом РД", "Секция", "Конструктив", "Элемент", "Поз.", "Ø",
-                                 "Класс", "Длина, м", "Кол-во, шт", "Вес 1 м, кг", "План, кг",
+                                 "Класс", "Длина, м", "Кол-во, шт", "Вес 1 м, кг", "Объём работ по РД (кг)",
                                  "Готовность, %")), str(txt[:16]))
     s.check("в шапке количество позиций", any("2018" in t for t in txt),
             str([t for t in txt if "озиц" in t][:2]))

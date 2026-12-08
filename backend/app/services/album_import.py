@@ -9,13 +9,17 @@ from fastapi import HTTPException
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select
 
-from ..models import AlbumConstruction, AlbumMaterialItem, AlbumWorkItem, Unit
+from ..models import AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, Unit
+from .album_pdf_plan import row_ids
 from .catalog_identity import material_identity
 from .site_catalog import ENTRIES, new_reference, normalize
 
 SHEETS = {"Работы": "works", "Материалы": "materials"}
 LEGACY_HEADERS = ("Код", "Наименование", "Единица", "План", "Примечание", "Шифр альбома")
-HEADERS = LEGACY_HEADERS + ("Наименование конструкции", "Обозначение", "Тип привязки")
+SCOPE_HEADERS = ("Наименование конструкции", "Обозначение", "Тип привязки")
+LEGACY_SCOPED_HEADERS = LEGACY_HEADERS + SCOPE_HEADERS
+HEADERS = (*LEGACY_HEADERS[:3], "Объём работ по РД", *LEGACY_HEADERS[4:], *SCOPE_HEADERS)
+MATERIAL_HEADERS = (*HEADERS[:3], "Количество по РД", *HEADERS[4:])
 MAX_BYTES = 12 * 1024 * 1024
 MAX_ROWS = 5000
 
@@ -25,9 +29,9 @@ def template():
     book.remove(book.active)
     for title in SHEETS:
         ws = book.create_sheet(title)
-        ws.append(HEADERS)
+        ws.append(HEADERS if SHEETS[title] == "works" else MATERIAL_HEADERS)
         ws.freeze_panes = "A2"
-        for column, width in zip("ABCDEFGHI", (20, 52, 14, 15, 38, 23, 42, 21, 22)):
+        for column, width in zip("ABCDEFGHI", (20, 52, 14, 23, 38, 23, 42, 21, 22)):
             ws.column_dimensions[column].width = width
     buf = BytesIO()
     book.save(buf)
@@ -53,6 +57,8 @@ def prepare(db, album, data, update):
         raise
     except Exception as exc:
         raise HTTPException(422, "Не удалось прочитать книгу .xlsx") from exc
+    publication = db.get(AlbumRdPublication, album.id)
+    pdf_ids = row_ids(publication)
     rows, issues, states = [], [], []
     unit_key = lambda value: normalize(value).replace("³", "3").replace("²", "2")
     units = {}
@@ -71,9 +77,12 @@ def prepare(db, album, data, update):
                 continue
             data_rows = book[sheet].iter_rows(max_col=len(HEADERS))
             headers = tuple(c.value for c in next(data_rows, ()))
+            quantity_title = (HEADERS if kind == "works" else MATERIAL_HEADERS)[3]
+            if len(headers) > 3 and headers[3] == quantity_title:
+                headers = (*headers[:3], LEGACY_HEADERS[3], *headers[4:])
             legacy = headers in (LEGACY_HEADERS + (None, None, None),
                                  LEGACY_HEADERS[:-1] + (None, None, None, None))
-            if headers != HEADERS and not legacy:
+            if headers != LEGACY_SCOPED_HEADERS and not legacy:
                 issues.append({"sheet": sheet, "row": 1, "error": "Используйте заголовки шаблона"})
                 continue
             ref, _, _, plan, column = ENTRIES[kind]
@@ -126,9 +135,9 @@ def prepare(db, album, data, update):
                     try:
                         qty = float(str(amount).replace(" ", "").replace(",", "."))
                     except ValueError:
-                        raise ValueError("План должен быть числом") from None
+                        raise ValueError("Объём должен быть числом") from None
                     if not isfinite(qty) or qty < 0:
-                        raise ValueError("План должен быть конечным неотрицательным числом")
+                        raise ValueError("Объём должен быть конечным неотрицательным числом")
                     scope = None
                     scope_key = None
                     scope_name, designation = (str(v).strip() if v is not None else "" for v in (scope_name, designation))
@@ -144,7 +153,8 @@ def prepare(db, album, data, update):
                         if group and kind == "works":
                             raise ValueError("Работу можно привязать только к отдельной конструкции")
                         if scope:
-                            if group != scope.is_group or (scope_name and normalize(scope_name) != normalize(scope.name)):
+                            if group != scope.is_group or (not publication and scope_name and
+                                                          normalize(scope_name) != normalize(scope.name)):
                                 raise ValueError("Обозначение уже имеет другое наименование или тип в альбоме")
                             scope_name, designation = scope.name, scope.designation
                         elif group:
@@ -168,25 +178,26 @@ def prepare(db, album, data, update):
                         raise ValueError("Повтор позиции для одной конструкции или группы")
                     current = plans.get((obj.id, scope.id if scope else None)) if obj and (scope or not scope_key) else None
                     if current and current.unit_id not in (None, unit_id):
-                        raise ValueError("Единица не совпадает с ранее сохранённой плановой позицией")
+                        raise ValueError("Единица не совпадает с ранее сохранённой позицией")
                     if current and kind == "works" and not current.is_active:
                         raise ValueError("Позиция ВОР неактивна, сначала восстановите её в карточке альбома")
-                    before = getattr(current, field) if current else None
-                    action = "create" if not current else (
+                    overlap = bool(current and current.id in pdf_ids[kind])
+                    before = getattr(current, field) if current and (not publication or overlap) else None
+                    action = "skip" if publication else "create" if not current else (
                         "update" if update and (before != qty or (current.note or "") != note) else "skip"
                     )
                     seen.add(key)
-                    if not obj and ref_key not in new_refs:
+                    if not publication and not obj and ref_key not in new_refs:
                         new_refs[ref_key] = candidate
                         if code_key:
                             new_codes[code_key] = ref_key
                         counts["new_refs"] += 1
-                    if scope_key and not scope and scope_key not in new_scopes:
+                    if not publication and scope_key and not scope and scope_key not in new_scopes:
                         new_scopes[scope_key] = scope_name
                         counts["new_constructions"] += 1
                     rows.append(dict(kind=kind, sheet=sheet, row=number, name=obj.name if obj else name,
                                      code=code, unit=str(unit), unit_id=unit_id, quantity=qty,
-                                     before=before, note=note, ref_id=obj.id if obj else None, action=action,
+                                     before=before, note=note, ref_id=obj.id if obj else None, action=action, pdf_overlap=overlap,
                                      scope_id=scope.id if scope else None, scope_key=scope_key,
                                      construction_name=scope_name, designation=designation))
                     states.append([current.note, getattr(current, "is_active", True)] if current else None)
@@ -200,8 +211,9 @@ def prepare(db, album, data, update):
     if not rows and not issues:
         issues.append({"sheet": "", "row": 0, "error": "В книге нет позиций"})
     token = sha256(json.dumps([album.id, album.code, sha256(data).hexdigest(),
-                               update, rows, issues, states], sort_keys=True).encode()).hexdigest()
-    return dict(rows=rows, issues=issues, counts=counts, token=token, can_apply=bool(rows and not issues))
+                               update, bool(publication), rows, issues, states], sort_keys=True).encode()).hexdigest()
+    return dict(rows=rows, issues=issues, counts=counts, token=token, review_only=bool(publication),
+                can_apply=bool(rows and not issues and not publication))
 
 
 def apply(db, album, preview):

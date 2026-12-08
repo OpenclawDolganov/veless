@@ -32,6 +32,8 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     case,
+    cast,
+    event,
     func,
     or_,
     select,
@@ -1388,6 +1390,20 @@ class SignatureHistory(Base):
     signature: Mapped[dict | None] = mapped_column(JSON)
     certificate_id: Mapped[int | None] = mapped_column(ForeignKey("signature_certificates.id"))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
+@event.listens_for(ShiftReport, "before_insert")
+def _keep_sqlite_report_ids_unique(mapper, connection, report):
+    if connection.dialect.name != "sqlite" or report.id is not None:
+        return
+    # SQLite can reuse the highest deleted row ID. Audits and signatures outlive reports.
+    # Compute the ID inside INSERT so concurrent writes cannot select the same ID.
+    live = select(func.max(ShiftReport.id)).scalar_subquery()
+    deleted = select(func.max(cast(AuditLog.entity_id, Integer))).where(
+        AuditLog.entity == "shift_report", AuditLog.action == "report_delete").scalar_subquery()
+    signed = select(func.max(SignatureHistory.entity_id)).where(
+        SignatureHistory.entity == "shift_report").scalar_subquery()
+    report.id = func.max(func.coalesce(live, 0), func.coalesce(deleted, 0), func.coalesce(signed, 0)) + 1
 
 
 class AssistantEvent(Base):

@@ -44,6 +44,8 @@ from .xlsx import fmt_date
 from .work_location import place_path, scoped, scoped_shop, section_for
 
 SHIFT_TITLE = {"day": "ДЕНЬ", "night": "НОЧЬ"}
+RD_WORK_WEIGHT = "Объём работ по РД (кг)"
+LEGACY_RD_WEIGHT = "План, кг"
 REPORT_STATUS = {
     "draft": "черновик",
     "submitted": "отправлен",
@@ -640,6 +642,25 @@ def report_filters(code):
     return filters
 
 
+def column_labels(code, labels):
+    if code == "rebar_registry" and isinstance(labels, list):
+        return [RD_WORK_WEIGHT if label == LEGACY_RD_WEIGHT else label for label in labels]
+    return labels
+
+
+def report_config(code, config):
+    return {key: column_labels(code, value) if key in ("columns", "groupings") else value
+            for key, value in (config or {}).items()}
+
+
+def query_labels(code, value):
+    value = value or ""
+    if code == "rebar_registry":
+        # The former label itself contains the query list separator.
+        value = value.replace(LEGACY_RD_WEIGHT, RD_WORK_WEIGHT)
+    return [label for label in value.split(",") if label]
+
+
 def columns_of(code: str, db: Session, filters: dict) -> list[str]:
     rows = run_report(db, code, filters, groupings=None, columns=None, limit=1)
     spec = REPORTS.get(code) or {}
@@ -664,8 +685,9 @@ def run_report(db: Session, code: str, filters: dict | None = None,
         s = str(search).lower()
         rows = [r for r in rows if any(s in str(v).lower() for v in r.values())]
     if groupings:
-        rows = group_rows(rows, groupings)
+        rows = group_rows(rows, column_labels(code, groupings))
     if columns:
+        columns = column_labels(code, columns)
         rows = [{c: r.get(c, "") for c in columns} for r in rows]
     if limit:
         rows = rows[:limit]
@@ -698,7 +720,7 @@ def _special_report(db: Session, code: str, filters: dict) -> list[dict]:
                 "Конструктив": p.construct or "", "Элемент": p.element or "", "Поз.": p.position_no or "",
                 "Ø": int(p.diameter or 0), "Класс": p.grade or "", "Длина, м": _n(p.length, 2),
                 "Кол-во, шт": _n(p.total_count, 0), "Вес 1 м, кг": _n(p.weight_per_meter, 3),
-                "План, кг": _n(p.planned_weight, 1), "Изготовлено, кг": _n(p.manufactured_weight, 1),
+                RD_WORK_WEIGHT: _n(p.planned_weight, 1), "Изготовлено, кг": _n(p.manufactured_weight, 1),
                 "Смонтировано, кг": _n(p.installed_weight, 1), "Осталось смонтировать, кг": _n(p.remaining_weight, 1),
             })
         return out

@@ -328,16 +328,18 @@ def native_install_events(db):
     return rows
 
 
-def rebar_view(db, installs=None):
+def rebar_view(db, installs=None, *, position_catalog=False):
     """Combine detailed specifications with mass plans from the album."""
     from collections import defaultdict
     from .excel_history import workbook_entries
     from ..models import AlbumMaterialItem, AlbumConstructionMember
+    from .album_pdf_plan import rows_by_album, scope_key
     from .album_specialty_plan import plan_rows
     from .site_catalog import normalize
 
     rows = list(db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))))
     originals = {p.id: p for p in rows}
+    published = rows_by_album(db)
     excel_plan, excel_count, historical = {}, {}, {}
     excel_albums = set()
     manufactured, made_count, install_count = defaultdict(float), defaultdict(float), defaultdict(float)
@@ -345,8 +347,11 @@ def rebar_view(db, installs=None):
             func.sum(ShopRecord.count)).where(ShopRecord.position_id.is_not(None)).group_by(ShopRecord.position_id)):
         manufactured[pid], made_count[pid] = weight, count
     excel_install = defaultdict(float)
+    excel_execution = []
     for album, entry in workbook_entries(db, ("rebar_plan", "rebar_install", "rebar_shop")):
         v = entry.details
+        if album.id in published and entry.stream == "rebar_plan":
+            continue
         pid = entry.catalog.position_id if entry.catalog else None
         if pid not in originals:
             coord = v.get("plan_row") or (entry.row_no if entry.stream == "rebar_plan" else f"{entry.stream}:{entry.row_no}")
@@ -355,7 +360,9 @@ def rebar_view(db, installs=None):
                 historical[pid] = RebarPosition(id=pid, album_id=album.id, album=album, album_code=album.code,
                         construct=v["construct"], element=v["element"], position_no=v["position"],
                         diameter=v["diameter"], grade=v["grade"], length=v["length"], source="Excel")
-        if entry.stream == "rebar_plan":
+        if album.id in published:
+            excel_execution.append((album.id, entry, pid))
+        elif entry.stream == "rebar_plan":
             excel_albums.add(album.id)
             excel_plan[pid] = (excel_plan.get(pid) or 0) + entry.amount if v["plan"] is not None else excel_plan.get(pid)
             if v.get("bar_count") is not None and v.get("assembly_count") is not None:
@@ -367,12 +374,14 @@ def rebar_view(db, installs=None):
             excel_install[pid] += entry.amount
             install_count[pid] += v.get("quantity") or 0
     rows.extend(historical.values())
-    live = [p for p in rows if p.source != "workbook" or p.id in excel_plan]
+    live = [p for p in rows if p.album_id not in published and (p.source != "workbook" or p.id in excel_plan)]
     detailed = {(p.album_id, normalize(label), p.material_type_id)
                 for p in live if p.material_type_id is not None
                 for label in (p.construct, p.element) if label}
     imported_albums = {p.album_id for p in live}
     scope_rows = defaultdict(list)
+    pdf_material = defaultdict(list)
+    pdf_designations = defaultdict(list)
     for album, plan, ref, weight in plan_rows(db, "rebar"):
         if plan.construction_id is None and not isinstance(plan, AlbumMaterialItem) and album.id in imported_albums:
             continue
@@ -392,6 +401,36 @@ def rebar_view(db, installs=None):
         )
         rows.append(row)
         scope_rows[album.id, plan.construction_id].append(row.id)
+        if album.id in published and node and isinstance(plan, AlbumMaterialItem):
+            pdf_material[album.id, node.id, ref.id].append(row.id)
+        if album.id in published and node and kind:
+            pdf_designations[album.id, scope_key(node.designation), kind.id].append(row.id)
+
+    def pdf_position(pid):
+        p = originals.get(pid)
+        if not position_catalog and p is not None and p.album_id in published:
+            candidates = pdf_designations.get((p.album_id, scope_key(p.element), p.material_type_id), ())
+            if len(candidates) == 1:
+                return candidates[0]
+        return pid
+
+    for pid in list(manufactured):
+        target = pdf_position(pid)
+        if target != pid:
+            # Move only native shop totals. Excel totals were linked separately.
+            manufactured[target] += manufactured.pop(pid)
+            made_count[target] += made_count.pop(pid)
+
+    for aid, entry, pid in excel_execution:
+        link = entry.catalog
+        candidates = pdf_material.get((aid, link.construction_id, link.material_id), ()) if link else ()
+        target = candidates[0] if not position_catalog and len(candidates) == 1 else pid
+        if entry.stream == "rebar_shop":
+            manufactured[target] += entry.amount
+            made_count[target] += entry.details.get("quantity") or 0
+        else:
+            excel_install[target] += entry.amount
+            install_count[target] += entry.details.get("quantity") or 0
 
     groups = defaultdict(list)
     if scope_rows:
@@ -400,6 +439,7 @@ def rebar_view(db, installs=None):
     totals = defaultdict(float)
     for pid, aid, cid, weight, count in (rebar_install_rows(db) if installs is None else installs):
         if pid is not None:
+            pid = pdf_position(pid)
             totals[pid] += weight
             install_count[pid] += count
         else:
@@ -422,7 +462,11 @@ def rebar_view(db, installs=None):
     for row in rows:
         pid = row.id
         plan = row.planned_weight
-        if pid in excel_plan:
+        if row.album_id in published and not (isinstance(pid, str) and pid.startswith("rd:")):
+            if not (position_catalog or manufactured[pid] or totals[pid] or excel_install[pid]):
+                continue
+            plan = None
+        elif pid in excel_plan:
             plan = excel_plan[pid]
         elif row.source == "workbook" or (row.album_id in excel_albums and row.source == "import"):
             if not (manufactured[pid] or totals[pid] or excel_install[pid]):

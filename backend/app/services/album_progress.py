@@ -9,7 +9,7 @@ from ..models import AlbumProgressLayout, Unit, WorkFact, WorkType
 
 COLUMN_LABELS = {
     "name": "Показатель",
-    "plan": "Проект по РД",
+    "plan": "Объём работ по РД",
     "excel": "История Excel",
     "overlap": "Пересечение с вебом",
     "web": "Веб-учёт",
@@ -50,7 +50,12 @@ def column_catalog():
 
 def layout(db, aid):
     saved = db.get(AlbumProgressLayout, aid)
-    return saved.columns if saved else column_catalog()
+    if saved is None:
+        return column_catalog()
+    # Older layouts also stored the former default title when only the order changed.
+    return [{**column, "title": COLUMN_LABELS["plan"]}
+            if column["source"] == "plan" and column["title"] == "Проект по РД" else column
+            for column in saved.columns]
 
 
 def display_unit(unit):
@@ -95,3 +100,90 @@ def work_rows(db, aid, works):
         for (wid, unit), row in sorted(rows.items(), key=lambda item: (
             item[1]["name"] or "", item[0][0], item[0][1] or ""))
     ]
+
+
+def pdf_progress(db, album, plans, pdf_ids):
+    """Attribute facts only to a published construction, work type and unit."""
+    from .album_pdf_plan import intersects, scope_key
+    from .album_specialty_plan import plan_rows
+    from .excel_history import history_entries
+    from .catalog_identity import steel_class
+    from ..models import AlbumMaterialItem
+
+    rows = {}
+    groups = {}
+    unlinked = {}
+    for item in plans:
+        if item['id'] not in pdf_ids or not item['is_active']:
+            continue
+        key = item['work_type_id'], item['construction_id'], display_unit(item['unit'])
+        wid, cid, unit = key
+        summary = groups.setdefault((wid, unit), {'id': f'work:{wid}:{unit}', 'name': item['work_type'],
+            'unit': unit, 'plan': 0, 'web': 0, 'excel': 0, 'overlap': 0, 'web_only': True,
+            'editable_item_ids': [], 'scopes': {}})
+        summary['plan'] += item['planned_volume']
+        summary['editable_item_ids'].append(item['id'])
+        summary['scopes'][cid] = (item['construction'] or {}).get('designation')
+        rows[key] = summary
+
+    def record(wid, cid, unit, name, scope, amount, source):
+        key = wid, cid, display_unit(unit)
+        if key in rows:
+            rows[key][source] += amount
+        elif source != 'overlap':
+            row = unlinked.setdefault((key, name), {'id': f'unlinked:{wid}:{cid}:{unit}:{name}',
+                'name': name, 'scope': scope, 'unit': key[2], 'web': 0, 'excel': 0})
+            row[source] += amount
+
+    for fact in db.scalars(select(WorkFact).where(WorkFact.album_id == album.id, WorkFact.site_id == album.site_id)):
+        work = fact.work_type
+        record(work.id, fact.construction_id, work.unit.name if work.unit else None, work.name,
+               fact.construction.designation if fact.construction else None, fact.volume, 'web')
+
+    overlaps = []
+    specialty = {family: list(plan_rows(db, family, album_ids=[album.id])) for family in ('concrete', 'rebar')}
+    for _, entry, _, overlap, _ in history_entries(db, album.site_id, [album]):
+        family = entry.stream.split('_')[0]
+        link = entry.catalog
+        if entry.stream.endswith('_plan'):
+            if entry.details.get('plan') is None:
+                continue
+            matches = []
+            for _, plan, ref, quantity in specialty[family]:
+                material = isinstance(plan, AlbumMaterialItem)
+                kind = ref.material_type if material else None
+                scope = plan.construction.designation if plan.construction else None
+                if intersects(entry.details, family, scope_key(scope), material=ref.name if material else None,
+                              steel=(steel_class(kind.grade), kind.diameter) if kind and kind.is_rebar else None,
+                              material_id=ref.id if material else None, excel_material_id=link.material_id if link else None):
+                    matches.append({'id': f'{plan.__tablename__}:{plan.id}', 'name': ref.name,
+                                    'scope': scope, 'quantity': round(quantity, 3)})
+            if matches:
+                overlaps.append({'id': entry.id, 'sheet': entry.sheet, 'row_no': entry.row_no,
+                                 'family': family, 'amount': entry.amount, 'pdf': matches})
+            continue
+        if not entry.record_date:
+            continue
+        # Workbook corrections maintain the catalog link. Use the declared unit
+        # of the workbook; equal IDs alone cannot reconcile kilograms and tons.
+        name = (entry.details.get('work') if family == 'concrete' else
+                'Изготовление арматурных деталей' if entry.stream == 'rebar_shop' else 'Монтаж арматуры')
+        scope = entry.details.get('position' if family == 'concrete' else 'element')
+        record(link.work_type_id if link else None, link.construction_id if link else None,
+               'м3' if family == 'concrete' else 'кг', name or 'История Excel', scope, entry.amount,
+               'overlap' if overlap else 'excel')
+
+    for row in groups.values():
+        scopes = row.pop('scopes')
+        row['scope'] = next(iter(scopes.values())) if len(scopes) == 1 else f'{len(scopes)} поз.'
+        row['plan'] = round(row['plan'], 3)
+    for row in [*groups.values(), *unlinked.values()]:
+        row['total'] = round(row['web'] + row['excel'], 3)
+        for column in ('web', 'excel', 'overlap'):
+            if column in row:
+                row[column] = round(row[column], 3)
+        if 'plan' in row:
+            row['balance'] = round(row['plan'] - row['total'], 3)
+    return {'work_rows': sorted(groups.values(), key=lambda r: (r['name'], r['scope'] or '', r['id'])),
+            'unlinked_rows': sorted(unlinked.values(), key=lambda r: (r['name'], r['scope'] or '', r['id'])),
+            'excel_overlaps': overlaps}
