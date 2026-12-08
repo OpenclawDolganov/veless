@@ -506,13 +506,13 @@ def rollup_history(items):
 def tree_history(db, site_id, albums, constructions=None, *, include_native=False, pdf_stats=None):
     """Include native volumes separately, and exclude historical overlap from the total."""
     totals = history_totals(db, site_id, albums, constructions)
-    if not totals and not include_native:
-        return {}
     from sqlalchemy import func
     from ..models import RebarPosition
     from .album_pdf_plan import rows_by_album
 
     published = rows_by_album(db, pdf_stats) if pdf_stats else {}
+    if not totals and not include_native and not published:
+        return {}
 
     ids = [a.id for a in albums if active_branch(a)
            or (include_native and a.is_active and a.section_id is None)]
@@ -525,7 +525,7 @@ def tree_history(db, site_id, albums, constructions=None, *, include_native=Fals
         .join(ShopRecord, ShopRecord.position_id == RebarPosition.id)
         .where(RebarPosition.album_id.in_(ids)).group_by(RebarPosition.album_id),
     }
-    result = {aid: dict(totals.get(aid, {}), has_history=aid in totals) for aid in ids}
+    result = {aid: dict(totals.get(aid, {}), has_history=aid in totals or aid in published) for aid in ids}
     for stream, q in native.items():
         by_album = dict(db.execute(q).all())
         for aid, stats in result.items():

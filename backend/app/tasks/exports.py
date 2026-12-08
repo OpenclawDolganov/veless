@@ -48,7 +48,7 @@ def build_export(task_id: str, kind: str, params: dict) -> dict:
                 rows = rc.run_report(db, params["report_code"], params.get("filters") or {},
                                      (params.get("groupings") or None),
                                      (params.get("columns") or None))
-                columns = params.get("columns") or (list(rows[0].keys()) if rows else [])
+                columns = rc.column_labels(params["report_code"], params.get("columns")) or (list(rows[0].keys()) if rows else [])
                 title = rc.REPORTS[params["report_code"]]["title"]
                 fmt = (params.get("format") or "xlsx").lower()
                 if fmt == "csv":

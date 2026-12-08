@@ -269,7 +269,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
             <td>{rowText(r.quantity, r.unit)}{r.note && r.note.includes('Ручной ввод:') && <small>{r.note}</small>}</td>
             <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}
               {r.excel_overlaps?.map((row) => <small key={row.id}>
-                Сверить с Excel: «{row.sheet}», строка {row.row_no} · {rowText(row.amount, r.steel ? 'кг' : 'м³')}
+                Сверить с Excel: «{row.sheet}», строка {row.row_no} · {rowText(row.amount, r.family === 'rebar' ? 'кг' : 'м³')}
               </small>)}</td>
           </tr>)}</tbody>
         </table></div>}

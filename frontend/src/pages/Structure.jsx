@@ -88,6 +88,10 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
     <Table compact rows={pdf ? progress.work_rows : [...materials, ...(progress?.work_rows || [])]}
       empty={pdf ? 'Работы ещё не назначены спецификациям РД' : 'Объёмы работ и факт по альбому ещё не внесены'}
       columns={[...columns, ...actions]} />
+    {pdf && history.rebar_shop_total != null && <p className="muted">
+      Свод изготовления арматуры (справочно): {historyAmount(history.rebar_shop_total, 'кг')}
+      {' '} (веб-учёт: {historyAmount(history.rebar_shop_web, 'кг')}; история Excel: {historyAmount(history.rebar_shop, 'кг')})
+    </p>}
     {pdf && !!progress.unlinked_rows.length && <details className="album-extra">
       <summary>Выполнение без привязки к позициям РД ({progress.unlinked_rows.length})</summary>
       <p className="muted">Эти объёмы не уменьшают остатки по работам. Проверьте вид работ и конструкцию в исходной записи.</p>

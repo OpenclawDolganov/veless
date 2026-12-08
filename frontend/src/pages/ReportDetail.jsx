@@ -22,6 +22,10 @@ const TL_ICONS = {
 
 export default function ReportDetail() {
   const { rid } = useParams();
+  return <ReportDetailForId key={rid} rid={rid} />;
+}
+
+function ReportDetailForId({ rid }) {
   const app = useApp();
   const nav = useNavigate();
   const { toast } = useToast();
@@ -39,6 +43,7 @@ export default function ReportDetail() {
   if (loading) return <Loading />;
   if (error) return <Notice kind="err">{errText(error)}</Notice>;
   if (!data) return null;
+  if (String(data.id) !== String(rid)) return <Loading />;
   const d = data;
 
   const act = async (path, body, okText) => {
@@ -47,10 +52,11 @@ export default function ReportDetail() {
     finally { setBusy(false); }
   };
   const removeReport = async () => {
+    if (String(deleteOpen) !== String(rid) || String(deleteOpen) !== String(d.id)) return;
     setDeleting(true);
     setDeleteError('');
     try {
-      await del(`/api/reports/${rid}`);
+      await del(`/api/reports/${deleteOpen}`);
       toast('Отчёт удалён', 'ok');
       nav('/reports', { replace: true });
     } catch (e) {
@@ -93,7 +99,7 @@ export default function ReportDetail() {
             {d.can_return && <Btn kind="danger" onClick={() => setReturnOpen(true)}>Вернуть на доработку</Btn>}
             {d.can_delete && <Btn kind="danger" disabled={busy} onClick={() => {
               setDeleteError('');
-              setDeleteOpen(true);
+              setDeleteOpen(d.id);
             }}>Удалить отчёт</Btn>}
           </>
         )}
@@ -295,7 +301,7 @@ export default function ReportDetail() {
         )}
       </Card>
 
-      <Modal open={deleteOpen} onClose={deleting ? undefined : () => setDeleteOpen(false)}
+      <Modal open={!!deleteOpen} onClose={deleting ? undefined : () => setDeleteOpen(false)}
         narrow title="Удаление отчёта за смену" footer={<>
           <Btn kind="ghost" disabled={deleting} onClick={() => setDeleteOpen(false)}>Отмена</Btn>
           <Btn kind="danger" busy={deleting} onClick={removeReport}>Удалить</Btn>

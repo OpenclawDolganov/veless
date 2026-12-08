@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.models import (
     AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, ConcreteStructure, DrawingAlbum,
-    ExcelHistoryBatch, ExcelHistoryRow, Material, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
+    ExcelHistoryBatch, ExcelHistoryRow, FactMaterial, Material, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
@@ -294,6 +294,7 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
     preview = api.post(route(revision, "preview"), json=opts).json()
     same = [r for r in preview["rows"] if r["kind"] == "materials" and r["scope"] == "Бм1.1" and r["name"].startswith("Бетон ")]
     assert len(same) == 1
+    assert same[0]["family"] == "concrete"
     if excel_first:
         assert same[0]["action"] == "create"
         assert same[0]["excel_overlaps"] == [{"id": 1, "sheet": "Свод", "row_no": 10, "amount": 99}]
@@ -843,7 +844,8 @@ def test_manual_volume_when_concrete_table_has_no_usable_quantity(env, parsed):
     assert any("уже есть объём по РД для бетона" in issue for issue in overlap["issues"])
 
 
-def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env):
+@pytest.mark.parametrize("typed", [True, False])
+def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env, typed):
     api, engine, _ = env
     from app.services.rebar import ensure_rebar_material
 
@@ -874,6 +876,8 @@ def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env):
                                    row_no=i, record_date=day, amount=amount,
                                    details=values | ({"plan_row": 1, "quantity": 1} if day else {})))
         bind_rows(db)
+        if not typed:
+            material.material_type_id = None
         db.commit()
         row, = rebar_view(db)
         assert (row.planned_weight, row.manufactured_weight, row.installed_weight, row.remaining_weight) == (100, 30, 10, 90)
@@ -881,3 +885,114 @@ def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env):
     assert data["rebar_positions"] == 1 and data["rebar_planned"] == 100
     conflict, = data["progress"]["excel_overlaps"]
     assert conflict["amount"] == 999 and conflict["pdf"][0]["quantity"] == 100
+
+
+def test_background_export_supports_old_column_labels(env, monkeypatch):
+    from app.services import report_center
+    from app.tasks import exports
+
+    _, engine, _ = env
+    captured = {}
+    monkeypatch.setattr(exports, "SessionLocal", lambda: Session(engine))
+    monkeypatch.setattr(exports, "_touch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(exports, "_save", lambda task, ext, data: captured.update(ext=ext, data=data) or {})
+    monkeypatch.setattr(report_center, "run_report", lambda *args, **kwargs: [{report_center.RD_WORK_WEIGHT: 42}])
+    result = exports.build_export.run("test", "report_center", {
+        "report_code": "rebar_registry", "format": "csv", "columns": [report_center.LEGACY_RD_WEIGHT],
+    })
+    assert result["rows"] == 1 and captured["ext"] == "csv"
+    assert "42" in captured["data"].decode("utf-8-sig")
+
+
+def test_unscoped_pdf_work_matches_only_the_same_work_type(env):
+    api, engine, _ = env
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция"))
+        db.get(DrawingAlbum, 1).section_id = 1
+        db.add(WorkType(id=2, name="Другие бетонные работы", unit_id=1, is_concrete=True))
+        db.add(Material(id=2, name="Раствор", unit_id=1))
+        work = AlbumWorkItem(album_id=1, work_type_id=1, unit_id=1, planned_volume=20)
+        db.add(work)
+        db.flush()
+        db.add(AlbumRdPublication(album_id=1, cipher_norm="КЖ-44", file_sha256="a" * 64, revision="00",
+                                  managed=[], options={"pdf_plan_rows": [{"kind": "works", "id": work.id}]}))
+        fact = WorkFact(site_id=1, album_id=1, work_type_id=1, foreman_id=1,
+                        fact_date=date(2026, 1, 1), volume=4)
+        fact.materials.append(FactMaterial(material_id=2, unit_id=1, quantity=7))
+        db.add(fact)
+        db.add(WorkFact(site_id=1, album_id=1, work_type_id=2, foreman_id=1,
+                        fact_date=date(2026, 1, 1), volume=3))
+        batch = ExcelHistoryBatch(site_id=1, kind="concrete", filename="Бетон.xlsx", digest="0" * 64,
+                                  applied_by_id=1, issues=[])
+        db.add(batch)
+        db.flush()
+        row = ExcelHistoryRow(batch_id=batch.id, album_id=1, stream="concrete_fact", sheet="Факт", row_no=2,
+                              record_date=date(2026, 1, 2), amount=2,
+                              details={"construct": "", "position": "", "grade": "", "axis": "", "level": "", "work": "Бетонирование"})
+        db.add(row)
+        db.flush()
+        db.add(WorkbookCatalogLink(row_id=row.id, work_type_id=1))
+        db.commit()
+        register, _ = concrete_view(db)
+        planned, = [r for r in register if r.volume is not None]
+        assert (planned.volume, planned.poured_volume) == (20, 6)
+        unlinked, = [r for r in register if r.volume is None]
+        assert unlinked.poured_volume == 3
+        # The same work ID is insufficient when its unit differs from cubic metres.
+        db.get(WorkType, 1).unit_id = 2
+        db.flush()
+        db.expire_all()
+        register, _ = concrete_view(db)
+        assert sum(r.poured_volume for r in register if r.volume is not None) == 0
+        assert sum(r.poured_volume for r in register if r.volume is None) == 9
+    detail = api.get("/api/work-places/albums/1").json()
+    used, = [r for r in detail["materials"] if r["material_id"] == 2]
+    assert used["planned_quantity"] is None and used["used_quantity"] == 7
+
+
+def test_pdf_only_tree_shows_work_volumes(env):
+    api, engine, _ = env
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция"))
+        db.get(DrawingAlbum, 1).section_id = 1
+        work = AlbumWorkItem(album_id=1, work_type_id=1, unit_id=1, planned_volume=20)
+        db.add(work)
+        db.flush()
+        db.add(AlbumRdPublication(album_id=1, cipher_norm="КЖ-44", file_sha256="a" * 64, revision="00",
+                                  managed=[], options={"pdf_plan_rows": [{"kind": "works", "id": work.id}]}))
+        db.commit()
+    tree = api.get("/api/object-tree").json()
+    section, = [n for n in tree["unattached"] if n["type"] == "section"]
+    album, = section["children"]
+    assert album["excel_history"]["concrete_plan"] == 20
+    assert section["excel_history"]["concrete_plan"] == 20
+
+
+def test_reimport_keeps_pdf_work_when_material_was_edited(env, parsed):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    sheet = next(s for s in doc.sheets if s.sheet_no == 2)
+    doc.sheets = [sheet]
+    table = next(t for t in sheet.tables if t.kind == "spec_concrete")
+    sheet.tables = [table]
+    table.rows = table.rows[:1]
+    table.rows[0].verified = True
+    first = save_revision(doc, "committed")
+    options = {"concrete_work_id": 1}
+    preview = api.post(route(first, "preview"), json=options).json()
+    assert api.post(route(first, "apply"), json={**options, "token": preview["token"]}).status_code == 200
+    with Session(engine) as db:
+        material = db.scalar(select(AlbumMaterialItem))
+        material.planned_quantity += 1
+        work_id = db.scalar(select(AlbumWorkItem.id))
+        db.commit()
+    doc.revision = "01"
+    sheet.stamp.revision = "01"
+    table.rows[0].volume_m3 += Decimal(2)
+    second = save_revision(doc, "committed", sha="a" * 64)
+    preview = api.post(route(second, "preview"), json=options).json()
+    assert preview["can_apply"] and preview["work_warnings"]
+    assert api.post(route(second, "apply"), json={**options, "token": preview["token"]}).status_code == 200
+    with Session(engine) as db:
+        assert {"kind": "works", "id": work_id} in db.get(AlbumRdPublication, 1).options["pdf_plan_rows"]
+    assert api.get("/api/work-places/albums/1").json()["progress"]["work_rows"]

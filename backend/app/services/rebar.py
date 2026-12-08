@@ -401,8 +401,9 @@ def rebar_view(db, installs=None, *, position_catalog=False):
         )
         rows.append(row)
         scope_rows[album.id, plan.construction_id].append(row.id)
-        if album.id in published and node and kind:
+        if album.id in published and node and isinstance(plan, AlbumMaterialItem):
             pdf_material[album.id, node.id, ref.id].append(row.id)
+        if album.id in published and node and kind:
             pdf_designations[album.id, scope_key(node.designation), kind.id].append(row.id)
 
     def pdf_position(pid):

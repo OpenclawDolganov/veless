@@ -606,6 +606,7 @@ def prepare(db, album, record, source, options):
             "unit": unit.name if unit else proposal["unit"], "unit_id": unit.id if unit else None,
             "ref_id": ref.id if ref else None, "note": note, "reason": reason, "steel": proposal["steel"],
             "source_ids": proposal["source_ids"], "steel_type_id": steel_type_id,
+            "family": proposal.get("family"),
             "excel_overlaps": excel_overlaps or [],
         })
         return action, reason
@@ -656,6 +657,7 @@ def prepare(db, album, record, source, options):
     work_totals = {}
     blocked_work = defaultdict(set)
     protected_work = set()
+    protected_sources = defaultdict(list)
     legacy = {family: getattr(options, f"{family}_work_id") for family in ("concrete", "rebar")}
     for family, work_id in legacy.items():
         if work_id and not work_factor(db.get(WorkType, work_id), family, legacy=True):
@@ -701,6 +703,7 @@ def prepare(db, album, record, source, options):
                         if current:
                             touched.add((WORKS, current.id))
                             protected_work.add((ref.id, scope))
+                            protected_sources[ref.id, scope].append(row_id)
                     continue
                 # The same operation and construction can be supplied by several tables.
                 key = (work_id, scope)
@@ -720,6 +723,14 @@ def prepare(db, album, record, source, options):
         reason = ("Ранее внесённый объём работ сохранён: часть объёма пересекается с другой позицией"
                   if (ref.id, proposal["scope"]) in protected_work else None)
         plan(WORKS, proposal, ref, ref.unit, proposal["factor"], reason)
+    for (work_id, scope), source_ids in protected_sources.items():
+        if (work_id, scope) in work_totals:
+            continue
+        ref = db.get(WorkType, work_id)
+        proposal = {"scope": scope, "name": ref.name, "unit": ref.unit.name,
+                    "steel": None, "notes": set(), "source_ids": source_ids, "amount": Decimal(0)}
+        plan(WORKS, proposal, ref, ref.unit, Decimal(1),
+             "Ранее внесённый объём работ сохранён: связанный объём материалов изменён вручную")
     work_warnings = [
         f"Лист {specs[table_id]['sheet_no']} · {specs[table_id]['title'] or specs[table_id]['label']}: "
         f"«{db.get(WorkType, work_id).name}» — объём полностью или частично пропущен. "

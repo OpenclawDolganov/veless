@@ -27,23 +27,29 @@ from ..models import ConcreteStructure, DrawingAlbum, WorkFact, WorkType
 from .work_location import section_for, zone_branch
 
 
-def concrete_fact_buckets(db: Session, include_scope=False) -> list[tuple[int | None, int | None, int | None, int | None, float]]:
+def concrete_fact_buckets(db: Session, include_scope=False, include_type=False):
     """Фактический объём бетона по связкам «альбом + секция»."""
     scope = WorkFact.construction_id if include_scope else func.nullif(1, 1)
+    work_type = WorkFact.work_type_id if include_type else func.nullif(1, 1)
     rows = db.execute(
-        select(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope, func.coalesce(func.sum(WorkFact.volume), 0.0))
+        select(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope, work_type, func.coalesce(func.sum(WorkFact.volume), 0.0))
         .join(WorkType, WorkType.id == WorkFact.work_type_id)
         .where(WorkType.is_concrete.is_(True))
-        .group_by(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope)
+        .group_by(WorkFact.album_id, WorkFact.section_id, WorkFact.zone_id, scope, work_type)
     ).all()
-    return [(a, s, z, c, float(v or 0)) for a, s, z, c, v in rows if float(v or 0) > 0]
+    return [(a, s, z, c, *((w,) if include_type else ()), float(v or 0))
+            for a, s, z, c, w, v in rows if float(v or 0) > 0]
 
 
-def allocation_groups(db, structures, *, include_scope=False):
+def allocation_groups(db, structures, *, include_scope=False, include_type=False):
     locations = [(c, section_for(c)) for c in structures]
     zones = {}
-    for album_id, section_id, zone_id, construction_id, volume in concrete_fact_buckets(db, include_scope):
+    for bucket in concrete_fact_buckets(db, include_scope, include_type):
+        album_id, section_id, zone_id, construction_id = bucket[:4]
+        work_type_id = bucket[4] if include_type else None
+        volume = bucket[-1]
         scope = (album_id, construction_id) if include_scope else ()
+        scope += (work_type_id,) if include_type else ()
         if not any((album_id, section_id, zone_id)):
             yield ([], volume, *scope)
             continue
@@ -125,6 +131,7 @@ def workbook_concrete(db, published):
                                         volume=details["plan"] if plan and album.id not in published else None, poured_volume=0.0,
                                         works_count=1, source="Excel", is_active=True)
                 row.scope_id = (plan or entry).catalog.construction_id if (plan or entry).catalog else None
+                row.work_type_id = entry.catalog.work_type_id if entry.catalog else None
                 rows[key] = row
             row = rows[key]
             if not is_plan:
@@ -154,7 +161,7 @@ def concrete_view(db):
     """Return the full register and unallocated facts for read-only views."""
     from ..models import AlbumConstructionMember, AlbumWorkItem
     from .album_pdf_plan import rows_by_album
-    from .album_specialty_plan import plan_rows
+    from .album_specialty_plan import plan_rows, unit_factor
     from .catalog_identity import material_identity
     from .site_catalog import normalize
 
@@ -206,10 +213,15 @@ def concrete_view(db):
     unallocated_overlaps = set()
     for row in excel_rows:
         scope = (row.album_id, row.scope_id)
-        if (row.album_id in published and row.scope_id is not None and row.mark
-                and any(not isinstance(item, AlbumWorkItem) and material_identity(ref.name) ==
-                        material_identity(f"Бетон {row.mark}") for _, item, ref, _ in by_scope.get(scope, ()))):
-            target = exact[scope]
+        entries = by_scope.get(scope, ())
+        material_match = (row.scope_id is not None and row.mark and any(
+            not isinstance(item, AlbumWorkItem) and material_identity(ref.name) ==
+            material_identity(f"Бетон {row.mark}") for _, item, ref, _ in entries))
+        work_match = (len(entries) == 1 and isinstance(entries[0][1], AlbumWorkItem)
+                      and row.work_type_id == entries[0][1].work_type_id
+                      and unit_factor(entries[0][2].unit, "concrete") == 1)
+        if row.album_id in published and (material_match or work_match):
+            target = f"rd:{row.album_id}:{row.scope_id}"
             poured[target] += row.poured_volume
             if getattr(row, "unallocated_overlap", False):
                 unallocated_overlaps.add(target)
@@ -219,9 +231,17 @@ def concrete_view(db):
     native_for_pdf = defaultdict(float)
     native_for_import = defaultdict(float)
     unallocated = 0.0
-    for candidates, volume, aid, cid in allocation_groups(db, rows + excel_rows, include_scope=True):
+    for candidates, volume, aid, cid, work_type_id in allocation_groups(db, rows + excel_rows, include_scope=True, include_type=True):
         if aid in published and cid is None:
-            native_for_pdf[aid] += volume
+            entries = by_scope.get((aid, None), ())
+            target = f"rd:{aid}:None"
+            if (len(entries) == 1 and isinstance(entries[0][1], AlbumWorkItem)
+                    and entries[0][1].work_type_id == work_type_id
+                    and unit_factor(entries[0][2].unit, "concrete") == 1
+                    and any(c.id == target for c in candidates)):
+                poured[target] += volume
+            else:
+                native_for_pdf[aid] += volume
             continue
         if aid in planned_albums:
             matched = [c for c in candidates if cid is not None and getattr(c, "scope_id", None) == cid]

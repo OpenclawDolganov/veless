@@ -504,9 +504,6 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
         d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"]]
         d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     complete_album(db, aid, d["boq"], d["materials"])
-    if publication:
-        d["boq"] = [row for row in d["boq"] if row["id"] in pdf_ids["works"]]
-        d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     d["constructions"] = album_constructions.choices(db, album_id=aid)
     workbook_constructions = []
     history = tree_history(db, a.site_id, [a], workbook_constructions, include_native=True, pdf_stats=stats).get(aid)
