@@ -3,12 +3,15 @@ import ShopProductionDetails from '../components/ShopProductionDetails';
  * выгрузки в Excel и печать A4. */
 import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, download, dt, get, nf, openPrint, post, errText } from '../api';
+import { del, download, dt, get, nf, openPrint, patch, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
   Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
 } from '../components/ui';
 
+import { WorkItemModal } from './DailyReport';
+import { useRefs } from '../data';
+import { useWorkLocations } from '../components/WorkLocation';
 import { constructionLabel } from "../components/AlbumConstructions";
 import { CatalogReviewBadge } from "../components/Catalog";
 
@@ -36,6 +39,7 @@ function ReportDetailForId({ rid }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [draftBusy, setDraftBusy] = useState(false);
+  const [editWork, setEditWork] = useState(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -112,8 +116,8 @@ function ReportDetailForId({ rid }) {
       )}
       {d.frozen && (
         <Notice kind="warn">
-          Данные за {d.report_date} заморожены: факты и работы этого дня доступны только для просмотра
-          до возврата отчёта офисом (409 при попытке правки).
+          Прораб может изменять данные за {d.report_date} после возврата отчёта.
+          Инженер может исправить существующие строки работ в этой карточке.
         </Notice>
       )}
       {d.late && <Notice kind="err">Отчёт отправлен после дедлайна ({d.deadline}).</Notice>}
@@ -250,6 +254,8 @@ function ReportDetailForId({ rid }) {
             ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—' },
           { key: 'description', title: 'Описание', cls: 'detailed', render: (r) => r.description || '—' },
           { key: 'fact_id', title: 'Факт', render: (r) => (r.fact_id ? <Link to={`/facts/${r.fact_id}`}>#{r.fact_id}</Link> : '—') },
+          ...(d.can_correct_work ? [{ key: 'edit', title: 'Действия', render: (r) => !r.is_auto && !r.is_shop &&
+            <Btn sm onClick={() => setEditWork(r)}>Исправить работу {r.no}</Btn> }] : []),
         ]} />
       </Card>
 
@@ -301,13 +307,16 @@ function ReportDetailForId({ rid }) {
         )}
       </Card>
 
+      {editWork && <ReportWorkCorrection report={d} item={editWork} onClose={() => setEditWork(null)}
+        onSaved={() => { setEditWork(null); reload(); tl.reload(); }} />}
+
       <Modal open={!!deleteOpen} onClose={deleting ? undefined : () => setDeleteOpen(false)}
         narrow title="Удаление отчёта за смену" footer={<>
           <Btn kind="ghost" disabled={deleting} onClick={() => setDeleteOpen(false)}>Отмена</Btn>
           <Btn kind="danger" busy={deleting} onClick={removeReport}>Удалить</Btn>
         </>}>
         <p>Удалить отчёт за {d.report_date} ({d.shift === 'night' ? 'ночь' : 'день'}) прораба {d.foreman}?</p>
-        <p>Перекличка, табель и другие данные отчёта будут удалены. Факты выполнения и записи журнала цеха сохранятся.</p>
+        <p>Перекличка, табель и факты выполнения из этого отчёта будут удалены. Самостоятельные факты и записи журнала цеха сохранятся.</p>
         {deleteError && <Notice kind="err">{deleteError}</Notice>}
       </Modal>
 
@@ -323,7 +332,7 @@ function ReportDetailForId({ rid }) {
         )}>
         <Notice>
           Возврат размораживает день: прораб сможет править работы и факты, затем снова подписать
-          и отправить отчёт. Офис не редактирует чужие данные — только возвращает с причиной.
+          и отправить отчёт.
         </Notice>
         <Field label="Причина возврата *">
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
@@ -346,6 +355,43 @@ function ReportDetailForId({ rid }) {
   );
 }
 
+
+function ReportWorkCorrection({ report, item, onClose, onSaved }) {
+  const catalog = useLoad(() => get(`/api/reports/${report.id}/catalog`), [report.id]);
+  const refs = useRefs();
+  const tree = useWorkLocations(report.site_id);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const { toast } = useToast();
+
+  if (!catalog.data || !refs.refs) return (
+    <Modal open onClose={onClose} title="Исправление работы">
+      {catalog.error || refs.error ? <Notice kind="err">{errText(catalog.error || refs.error)}</Notice> : <Loading />}
+    </Modal>
+  );
+  return <>
+    {error && <Notice kind="err">{error}</Notice>}
+    <WorkItemModal open item={item} refs={refs.refs} brigade={report.rollcall.filter((r) => r.present)}
+      reportId={report.id} reportAlbumId={report.album_id} locationTree={tree} entries={catalog.data.works}
+      constructions={catalog.data.constructions} saving={saving} onClose={saving ? undefined : onClose}
+      onSave={async (body) => {
+        if (saving) return;
+        setSaving(true);
+        setError('');
+        try {
+          await patch(`/api/reports/${report.id}/work-items/${item.id}`, body);
+          toast('Работа исправлена', 'ok');
+          onSaved();
+        } catch (e) {
+          const message = errText(e);
+          setError(message);
+          toast(message, 'err');
+        } finally {
+          setSaving(false);
+        }
+      }} />
+  </>;
+}
 
 function CatalogDecisionModal({ entry, onClose, onSave }) {
   const [action, setAction] = useState('link');
