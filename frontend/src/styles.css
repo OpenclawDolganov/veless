@@ -417,3 +417,6 @@ body.ui-simple .detailed { display: none !important; }
 .album-extra summary { cursor: pointer; font-weight: 700; font-size: 1.05rem; }
 .album-extra[open] summary { margin-bottom: 14px; }
 .album-page .table-wrap { max-height: none; }
+
+/* Positions that need an engineer to compare PDF and Excel. */
+.album-plan-overlap > td { background: color-mix(in srgb, var(--accent) 17%, var(--panel)); }

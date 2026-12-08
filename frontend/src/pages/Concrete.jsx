@@ -45,7 +45,7 @@ export default function Concrete() {
   return (
     <div>
       <PageHeader title="Свод по бетону"
-        subtitle={s ? `${s.totals.structures} конструкций · ${s.totals.works} работ · ${nf(s.totals.volume, 2)} м³ по проекту` : ''}
+        subtitle={s ? `${s.totals.structures} конструкций · ${s.totals.works} работ · ${nf(s.totals.volume, 2)} м³ по РД` : ''}
         right={(
           <>
             <Btn kind="ghost" icon="⟳" onClick={() => { summary.reload(); list.reload(); }}>Обновить</Btn>
@@ -57,7 +57,7 @@ export default function Concrete() {
 
       {s && (
         <div className="grid cols-4" style={{ marginBottom: 12 }}>
-          <Kpi label="Объём по проекту" value={`${nf(s.totals.volume, 1)} м³`} sub={`${s.totals.structures} конструкций`} />
+          <Kpi label="Объём работ по РД" value={`${nf(s.totals.volume, 1)} м³`} sub={`${s.totals.structures} конструкций`} />
           <Kpi label="Уложено" value={`${nf(s.totals.poured, 1)} м³`} kind={s.totals.poured ? 'ok' : 'warn'}
             sub="подтверждённый Excel и веб-факты" />
           <Kpi label="Остаток" value={s.totals.remaining == null ? '—' : `${nf(s.totals.remaining, 1)} м³`} />
@@ -81,7 +81,7 @@ export default function Concrete() {
             { key: 'title', title: by === 'album' ? 'Альбом РД' : 'Секция' },
             { key: 'structures', title: 'Конструкций', num: true },
             { key: 'works', title: 'Работ', num: true },
-            { key: 'volume', title: 'Проект, м³', num: true, render: (r) => nf(r.volume, 2) },
+            { key: 'volume', title: 'Объём работ по РД (м³)', num: true, render: (r) => nf(r.volume, 2) },
             { key: 'poured', title: 'Уложено, м³', num: true, render: (r) => nf(r.poured, 2) },
             { key: 'remaining', title: 'Остаток, м³', num: true, render: (r) => r.remaining == null ? '—' : nf(r.remaining, 2) },
             { key: 'percent', title: '%', num: true, render: (r) => r.percent == null ? '—' : (
@@ -120,7 +120,7 @@ export default function Concrete() {
               { key: 'name', title: 'Конструкция' },
               { key: 'element', title: 'Элемент', render: (r) => r.element || '—' },
               { key: 'mark', title: 'Марка бетона', render: (r) => r.mark || '—' },
-              { key: 'volume', title: 'Объём, м³', num: true, render: (r) => r.volume == null ? '—' : nf(r.volume, 2) },
+              { key: 'volume', title: 'Объём работ по РД (м³)', num: true, render: (r) => r.volume == null ? '—' : nf(r.volume, 2) },
               { key: 'works_count', title: 'Работ', num: true },
               { key: 'poured_volume', title: 'Уложено, м³', num: true, render: (r) => nf(r.poured_volume, 2) },
               { key: 'remaining', title: 'Остаток, м³', num: true, render: (r) =>
@@ -147,7 +147,7 @@ export default function Concrete() {
           setPlanForm(false);
           if (material) { setPlace({ album_id: aid }); setSearch(''); setOnlyIncomplete(false); }
           summary.reload(); list.reload();
-          toast(material ? 'Проектный объём сохранён' : 'Конструкция добавлена в альбом РД', 'ok');
+          toast(material ? 'Объём работ по РД сохранён' : 'Конструкция добавлена в альбом РД', 'ok');
         }} />}
     </div>
   );

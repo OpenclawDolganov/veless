@@ -53,7 +53,7 @@ export default function WorkPlaces() {
           sub={`подобъектов: ${data.sections.filter((s) => s.is_subobject).length}`} />
         <Kpi label="Альбомов РД" value={data.albums.length}
           sub={`неактивных: ${data.albums.filter((a) => a.is_active === false).length}`} />
-        <Kpi label="Объём бетона" value={`${nf(data.albums.reduce((s, a) => s + Number(a.concrete_volume || 0), 0), 1)} м³`} />
+        <Kpi label="Объём бетона по РД" value={`${nf(data.albums.reduce((s, a) => s + Number(a.concrete_volume || 0), 0), 1)} м³`} />
         <Kpi label="Позиций армирования" value={nf(data.albums.reduce((s, a) => s + Number(a.rebar_positions || 0), 0), 0)}
           sub={`${nf(data.albums.reduce((s, a) => s + Number(a.rebar_planned || 0), 0), 1)} кг по проекту`} />
       </div>
@@ -66,7 +66,7 @@ export default function WorkPlaces() {
           { key: 'is_subobject', title: 'Тип', render: (r) => (r.is_subobject ? <Badge kind="info">подобъект</Badge> : <Badge>секция</Badge>) },
           { key: 'zone', title: 'Зона', render: (r) => r.zone || '—' },
           { key: 'albums', title: 'Альбомов', num: true },
-          { key: 'concrete_volume', title: 'Бетон, м³', num: true, render: (r) => nf(r.concrete_volume, 2) },
+          { key: 'concrete_volume', title: 'Бетон по РД (м³)', num: true, render: (r) => nf(r.concrete_volume, 2) },
           { key: 'sort_order', title: 'Порядок', num: true, cls: 'detailed' },
           { key: 'is_active', title: 'Статус', render: (r) => (r.is_active === false ? <Badge kind="err">неактивна</Badge> : <Badge kind="ok">активна</Badge>) },
           canEdit && { key: 'act', title: '', render: (r) => (
@@ -89,9 +89,9 @@ export default function WorkPlaces() {
           { key: 'name', title: 'Название' },
           { key: 'kind', title: 'Раздел', render: (r) => <Badge kind="brand">{r.kind || '—'}</Badge> },
           { key: 'section', title: 'Секция', render: (r) => r.section || '—' },
-          { key: 'concrete_volume', title: 'Бетон, м³', num: true, render: (r) => nf(r.concrete_volume, 2) },
+          { key: 'concrete_volume', title: 'Бетон по РД (м³)', num: true, render: (r) => nf(r.concrete_volume, 2) },
           { key: 'rebar_positions', title: 'Позиций', num: true },
-          { key: 'rebar_planned', title: 'Проект, кг', num: true, render: (r) => nf(r.rebar_planned, 1) },
+          { key: 'rebar_planned', title: 'Объём работ по РД (кг)', num: true, render: (r) => nf(r.rebar_planned, 1) },
           { key: 'issued_at', title: 'Выдан', cls: 'detailed', render: (r) => (r.issued_at ? dmy(r.issued_at) : '—') },
           { key: 'is_active', title: 'Статус', render: (r) => (r.is_active === false ? <Badge kind="err">неактивен</Badge> : <Badge kind="ok">активен</Badge>) },
           canEdit && { key: 'act', title: '', render: (r) => (

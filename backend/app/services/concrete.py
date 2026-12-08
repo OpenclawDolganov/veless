@@ -96,7 +96,7 @@ def recalc_poured(db: Session, *, commit: bool = True) -> dict:
             "percent": round(poured / plan * 100, 1) if plan else 0.0}
 
 
-def workbook_concrete(db):
+def workbook_concrete(db, published):
     """Project confirmed workbook rows into the register without copying them into work facts."""
     from ..models import ExcelHistoryRow
     from .excel_history import history_entries
@@ -111,6 +111,8 @@ def workbook_concrete(db):
         for album, entry, position, overlap, at_album in history_entries(db, site_id, albums, streams):
             is_plan = entry.stream == "concrete_plan"
             if is_plan:
+                if album.id in published:
+                    continue
                 planned_albums.add(album.id)
             plan = entry if is_plan else position
             details = (plan or entry).details
@@ -120,7 +122,7 @@ def workbook_concrete(db):
                 element = " · ".join(filter(None, (details["position"], details["axis"], details["level"])))
                 row = ConcreteStructure(id=key, album=album, album_id=album.id, album_code=album.code,
                                         name=details["construct"], element=element, mark=details["grade"],
-                                        volume=details["plan"] if plan else None, poured_volume=0.0,
+                                        volume=details["plan"] if plan and album.id not in published else None, poured_volume=0.0,
                                         works_count=1, source="Excel", is_active=True)
                 row.scope_id = (plan or entry).catalog.construction_id if (plan or entry).catalog else None
                 rows[key] = row
@@ -138,7 +140,8 @@ def workbook_concrete(db):
 
 def balance_poured(row):
     """Unplanned Excel execution is visible but does not consume another project's plan."""
-    return 0.0 if row.source == "Excel" and row.volume is None else row.poured_volume or 0.0
+    return (0.0 if (row.source == "Excel" and row.volume is None) or getattr(row, "unlinked_plan", False)
+            else row.poured_volume or 0.0)
 
 
 def row_remaining(row):
@@ -150,13 +153,15 @@ def row_remaining(row):
 def concrete_view(db):
     """Return the full register and unallocated facts for read-only views."""
     from ..models import AlbumConstructionMember, AlbumWorkItem
+    from .album_pdf_plan import rows_by_album
     from .album_specialty_plan import plan_rows
     from .catalog_identity import material_identity
     from .site_catalog import normalize
 
-    excel_rows, planned_albums = workbook_concrete(db)
+    published = rows_by_album(db)
+    excel_rows, planned_albums = workbook_concrete(db, published)
     rows = list(db.scalars(select(ConcreteStructure).where(ConcreteStructure.is_active.is_(True))))
-    rows = [row for row in rows if row.album_id not in planned_albums]
+    rows = [row for row in rows if row.album_id not in planned_albums and row.album_id not in published]
     imported_albums = {row.album_id for row in rows}
     # Legacy unscoped BOQ lines and the Excel takeoff can represent the same album plan.
     excel_scopes = {(r.album_id, r.scope_id) for r in excel_rows if r.volume is not None}
@@ -197,9 +202,27 @@ def concrete_view(db):
         groups[member_id].append(group_id)
     row_by_id = {row.id: row for row in rows}
     poured = defaultdict(float)
+    unmatched_excel = []
+    unallocated_overlaps = set()
+    for row in excel_rows:
+        scope = (row.album_id, row.scope_id)
+        if (row.album_id in published and row.scope_id is not None and row.mark
+                and any(not isinstance(item, AlbumWorkItem) and material_identity(ref.name) ==
+                        material_identity(f"Бетон {row.mark}") for _, item, ref, _ in by_scope.get(scope, ()))):
+            target = exact[scope]
+            poured[target] += row.poured_volume
+            if getattr(row, "unallocated_overlap", False):
+                unallocated_overlaps.add(target)
+        else:
+            unmatched_excel.append(row)
+    excel_rows = unmatched_excel
+    native_for_pdf = defaultdict(float)
     native_for_import = defaultdict(float)
     unallocated = 0.0
     for candidates, volume, aid, cid in allocation_groups(db, rows + excel_rows, include_scope=True):
+        if aid in published and cid is None:
+            native_for_pdf[aid] += volume
+            continue
         if aid in planned_albums:
             matched = [c for c in candidates if cid is not None and getattr(c, "scope_id", None) == cid]
             if matched and (aid, cid) in exact:
@@ -212,7 +235,7 @@ def concrete_view(db):
             if (aid, cid) not in exact:
                 native_for_import[aid] += volume
                 continue
-        if aid is None and any(c.album_id in planned_albums for c in candidates):
+        if aid is None and any(c.album_id in planned_albums or c.album_id in published for c in candidates):
             # A section/zone total cannot be reliably split between workbook and legacy albums.
             unallocated += volume
             continue
@@ -226,7 +249,10 @@ def concrete_view(db):
             else:
                 candidates = [c for c in candidates if isinstance(c.id, int) or c.id == f"rd:{aid}:None"]
         if not candidates:
-            unallocated += volume
+            if aid in published:
+                native_for_pdf[aid] += volume
+            else:
+                unallocated += volume
             continue
         total = sum(c.volume or 0 for c in candidates)
         for row in candidates:
@@ -235,12 +261,18 @@ def concrete_view(db):
     for key, row in row_by_id.items():
         attrs = {c.key: getattr(row, c.key) for c in ConcreteStructure.__table__.columns}
         attrs.update(album=row.album, section=row.section, poured_volume=round(poured[key], 3))
-        row_by_id[key] = ConcreteStructure(**attrs)
+        display = ConcreteStructure(**attrs)
+        if key in unallocated_overlaps:
+            display.history_overlap = display.unallocated_overlap = True
+        row_by_id[key] = display
     web_rows = []
-    for aid, volume in native_for_import.items():
+    for aid, volume in (native_for_import | native_for_pdf).items():
         album = db.get(DrawingAlbum, aid)
-        web_rows.append(ConcreteStructure(id=f"web:{aid}", album=album, album_id=aid, album_code=album.code,
-                                         name="Веб-факт без распределения по строкам Excel",
+        row = ConcreteStructure(id=f"web:{aid}", album=album, album_id=aid, album_code=album.code,
+                                         name=("Веб-факт без привязки к позициям РД" if aid in published else
+                                               "Веб-факт без распределения по строкам Excel"),
                                          volume=None, poured_volume=volume, works_count=0,
-                                         source="Веб-учёт", is_active=True))
+                                         source="Веб-учёт", is_active=True)
+        row.unlinked_plan = aid in published
+        web_rows.append(row)
     return list(row_by_id.values()) + excel_rows + web_rows, round(unallocated, 2)

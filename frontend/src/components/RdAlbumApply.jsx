@@ -3,7 +3,7 @@ import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 
 const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {} };
-const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Снять старый план' };
+const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Удалить прежнюю позицию' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
   uncertain: 'неопределённые позиции', assembly_detail: 'детали, уже учтённые в каркасах',
@@ -128,12 +128,12 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   return <section className="rd-panel rd-album" aria-label="Заполнение вкладок альбома">
     <header className="rd-panel-header">
       <div><strong>Сохранение в альбом {album.code}</strong>
-        <small>Конструкции и материалы попадут в общие справочники и план этого альбома.</small></div>
+        <small>Конструкции, материалы и объёмы работ по РД появятся в карточке альбома.</small></div>
     </header>
     <div className="rd-album-body">
       <div className="rd-actions rd-album-actions">
         <label><input type="checkbox" checked={options.replace_existing} disabled={busy}
-          onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить существующие планы при совпадении позиций</label>
+          onChange={(e) => change('replace_existing', e.target.checked)} /> Обновить объёмы при совпадении позиций</label>
         {!!data?.options.removed_work_scopes?.length && <label>
           <input type="checkbox" checked={options.restore_removed_works} disabled={busy}
             onChange={(e) => change('restore_removed_works', e.target.checked)} />
@@ -253,8 +253,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
           <li key={warning}>{warning}</li>)}</ul>}
         {tab === 'works' && !rows.length && <p>Нет строк работ для переноса. Проверьте назначения и объёмы спецификаций.</p>}
         <p>Добавить: {preview.counts.create || 0} · Обновить: {preview.counts.update || 0} · Оставить: {preview.counts.skip || 0}
-          {preview.counts.remove > 0 && ` · Снять прежний план: ${preview.counts.remove}`}</p>
-        {!!Object.keys(preview.excluded).length && <p className="muted">В план не войдут: {Object.entries(preview.excluded)
+          {preview.counts.remove > 0 && ` · Удалить прежние позиции: ${preview.counts.remove}`}</p>
+        {!!Object.keys(preview.excluded).length && <p className="muted">В альбом не перенесутся: {Object.entries(preview.excluded)
           .map(([key, n]) => `${EXCLUDED[key] || key} — ${n}`).join('; ')}.</p>}
         {!!preview.issues.length && <ul className="rd-alert">{preview.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
         <div className="rd-actions">
@@ -262,12 +262,15 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
             type="button" onClick={() => setTab(key)} aria-pressed={tab === key}>{title} ({preview.rows.filter((r) => r.kind === key).length})</button>)}
         </div>
         {!!rows.length && <div className="rd-table-scroll"><table className="rd-table">
-          <thead><tr><th>Позиция</th><th>Конструкция</th><th>Было</th><th>По РД</th><th>Действие</th></tr></thead>
-          <tbody>{rows.map((r, i) => <tr key={i}>
+          <thead><tr><th>Позиция</th><th>Конструкция</th><th>Было</th><th>{tab === 'works' ? 'Объём работ по РД' : 'По РД'}</th><th>Действие</th></tr></thead>
+          <tbody>{rows.map((r, i) => <tr key={i} className={r.excel_overlaps?.length ? 'album-plan-overlap' : undefined}>
             <td>{r.name}</td><td>{r.scope || 'Без привязки'}</td>
             <td>{tab === 'constructions' ? r.before || '—' : rowText(r.before?.quantity, r.unit)}</td>
             <td>{rowText(r.quantity, r.unit)}{r.note && r.note.includes('Ручной ввод:') && <small>{r.note}</small>}</td>
-            <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}</td>
+            <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}
+              {r.excel_overlaps?.map((row) => <small key={row.id}>
+                Сверить с Excel: «{row.sheet}», строка {row.row_no} · {rowText(row.amount, r.steel ? 'кг' : 'м³')}
+              </small>)}</td>
           </tr>)}</tbody>
         </table></div>}
       </>}

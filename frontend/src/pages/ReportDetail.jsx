@@ -3,7 +3,7 @@ import ShopProductionDetails from '../components/ShopProductionDetails';
  * выгрузки в Excel и печать A4. */
 import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { download, dt, get, nf, openPrint, post, errText } from '../api';
+import { del, download, dt, get, nf, openPrint, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
   Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
@@ -32,6 +32,9 @@ export default function ReportDetail() {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [draftBusy, setDraftBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   if (loading) return <Loading />;
   if (error) return <Notice kind="err">{errText(error)}</Notice>;
@@ -42,6 +45,19 @@ export default function ReportDetail() {
     setBusy(true);
     try { await post(path, body || {}); toast(okText, 'ok'); reload(); } catch (e) { toast(errText(e), 'err', 8000); }
     finally { setBusy(false); }
+  };
+  const removeReport = async () => {
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await del(`/api/reports/${rid}`);
+      toast('Отчёт удалён', 'ok');
+      nav('/reports', { replace: true });
+    } catch (e) {
+      setDeleteError(errText(e));
+    } finally {
+      setDeleting(false);
+    }
   };
   const file = (kind, name) => download(`/api/reports/${rid}/${kind}`, {}, name)
     .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'));
@@ -75,6 +91,10 @@ export default function ReportDetail() {
             )}
             {d.can_verify && <Btn kind="primary" busy={busy} onClick={() => act(`/api/reports/${rid}/verify`, {}, 'Отчёт проверен')}>Проверить</Btn>}
             {d.can_return && <Btn kind="danger" onClick={() => setReturnOpen(true)}>Вернуть на доработку</Btn>}
+            {d.can_delete && <Btn kind="danger" disabled={busy} onClick={() => {
+              setDeleteError('');
+              setDeleteOpen(true);
+            }}>Удалить отчёт</Btn>}
           </>
         )}
       />
@@ -274,6 +294,16 @@ export default function ReportDetail() {
           </div>
         )}
       </Card>
+
+      <Modal open={deleteOpen} onClose={deleting ? undefined : () => setDeleteOpen(false)}
+        narrow title="Удаление отчёта за смену" footer={<>
+          <Btn kind="ghost" disabled={deleting} onClick={() => setDeleteOpen(false)}>Отмена</Btn>
+          <Btn kind="danger" busy={deleting} onClick={removeReport}>Удалить</Btn>
+        </>}>
+        <p>Удалить отчёт за {d.report_date} ({d.shift === 'night' ? 'ночь' : 'день'}) прораба {d.foreman}?</p>
+        <p>Перекличка, табель и другие данные отчёта будут удалены. Факты выполнения и записи журнала цеха сохранятся.</p>
+        {deleteError && <Notice kind="err">{deleteError}</Notice>}
+      </Modal>
 
       <Modal open={returnOpen} onClose={() => setReturnOpen(false)} narrow title="Возврат отчёта на доработку"
         footer={(

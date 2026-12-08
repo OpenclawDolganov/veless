@@ -1,7 +1,7 @@
 """Group plans and execution on the album card by shared reference, construction and unit."""
 from collections import defaultdict
 from sqlalchemy import select
-from ..models import AlbumConstruction, Material, WorkFact, WorkType
+from ..models import AlbumRdPublication, AlbumConstruction, Material, WorkFact, WorkType
 from .album_constructions import brief
 from .excel_history import workbook_entries
 from .material_accounting import material_usage
@@ -13,8 +13,10 @@ def complete_album(db, album_id, works, materials):
     work_types = {w.id: w for w in db.scalars(select(WorkType))}
     plans = {"works": defaultdict(float), "materials": defaultdict(float)}
     actual = {"works": defaultdict(float), "materials": defaultdict(float)}
-    for _, r in workbook_entries(db, ("rebar_plan", "concrete_plan", "rebar_install", "concrete_fact", "rebar_shop"),
-                                 album_id=album_id):
+    streams = ("rebar_install", "concrete_fact", "rebar_shop")
+    if db.get(AlbumRdPublication, album_id) is None:
+        streams += ("rebar_plan", "concrete_plan")
+    for _, r in workbook_entries(db, streams, album_id=album_id):
         if not r.catalog:
             continue
         unit = "м3" if r.stream.startswith("concrete") else "кг"

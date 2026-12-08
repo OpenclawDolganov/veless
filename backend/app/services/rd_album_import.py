@@ -16,18 +16,19 @@ from ..models import (
     DrawingAlbum, Material, MaterialType, RebarPosition, Unit, WorkType,
 )
 from ..rd import repository as rd
-from ..rd.normalize import canon_cipher, canon_class, canon_mark
+from ..rd.normalize import canon_cipher, canon_class
+from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
 from .catalog_identity import material_identity
 from .excel_history import workbook_entries
 from .rebar import ensure_rebar_material, normalize_album_code
 from .site_catalog import link_to_site, new_reference, normalize
-from .workbook_catalog import construction_mark
 
 MATERIALS = "materials"
 WORKS = "works"
 PLAN_MODEL = {MATERIALS: AlbumMaterialItem, WORKS: AlbumWorkItem}
 QUANTITY = {MATERIALS: "planned_quantity", WORKS: "planned_volume"}
+SAME_QUANTITY = "Позиция с таким объёмом уже сохранена"
 REF_ID = {MATERIALS: "material_id", WORKS: "work_type_id"}
 # Adapters convert extracted rows into plan quantities. Work choices never depend on PDF titles.
 WORK_SPECS = {
@@ -72,10 +73,6 @@ class ConfirmImport(ImportOptions):
 
 def digest(value):
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
-
-def scope_key(value):
-    return normalize(canon_mark(construction_mark(value or "")))
 
 
 def matching_codes(code):
@@ -529,7 +526,7 @@ def prepare(db, album, record, source, options):
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.file_sha256 == record["file_sha256"]
             and (not options.replace_existing or publication.options.get("replace_existing")))
-    if same_publication and not bindings:
+    if same_publication and not bindings and "pdf_plan_rows" in publication.options:
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
 
@@ -556,7 +553,7 @@ def prepare(db, album, record, source, options):
     original_concrete = list(db.scalars(select(ConcreteStructure).where(
         ConcreteStructure.album_id == album.id, ConcreteStructure.is_active.is_(True), ConcreteStructure.volume > 0,
     )))
-    specialty_plans = {kind: [(p, ref) for a, p, ref, _ in plan_rows(db, kind) if a.id == album.id]
+    specialty_plans = {kind: [(p, ref) for _, p, ref, _ in plan_rows(db, kind, pdf_only=False, album_ids=[album.id])]
                        for kind in ("concrete", "rebar")}
     rows, issues, touched = [], [], set()
 
@@ -573,7 +570,7 @@ def prepare(db, album, record, source, options):
                      "name": info["name"], "scope": info["designation"], "scope_key": key,
                      "scope_id": current.id if current else None, "before": current.name if current else None})
 
-    def plan(kind, proposal, ref, unit, factor, reason=None, steel_type_id=None):
+    def plan(kind, proposal, ref, unit, factor, reason=None, steel_type_id=None, excel_overlaps=None):
         key = proposal["scope"]
         node = nodes[key][0] if len(nodes[key]) == 1 else None
         current = existing[kind].get((node.id if node else None, ref.id)) if ref and (node or not key) else None
@@ -583,7 +580,7 @@ def prepare(db, album, record, source, options):
         if current:
             touched.add((kind, current.id))
         if kind == WORKS and current is None and (ref.id, key) in removed_works:
-            reason = "План исключён вручную. Для возврата выберите восстановление удалённых планов."
+            reason = "Позиция исключена вручную. Для возврата разрешите восстановление удалённых работ из РД."
         if not reason and current and current.unit_id != unit.id:
             message = f"Единица существующей позиции «{proposal['name']}» отличается от справочника."
             issues.append(message)
@@ -597,11 +594,11 @@ def prepare(db, album, record, source, options):
                     and managed.get((kind, current.id)) == digest(old_state)):
                 action = "update"
             else:
-                reason, action = "Такой план уже сохранён", "skip"
+                reason, action = SAME_QUANTITY, "skip"
         elif (managed.get((kind, current.id)) == digest(old_state) or options.replace_existing):
             action = "update"
         else:
-            reason, action = "Существующий план сохранён. Для замены включите обновление существующих позиций.", "skip"
+            reason, action = "Ранее внесённый объём сохранён. Для замены включите обновление объёмов при совпадении позиций.", "skip"
         rows.append({
             "kind": kind, "action": action, "name": ref.name if ref else proposal["name"],
             "scope": construction[key]["designation"] if key else None, "scope_key": key,
@@ -609,64 +606,17 @@ def prepare(db, album, record, source, options):
             "unit": unit.name if unit else proposal["unit"], "unit_id": unit.id if unit else None,
             "ref_id": ref.id if ref else None, "note": note, "reason": reason, "steel": proposal["steel"],
             "source_ids": proposal["source_ids"], "steel_type_id": steel_type_id,
+            "excel_overlaps": excel_overlaps or [],
         })
         return action, reason
 
-    def book_overlap(proposal, ref):
-        key, family = proposal["scope"], proposal["family"]
-        for _, row in book:
-            if row.stream != family + "_plan" or row.details.get("plan") is None:
-                continue
-            book_key = scope_key(row.details.get("position" if family == "concrete" else "element"))
-            if family == "rebar" and (not key or not book_key):
-                return True  # An unallocated takeoff can contain any detailed row.
-            if book_key != key:
-                continue
-            if ref and row.catalog and row.catalog.material_id == ref.id:
-                return True
-            if family == "concrete" and material_identity(f"Бетон {row.details.get('grade')}") == material_identity(proposal["name"]):
-                return True
-            if family == "rebar" and proposal["steel"] == (
-                canon_class(row.details.get("grade") or ""), row.details.get("diameter"),
-            ):
-                return True
-        return False
-
-    def overlap_reason(proposal, ref):
-        family, key, steel = proposal["family"], proposal["scope"], proposal["steel"]
-        if book_overlap(proposal, ref):
-            return "Эта потребность уже учтена в подтверждённой книге Excel"
-        # Avoid adding an unallocated plan or a detailed one to an existing total
-        # when there is no key proving they describe different scopes.
-        for item, other in specialty_plans.get(family, []):
-            other_key = scope_key(item.construction.designation) if item.construction else ""
-            if other_key == key:
-                continue
-            if other_key and key:
-                continue
-            if (family == "rebar" and (isinstance(item, AlbumWorkItem)
-                    or not item.material.material_type_id or not steel)
-                    or isinstance(item, AlbumMaterialItem)
-                    and material_identity(other.name) == material_identity(proposal["name"])):
-                if (item.__class__ == AlbumMaterialItem and (MATERIALS, item.id) in managed
-                        and managed[MATERIALS, item.id] == digest(before(item, MATERIALS))):
-                    continue
-                if (item.__class__ == AlbumWorkItem and (WORKS, item.id) in managed
-                        and managed[WORKS, item.id] == digest(before(item, WORKS))):
-                    continue
-                return "В альбоме есть план без точного распределения; возможен повтор объёма"
-        if family == "rebar":
-            for p in original_rebar:
-                p_scope = scope_key(p.element or p.construct)
-                p_steel = (canon_class(p.grade or ""), p.diameter)
-                if (not key or not p_scope or p_scope == key) and (not steel or p_steel == steel):
-                    return "Арматура уже учтена в действующем своде этого альбома"
-        if family == "concrete":
-            if any(scope_key(p.element) == key or scope_key(p.name) == key for p in original_concrete):
-                return "Объём конструкции уже учтён в действующем своде бетона"
-            if any(not p.element and not p.name for p in original_concrete):
-                return "В своде бетона есть объём без обозначения; возможен повтор"
-        return None
+    def book_overlaps(proposal, ref):
+        family = proposal["family"]
+        return [{"id": row.id, "sheet": row.sheet, "row_no": row.row_no, "amount": row.amount}
+                for _, row in book if row.stream == family + "_plan" and row.details.get("plan") is not None
+                and intersects(row.details, family, proposal["scope"], material=proposal["name"],
+                               steel=proposal["steel"], material_id=ref.id if ref else None,
+                               excel_material_id=row.catalog.material_id if row.catalog else None)]
 
     allowed_material_rows = set()
     material_skip_reasons = {}
@@ -695,10 +645,10 @@ def prepare(db, album, record, source, options):
         if len(proposal["name"]) > 255:
             issues.append(f"Наименование материала «{proposal['name'][:80]}…» слишком длинное.")
             continue
-        why = overlap_reason(proposal, ref)
-        action, reason = plan(MATERIALS, proposal, ref, unit, factor, why, mt.id if mt else None)
+        action, reason = plan(MATERIALS, proposal, ref, unit, factor, steel_type_id=mt.id if mt else None,
+                              excel_overlaps=book_overlaps(proposal, ref))
         # Do not backfill works from a material whose conflicting plan was kept.
-        if not why and (action != "skip" or reason == "Такой план уже сохранён"):
+        if action != "skip" or reason == SAME_QUANTITY:
             allowed_material_rows.update(proposal["source_ids"])
         elif reason:
             material_skip_reasons.update(dict.fromkeys(proposal["source_ids"], reason))
@@ -718,15 +668,13 @@ def prepare(db, album, record, source, options):
     for entry in specs.values():
         family, table_id = entry["family"], entry["id"]
         if entry.get("manual") and family in ("concrete", "rebar"):
-            has_book_plan = any(row.stream == family + "_plan" and row.details.get("plan") is not None
-                                for _, row in book)
             has_external_plan = any(
                 managed.get((WORKS if isinstance(item, AlbumWorkItem) else MATERIALS, item.id))
                 != digest(before(item, WORKS if isinstance(item, AlbumWorkItem) else MATERIALS))
                 for item, _ in specialty_plans[family]
             )
-            if has_book_plan or has_external_plan or (original_concrete if family == "concrete" else original_rebar):
-                issues.append(f"Лист {entry['sheet_no']}: в альбоме уже есть план {family == 'concrete' and 'бетона' or 'арматуры'}; "
+            if has_external_plan or (original_concrete if family == "concrete" else original_rebar):
+                issues.append(f"Лист {entry['sheet_no']}: в альбоме уже есть объём по РД для {family == 'concrete' and 'бетона' or 'арматуры'}; "
                               "нельзя сопоставить его с ручным объёмом без привязки к конструкции.")
                 continue
         explicit = set(bindings.get(table_id, []))
@@ -745,7 +693,7 @@ def prepare(db, album, record, source, options):
                         and row_id not in allowed_material_rows
                         and (work_id not in explicit or ref.is_concrete or ref.is_rebar)):
                     blocked_work[table_id, ref.id].add(material_skip_reasons.get(
-                        row_id, "Не удалось подготовить связанный план материалов"))
+                        row_id, "Не удалось подготовить связанный объём материалов"))
                     # A skipped contribution must not remove an existing work plan.
                     node = nodes[scope][0] if len(nodes[scope]) == 1 else None
                     if node or not scope:
@@ -769,7 +717,7 @@ def prepare(db, album, record, source, options):
 
     for proposal in work_totals.values():
         ref = proposal["ref"]
-        reason = ("Существующий план работ сохранён: часть объёма пересекается с другим планом"
+        reason = ("Ранее внесённый объём работ сохранён: часть объёма пересекается с другой позицией"
                   if (ref.id, proposal["scope"]) in protected_work else None)
         plan(WORKS, proposal, ref, ref.unit, proposal["factor"], reason)
     work_warnings = [
@@ -792,13 +740,12 @@ def prepare(db, album, record, source, options):
             "kind": kind, "action": "remove" if same else "skip",
             "name": ref.name, "scope": item.construction.designation if item.construction else None,
             "before": state, "quantity": None, "unit": item.unit.name if item.unit else None,
-            "reason": "Позиция отсутствует в новом плане РД" if same else "Изменено вручную, позиция сохранена",
+            "reason": "Позиция отсутствует в новой ревизии РД" if same else "Изменено вручную, позиция сохранена",
         })
 
     counts = dict(Counter(r["action"] for r in rows))
-    if same_publication and not issues and not work_warnings and not any(
-        row["kind"] == WORKS and row["action"] != "skip" for row in rows
-    ):
+    if (same_publication and "pdf_plan_rows" in publication.options and not issues and not work_warnings
+            and not any(row["kind"] in PLAN_MODEL and row["action"] != "skip" for row in rows)):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
     return {
@@ -817,6 +764,8 @@ def apply(db, album, record, options, preview):
     manual = normalized_manual(options, publication, record)
     managed = {(p["kind"], p["id"]): p["hash"] for p in publication.managed} if publication else {}
     scopes, refs, units = {}, {}, {}
+    pdf_plan = []
+    previous_pdf = row_ids(publication)
     for row in preview["rows"]:
         if row["kind"] != "constructions":
             continue
@@ -830,9 +779,15 @@ def apply(db, album, record, options, preview):
         scopes[row["scope_key"]] = node_id
     for row in preview["rows"]:
         kind, action = row["kind"], row["action"]
-        if kind == "constructions" or action == "skip":
+        if kind == "constructions":
             continue
         state = row["before"]
+        if action == "skip":
+            if state and row.get("source_ids") and (
+                row["reason"] == SAME_QUANTITY or state["id"] in previous_pdf[kind]
+            ):
+                pdf_plan.append({"kind": kind, "id": state["id"]})
+            continue
         model = PLAN_MODEL[kind]
         if action == "remove":
             item = db.get(model, state["id"])
@@ -877,6 +832,7 @@ def apply(db, album, record, options, preview):
         if kind == WORKS:
             item.is_active = True
         db.flush()
+        pdf_plan.append({"kind": kind, "id": item.id})
         # Own only new rows and rows already managed by the PDF importer.
         if not state or owned:
             managed[kind, item.id] = digest(before(item, kind))
@@ -889,7 +845,7 @@ def apply(db, album, record, options, preview):
     publication.revision = record["revision"]
     removed = [] if options.restore_removed_works else sorted(removed_work_scopes(publication))
     publication.options = options.model_dump(mode="json", exclude={"restore_removed_works"}) | {
-        "removed_work_scopes": removed,
+        "removed_work_scopes": removed, "pdf_plan_rows": pdf_plan,
         "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()

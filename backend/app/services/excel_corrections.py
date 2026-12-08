@@ -85,9 +85,9 @@ def update(db, batch, row, changes, excluded):
                         identity(plan.details, (key,)) == identity(values, (key,))
                         for key in (("construct", "axis", "level") if batch.kind == "concrete" else ("length",)))]
             if len(candidates) > 1:
-                raise HTTPException(409, "Найдено несколько строк плана. Уточните конструкцию или позицию.")
+                raise HTTPException(409, "Найдено несколько строк с объёмами по РД. Уточните конструкцию или позицию.")
             if not candidates and not values.get("construct"):
-                raise HTTPException(422, "Укажите конструкцию для факта без строки плана.")
+                raise HTTPException(422, "Укажите конструкцию для факта без соответствующей строки РД.")
             values["plan_row"] = candidates[0].row_no if candidates else None
     if values != row.details and row.original_values is None:
         row.original_values = {k: old[k] for k in ("details", "amount", "date")}

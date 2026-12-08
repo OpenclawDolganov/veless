@@ -35,7 +35,7 @@ const historyPlan = (stats, plan, unit) => plan && stats[plan + '_missing']
   ? <>{historyAmount(stats[plan], unit)} <span className="tiny muted">· неполный</span></>
   : historyAmount(stats[plan], unit);
 const historyBalance = (value, unit) => value < 0
-  ? `Сверх плана: ${historyAmount(-value, unit)}` : historyAmount(value, unit);
+  ? `Превышение объёма: ${historyAmount(-value, unit)}` : historyAmount(value, unit);
 const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overlap']
   ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
@@ -44,38 +44,69 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
   const history = stats || {};
   const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
     history[id] != null || history[plan] != null || history[plan + '_missing'] || history[id + '_web']);
-  if (compact) return <span className="tiny muted">С учётом Excel: {materials.map(({ id, name, unit, plan }, i) =>
+  if (compact) return <span className="tiny muted">Прогресс: {materials.map(({ id, name, unit, plan }, i) =>
     <React.Fragment key={id}>{i > 0 && ' · '}{name.toLowerCase()} {historyAmount(history[id + '_total'], unit)}
-      {plan && <> · проект {historyPlan(history, plan, unit)} · остаток: {albumHistoryBalance(history, id, unit)}</>}
+      {plan && <> · объём по РД {historyPlan(history, plan, unit)} · остаток: {albumHistoryBalance(history, id, unit)}</>}
     </React.Fragment>)}</span>;
+  const pdf = progress?.pdf_revision != null;
   const render = {
-    name: (r) => <>{r.name}{r.web_only && <div className="tiny muted">
-      {r.has_excel_plan ? 'План из Excel' : r.plan == null ? 'Только веб-факт' : 'Ведомость работ · веб-факт'}
+    name: (r) => <>{r.name}{!pdf && r.web_only && <div className="tiny muted">
+      {r.has_excel_plan ? 'Объём из Excel' : r.plan == null ? 'Только веб-факт' : 'Ведомость работ · веб-факт'}
       {r.has_excel_plan && r.editable_item_ids?.length > 0 && ' + ведомость работ'}
     </div>}</>,
     plan: (r) => r.web_only ? historyAmount(r.plan, r.unit) : historyPlan(history, r.plan, r.unit),
     balance: (r) => r.web_only ? historyBalance(r.balance, r.unit) : albumHistoryBalance(history, r.id, r.unit),
   };
   const historyKeys = { excel: '', overlap: '_overlap', web: '_web', total: '_total', unplanned: '_without_plan' };
+  const overlaps = progress?.excel_overlaps || [];
+  const columns = (progress?.columns || []).map(({ source, title }) => ({
+    key: source, title, render: render[source] || ((r) =>
+      historyAmount(pdf || r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
+  }));
+  if (pdf) columns.splice(columns.findIndex((column) => column.key === 'name') + 1, 0, {
+    key: 'scope', title: 'Конструкция', render: (r) => r.scope || '—',
+  });
+  const actions = onEditWork ? [{
+    key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
+      ? <span className="btn-row">
+        <Btn sm aria-label={`Изменить объём: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
+        <Btn sm kind="ghost" aria-label={`Удалить позиции ведомости: ${r.name}`} onClick={() => onRemoveWork(r)}>Удалить позиции</Btn>
+      </span>
+      : null,
+  }] : [];
   return <Card title="Прогресс по альбому"
     right={(onSettings || onAddRdWorks || onOpenHistory) && <div className="btn-row">
       {onAddRdWorks && <Btn sm onClick={onAddRdWorks}>Добавить работы из РД</Btn>}
       {onSettings && <Btn sm onClick={onSettings}>Настроить столбцы</Btn>}
       {onOpenHistory && <Btn sm onClick={onOpenHistory}>Строки Excel</Btn>}
     </div>}
-    subtitle="Своды бетона и арматуры учитывают импорт Excel и пересечения с веб-фактами. Строки ведомости работ показывают план и веб-факт отдельно.">
-    <Table compact rows={[...materials, ...(progress?.work_rows || [])]} empty="План и факт по альбому ещё не внесены"
-      columns={[...(progress?.columns || []).map(({ source, title }) => ({
-        key: source, title, render: render[source] || ((r) =>
-          historyAmount(r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
-      })), ...(onEditWork ? [{
-        key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
-          ? <span className="btn-row">
-            <Btn sm aria-label={`Изменить план: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
-            <Btn sm kind="ghost" aria-label={`Удалить план: ${r.name}`} onClick={() => onRemoveWork(r)}>Удалить план</Btn>
-          </span>
-          : null,
-      }] : [])]} />
+    subtitle={pdf ? `Объём работ по РД из опубликованной ревизии PDF ${progress.pdf_revision}.`
+      : 'PDF ещё не перенесён. Показаны имеющиеся данные альбома.'}>
+    {progress?.pdf_plan_needs_refresh && onAddRdWorks && <Notice kind="warn">
+      Повторно перенесите опубликованный PDF, чтобы проверить позиции, пропущенные при прежних импортах.
+    </Notice>}
+    <Table compact rows={pdf ? progress.work_rows : [...materials, ...(progress?.work_rows || [])]}
+      empty={pdf ? 'Работы ещё не назначены спецификациям РД' : 'Объёмы работ и факт по альбому ещё не внесены'}
+      columns={[...columns, ...actions]} />
+    {pdf && !!progress.unlinked_rows.length && <details className="album-extra">
+      <summary>Выполнение без привязки к позициям РД ({progress.unlinked_rows.length})</summary>
+      <p className="muted">Эти объёмы не уменьшают остатки по работам. Проверьте вид работ и конструкцию в исходной записи.</p>
+      <Table compact rows={progress.unlinked_rows} columns={[
+        { key: 'name', title: 'Работа' }, { key: 'scope', title: 'Конструкция' },
+        { key: 'web', title: 'Веб-учёт', render: (r) => historyAmount(r.web, r.unit) },
+        { key: 'excel', title: 'История Excel', render: (r) => historyAmount(r.excel, r.unit) },
+      ]} />
+    </details>}
+    {!!overlaps.length && <details className="album-extra" open>
+      <summary><Badge kind="warn">Сверка PDF и Excel: {overlaps.length}</Badge></summary>
+      <p className="muted">Проверьте пересекающиеся позиции. Объём из Excel не заменяет объём работ по РД.</p>
+      <Table compact rows={overlaps.map((row) => ({ ...row, __cls: 'album-plan-overlap' }))} columns={[
+        { key: 'excel', title: 'Строка Excel', render: (r) => `«${r.sheet}», строка ${r.row_no}` },
+        { key: 'amount', title: 'Объём Excel', render: (r) => historyAmount(r.amount, r.family === 'concrete' ? 'м³' : 'кг') },
+        { key: 'pdf', title: 'Позиции PDF для сверки', render: (r) => r.pdf.map((p) =>
+          <div key={p.id}>{[p.scope, p.name, historyAmount(p.quantity, r.family === 'concrete' ? 'м³' : 'кг')].filter(Boolean).join(' · ')}</div>) },
+      ]} />
+    </details>}
   </Card>;
 }
 
@@ -347,13 +378,14 @@ function AlbumContent({ albumId }) {
 
   const removeProgressWork = (r) => {
     const ids = r.editable_item_ids;
-    const message = `Удалить план «${r.name}» из этого альбома? Позиций: ${ids.length}.\n`
+    const message = `Удалить из ведомости позиции работы «${r.name}»? Позиций: ${ids.length}.\n`
       + 'Фактические объёмы и данные Excel сохранятся.';
     if (window.confirm(message)) {
-      mutate(() => post(`/api/work-places/albums/${albumId}/boq/remove`, { item_ids: ids }), 'План удалён из альбома');
+      mutate(() => post(`/api/work-places/albums/${albumId}/boq/remove`, { item_ids: ids }), 'Позиции удалены из ведомости');
     }
   };
 
+  const hasPdfPlan = d.progress?.pdf_revision != null;
   const materialRows = d.materials || [];
   const materials = showDetails ? materialRows : albumTotals(materialRows, MATERIAL_TOTALS);
   const byConstruction = new Map();
@@ -407,10 +439,10 @@ function AlbumContent({ albumId }) {
 
       {!d.rebar_positions && canEdit && d.is_active && <Notice kind="info">
         {d.rd_rebar_status === 'ready'
-          ? 'Арматура распознана в утверждённом PDF. Подтвердите перенос, чтобы она появилась в плане.'
+          ? 'Арматура распознана в утверждённом PDF. Подтвердите перенос, чтобы она появилась в альбоме.'
           : d.rd_rebar_status === 'check_transfer'
-            ? 'В утверждённом PDF есть арматура, но в плане альбома её нет. Проверьте подтверждённые позиции в спецификации и план в разделе «Материалы».'
-            : 'В плане альбома нет арматуры. Проверьте спецификации в РД или добавьте план вручную.'}{' '}
+            ? 'В утверждённом PDF есть арматура, но в альбоме её нет. Проверьте подтверждённые позиции в спецификации и объёмы в разделе «Материалы».'
+            : 'В альбоме нет данных об арматуре. Проверьте спецификации РД.'}{' '}
         <Btn sm onClick={openImport}>Открыть импорт РД</Btn>
       </Notice>}
       <section id="album-progress" aria-label="Прогресс по альбому">
@@ -439,8 +471,8 @@ function AlbumContent({ albumId }) {
         <header className="spread album-section-header">
           <div><h2 id="album-works-title">Работы</h2><p>Ведомость объёмов работ по альбому</p></div>
           {canEdit && d.is_active && <div className="btn-row">
-            <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>
-            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+            {!hasPdfPlan && <Btn sm kind="primary" icon="+" onClick={() => setItemForm({})}>Добавить работу</Btn>}
+            <Btn sm onClick={() => setImportOpen(true)}>{hasPdfPlan ? 'Сверить ведомость Excel' : 'Импорт из Excel'}</Btn>
           </div>}
         </header>
       <Btn sm onClick={() => setShowWorkDetails((prev) => !prev)}>
@@ -450,7 +482,7 @@ function AlbumContent({ albumId }) {
         { key: 'work_type', title: 'Вид работы', render: (r) => (<span>{r.work_type}{showWorkDetails && r.note ? <div className="tiny muted">{r.note}</div> : null}</span>) },
         ...(showWorkDetails ? scopeColumns : []),
         { key: 'unit', title: 'Ед.', render: (r) => r.unit || '—' },
-        { key: 'planned_volume', title: 'План', num: true, render: (r) => r.planned_volume == null ? '—' : nf(r.planned_volume, 2) },
+        { key: 'planned_volume', title: hasPdfPlan ? 'Объём работ по РД' : 'Объём по ведомости', num: true, render: (r) => r.planned_volume == null ? '—' : nf(r.planned_volume, 2) },
         { key: 'fact_volume', title: 'Факт', num: true, render: (r) => nf(r.fact_volume, 2) },
         { key: 'percent', title: '%', num: true, render: (r) => (r.percent == null ? '—'
           : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
@@ -471,24 +503,24 @@ function AlbumContent({ albumId }) {
 
       <section id="album-materials" className="card album-section" aria-labelledby="album-materials-title">
         <header className="spread album-section-header">
-          <div><h2 id="album-materials-title">Материалы</h2><p>Плановая потребность и расход</p></div>
+          <div><h2 id="album-materials-title">Материалы</h2><p>Потребность по РД и расход</p></div>
           {canEdit && d.is_active && <div className="btn-row">
-            <Btn sm kind="primary" icon="+" onClick={() => setMaterialForm({})}>Добавить материал</Btn>
-            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+            {!hasPdfPlan && <Btn sm kind="primary" icon="+" onClick={() => setMaterialForm({})}>Добавить материал</Btn>}
+            <Btn sm onClick={() => setImportOpen(true)}>{hasPdfPlan ? 'Сверить ведомость Excel' : 'Импорт из Excel'}</Btn>
           </div>}
         </header>
         <Btn sm onClick={() => setShowDetails((prev) => !prev)}>
           {showDetails ? 'Свод по материалам' : 'Детализация по конструкциям'}
         </Btn>
-        <Table compact rows={materials} empty="Плановая потребность пока не внесена" columns={[
+        <Table compact rows={materials} empty="Потребность по РД пока не внесена" columns={[
         { key: 'name', title: 'Материал' }, { key: 'code', title: 'Код' }, ...(showDetails ? scopeColumns : []), { key: 'unit', title: 'Ед.' },
-        { key: 'planned_quantity', title: 'Плановая потребность', num: true,
+        { key: 'planned_quantity', title: 'Потребность по РД', num: true,
           render: (r) => r.planned_quantity == null ? '—' : nf(r.planned_quantity, 3) },
         { key: 'used_quantity', title: 'Расход', num: true, render: (r) => nf(r.used_quantity || 0, 3) },
         showDetails && { key: 'note', title: 'Примечание' },
         showDetails && canEdit && d.is_active && { key: 'actions', title: '', render: (r) => r.read_only ? null : <span className="btn-row">
           <Btn sm onClick={() => setMaterialForm(r)}>Изменить</Btn>
-          <Btn sm kind="ghost" onClick={() => window.confirm('Удалить плановую позицию материала?')
+          <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию материала?')
             && mutate(() => del(`${base}/materials/${r.material_id}${r.construction_id ? `?construction_id=${r.construction_id}` : ""}`), 'Позиция удалена')}>
             Удалить
           </Btn>
@@ -503,7 +535,7 @@ function AlbumContent({ albumId }) {
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
               onClick={() => setConstructionForm({ is_group: true })}>Создать группу</Btn>
-            <Btn sm onClick={() => setImportOpen(true)}>Импорт из Excel</Btn>
+            <Btn sm onClick={() => setImportOpen(true)}>{hasPdfPlan ? 'Сверить ведомость Excel' : 'Импорт из Excel'}</Btn>
           </div>}
         </header>
         <ConstructionList rows={constructions} materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)}
@@ -562,10 +594,10 @@ function AlbumContent({ albumId }) {
 
       {progressWork && !itemForm && canEdit && d.is_active && (
         <Modal open title={`Позиции ведомости: ${progressWork.name}`} onClose={() => setProgressWork(null)}>
-          <p>Выберите позицию, чтобы изменить план по конкретной конструкции.</p>
+          <p>Выберите позицию, чтобы изменить объём работ по конструкции.</p>
           <Table compact rows={progressItems} empty="Доступных позиций нет" columns={[
             ...scopeColumns,
-            { key: 'plan', title: 'План', render: (r) => historyAmount(r.planned_volume, r.unit) },
+            { key: 'plan', title: hasPdfPlan ? 'Объём работ по РД' : 'Объём по ведомости', render: (r) => historyAmount(r.planned_volume, r.unit) },
             { key: 'act', title: 'Действия', render: (r) => (
               <Btn sm onClick={() => setItemForm({ item: r })}>Изменить</Btn>
             ) },
@@ -574,7 +606,7 @@ function AlbumContent({ albumId }) {
       )}
 
       {itemForm && (
-        <BoqItemForm open item={itemForm.item} constructions={constructions.filter((r) => !r.is_group)} workTypes={(workTypes.data && workTypes.data.items) || []}
+        <BoqItemForm open fromRd={hasPdfPlan} item={itemForm.item} constructions={constructions.filter((r) => !r.is_group)} workTypes={(workTypes.data && workTypes.data.items) || []}
           onClose={() => setItemForm(null)}
           onSave={async (body) => {
             if (itemForm.item) await patch(`/api/work-places/album-work-items/${itemForm.item.id}`, body);
@@ -625,7 +657,7 @@ function AlbumMaterialForm({ item, constructions, onClose, onSave }) {
   const [error, setError] = useState('');
   const materials = useLoad(() => get('/api/refs/materials', { active: true, limit: 100, search }),
     [search, createRef], { skip: !!item.material_id || createRef });
-  return <Modal open narrow onClose={onClose} title="Плановая потребность в материале"
+  return <Modal open narrow onClose={onClose} title="Потребность по РД в материале"
     footer={<Btn kind="primary" busy={busy} disabled={!(createRef ? validReference(draft) : id) || (!scope && (!item.id || !!item.construction_id)) || quantity === '' || Number(quantity) < 0}
       onClick={async () => {
         setBusy(true); setError('');
@@ -653,12 +685,12 @@ function AlbumMaterialForm({ item, constructions, onClose, onSave }) {
     </>}
     <ConstructionSelect rows={constructions} value={scope} onChange={setScope} allowEmpty={!!item.id && !item.construction_id} />
     {!constructions.length && <Notice>Добавьте конструкцию во вкладке «Конструкции».</Notice>}
-    <Field label="Плановое количество"><Num min="0" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></Field>
+    <Field label="Количество по РД"><Num min="0" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></Field>
     <Field label="Примечание"><Input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} /></Field>
   </Modal>;
 }
 
-function BoqItemForm({ open, onClose, onSave, item, workTypes, constructions }) {
+function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, constructions }) {
   const [createRef, setCreateRef] = useState(false);
   const [draft, setDraft] = useState(emptyReference);
   const [busy, setBusy] = useState(false);
@@ -715,7 +747,7 @@ function BoqItemForm({ open, onClose, onSave, item, workTypes, constructions }) 
         onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />
       {!constructions.length && <Notice>Добавьте конструкцию во вкладке «Конструкции».</Notice>}
       <div className="grid cols-2">
-        <Field label="Плановый объём"><Num value={f.planned_volume} onChange={(e) => set('planned_volume', e.target.value)} /></Field>
+        <Field label={fromRd ? "Объём работ по РД" : "Объём по ведомости"}><Num value={f.planned_volume} onChange={(e) => set('planned_volume', e.target.value)} /></Field>
         <Field label="Порядок"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
       </div>
       <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>

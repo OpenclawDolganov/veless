@@ -588,7 +588,7 @@ def shop_verify(db: DbDep, admin=Depends(require_roles(ADMIN))):
 
 
 def _shop_positions(db: Session):
-    return (p for p in rebar_view(db) if isinstance(p.id, int))
+    return (p for p in rebar_view(db, position_catalog=True) if isinstance(p.id, int))
 
 
 @router.get("/position-catalog")

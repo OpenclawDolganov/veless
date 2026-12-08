@@ -53,9 +53,9 @@ export default function Progress() {
         )} />
 
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
-        <Kpi label="Арматура: проект" value={`${nf(rb.planned, 1)} кг`} />
+        <Kpi label="Арматура: объём работ по РД" value={`${nf(rb.planned, 1)} кг`} />
         <Kpi label="Изготовлено" value={`${nf(rb.manufactured, 1)} кг`} kind="info"
-          sub={`${nf(rb.manufacture_readiness, 2)} % проекта`} />
+          sub={`${nf(rb.manufacture_readiness, 2)} % объёма по РД`} />
         <Kpi label="Смонтировано" value={`${nf(rb.installed, 1)} кг`} kind="ok"
           sub={`${nf(rb.readiness, 2)} % изготовления`} />
         <Kpi label="Остаток на складе" value={`${nf(rb.remaining, 1)} кг`} kind="warn" />
@@ -87,11 +87,11 @@ export default function Progress() {
           { key: 'album', title: 'Альбом' },
           { key: 'name', title: 'Название' },
           { key: 'section', title: 'Секция' },
-          { key: 'rebar_planned', title: 'Арматура: проект, кг', num: true, render: (r) => nf(r.rebar_planned, 1) },
+          { key: 'rebar_planned', title: 'Арматура: объём работ по РД (кг)', num: true, render: (r) => nf(r.rebar_planned, 1) },
           { key: 'rebar_manufactured', title: 'изготовлено', num: true, render: (r) => nf(r.rebar_manufactured, 1) },
           { key: 'rebar_installed', title: 'смонтировано', num: true, render: (r) => nf(r.installed !== undefined ? r.installed : r.rebar_installed, 1) },
           { key: 'rebar_percent', title: '%', num: true, render: (r) => nf(r.rebar_percent, 1) },
-          { key: 'concrete_volume', title: 'Бетон: проект, м³', num: true, render: (r) => nf(r.concrete_volume, 1) },
+          { key: 'concrete_volume', title: 'Бетон: объём работ по РД (м³)', num: true, render: (r) => nf(r.concrete_volume, 1) },
           { key: 'concrete_poured', title: 'уложено, м³', num: true, render: (r) => nf(r.concrete_poured, 1) },
           { key: 'concrete_percent', title: '%', num: true, render: (r) => (
             <div style={{ minWidth: 86 }}>

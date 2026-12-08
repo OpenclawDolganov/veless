@@ -176,7 +176,7 @@ def body(s: Suite) -> None:
            WEIGHT_TOTAL, 1)
     txt2 = _texts(wb["Прогресс по альбомам"])
     s.check("шапка прогресса по альбомам",
-            all(h in txt2 for h in ("Альбом РД", "Наименование", "План, кг", "Изготовлено, кг")),
+            all(h in txt2 for h in ("Альбом РД", "Наименование", "Объём работ по РД (кг)", "Изготовлено, кг")),
             str(txt2[:12]))
     s.check("в прогрессе есть шифр КЖ-15.1", any("КЖ-15.1" in t for t in txt2))
     rxo = eng.get("/api/rebar/shop/progress.xlsx",

@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.models import (
-    AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, DrawingAlbum,
+    AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, ConcreteStructure, DrawingAlbum,
     ExcelHistoryBatch, ExcelHistoryRow, Material, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
@@ -24,6 +24,7 @@ from app.rd.pipeline import parse_document
 from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch
 from app.rd.worker import render_sketch
+from app.routers import concrete as concrete_router
 from app.routers import excel_history, work_places
 from app.security import current_user
 from app.services.concrete import concrete_fact_buckets, concrete_view
@@ -73,6 +74,7 @@ def env(tmp_path, monkeypatch):
     app.include_router(work_places.router, prefix="/api")
     app.include_router(rd_router, prefix="/api")
     app.include_router(excel_history.router, prefix="/api")
+    app.include_router(concrete_router.router, prefix="/api")
     app.dependency_overrides[get_db] = local_db
     app.dependency_overrides[current_user] = lambda: role
     with TestClient(app) as api:
@@ -264,6 +266,9 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
     with Session(engine) as db:
         db.add(Section(id=1, site_id=1, name="Секция 4"))
         db.get(DrawingAlbum, 1).section_id = 1
+        if excel_first:
+            db.add(ConcreteStructure(album_id=1, album_code="КЖ-44", name="Балка", element="Бм1.1",
+                                     mark="B30", volume=50, source="Excel"))
         if not excel_first:
             db.delete(db.get(Material, 1))
         db.commit()
@@ -273,8 +278,12 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
             db.add(ExcelHistoryBatch(id=1, site_id=1, kind="concrete", filename="Бетон.xlsx", digest="0" * 64,
                                      applied_by_id=1, issues=[]))
             db.add(ExcelHistoryRow(id=1, batch_id=1, album_id=1, stream="concrete_plan", sheet="Свод", row_no=10,
-                                   amount=8.68, details={"construct": "Балка", "position": "Бм1.1", "grade": "B30",
-                                                         "plan": 8.68, "axis": "", "level": "", "work": "Бетонирование"}))
+                                   amount=99, details={"construct": "Балка", "position": "Бм1.1", "grade": "B30",
+                                                         "plan": 99, "axis": "", "level": "", "work": "Бетонирование"}))
+            db.add(ExcelHistoryRow(id=2, batch_id=1, album_id=1, stream="concrete_fact", sheet="Факт", row_no=12,
+                                   record_date=date(2026, 1, 2), amount=1.5,
+                                   details={"construct": "Балка", "position": "Бм1.1", "grade": "B30",
+                                            "axis": "", "level": "", "work": "Бетонирование", "plan_row": 10}))
             bind_rows(db)
             db.commit()
 
@@ -286,7 +295,8 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
     same = [r for r in preview["rows"] if r["kind"] == "materials" and r["scope"] == "Бм1.1" and r["name"].startswith("Бетон ")]
     assert len(same) == 1
     if excel_first:
-        assert same[0]["action"] == "skip" and "Excel" in same[0]["reason"]
+        assert same[0]["action"] == "create"
+        assert same[0]["excel_overlaps"] == [{"id": 1, "sheet": "Свод", "row_no": 10, "amount": 99}]
     assert api.post(route(revision, "apply"), json=dict(opts, token=preview["token"])).status_code == 200
     album = api.get("/api/work-places/albums/1").json()
     assert album["rebar_positions"] > 0 and album["rebar_planned"] > 0
@@ -298,8 +308,58 @@ def test_shared_concrete_reference_regardless_of_upload_order(env, parsed, excel
         assert material_ids == [link.material_id]
         item = db.scalar(select(AlbumMaterialItem).where(
             AlbumMaterialItem.construction_id == link.construction_id, AlbumMaterialItem.material_id == link.material_id))
-        assert (item is None) == excel_first
-        assert sum(r.volume for r in concrete_view(db)[0]) == pytest.approx(579.17)
+        assert item.planned_quantity == pytest.approx(8.68)
+        db.add(WorkType(id=100, name="Устройство бетонирования", unit_id=1, is_concrete=True))
+        for work_id, construction_id, volume in [(100, None, 10), (1, link.construction_id, 2), (1, None, 3)]:
+            db.add(WorkFact(site_id=1, album_id=1, construction_id=construction_id,
+                            work_type_id=work_id, foreman_id=1, fact_date=date(2026, 1, 3), volume=volume))
+        db.commit()
+        concrete = concrete_view(db)[0]
+        assert sum(r.volume or 0 for r in concrete) == pytest.approx(579.17)
+        assert sum(r.poured_volume for r in concrete if r.volume is not None) == pytest.approx(3.5)
+        assert sum(r.poured_volume for r in concrete if r.volume is None) == pytest.approx(13)
+    detail = api.get("/api/work-places/albums/1").json()
+    progress = detail["progress"]
+    assert detail["excel_history"]["concrete_plan"] == pytest.approx(579.17)
+    work, = progress["work_rows"]
+    assert (work["plan"], work["web"], work["excel"], work["balance"]) == pytest.approx((579.17, 2, 1.5, 575.67))
+    assert {(r["name"], r["web"]) for r in progress["unlinked_rows"]} == {
+        ("Устройство бетонирования", 10), ("Бетонирование", 3)}
+    conflict, = progress["excel_overlaps"]
+    candidate, = conflict["pdf"]
+    assert (conflict["row_no"], conflict["amount"], candidate["scope"], candidate["quantity"]) == (10, 99, "Бм1.1", 8.68)
+    journal = api.get("/api/imports/history", params={"kind": "concrete", "stream": "concrete_plan"}).json()
+    assert journal["rows"][0]["pdf_plan"] is True
+
+    from app.services.album_import import HEADERS
+
+    book = Workbook()
+    book.active.title = "Работы"
+    book.active.append(HEADERS)
+    book.active.append([None, "Бетонирование", "м3", 999, None, "КЖ-44", "Балка", "Бм1.1", "Конструкция"])
+    buffer = BytesIO()
+    book.save(buffer)
+    files = {"file": ("ведомость.xlsx", buffer.getvalue())}
+    path = "/api/work-places/albums/1/import"
+    compare = api.post(path + "/preview", files=files, params={"update": True}).json()
+    assert compare["review_only"] is True and compare["can_apply"] is False
+    row, = compare["rows"]
+    assert row["pdf_overlap"] is True and row["before"] == pytest.approx(8.68)
+    assert api.post(path + "/apply", files=files, params={"token": compare["token"], "update": True}).status_code == 409
+    assert api.get("/api/work-places/albums/1").json()["progress"]["work_rows"][0]["plan"] == pytest.approx(579.17)
+
+    # An overlapping section fact cannot be allocated to a particular PDF album.
+    with Session(engine) as db:
+        db.add(WorkFact(site_id=1, section_id=1, work_type_id=1, foreman_id=1,
+                        fact_date=date(2026, 1, 2), volume=1.5))
+        db.commit()
+    rows = api.get("/api/concrete", params={"album_id": 1}).json()["items"]
+    beam, = (row for row in rows if row["element"] == "Бм1.1")
+    assert beam["source"] == "РД" and beam["overlap"] and beam["remaining"] is None
+    summary = api.get("/api/concrete/summary", params={"by": "album"}).json()
+    album, = (row for row in summary["items"] if row["id"] == 1)
+    assert album["volume"] == pytest.approx(579.17)
+    assert album["remaining"] is None and album["unallocated_overlap"]
 
 
 def test_explicit_work_survives_excel_material_overlap(env, parsed):
@@ -323,8 +383,7 @@ def test_explicit_work_survives_excel_material_overlap(env, parsed):
         db.commit()
     sources = api.get(route(revision, "work-options")).json()["sources"]
     concrete = next(source for source in sources if source["kind"] == "spec_concrete")
-    # Simulate the old importer recording an assignment whose work was skipped
-    # because the matching material was already present in Excel.
+    # Simulate a saved assignment whose additional work has not been created.
     initial_options = {"work_bindings": {concrete["id"]: [1]}}
     initial = api.post(route(revision, "preview"), json=initial_options).json()
     assert api.post(route(revision, "apply"), json={**initial_options, "token": initial["token"]}).status_code == 200
@@ -337,11 +396,12 @@ def test_explicit_work_survives_excel_material_overlap(env, parsed):
     options = {"work_bindings": {concrete["id"]: [1, 2]}}
     preview = api.post(route(revision, "preview"), json=options).json()
     assert preview["can_apply"]
-    assert any("Бетонирование" in warning and "Excel" in warning for warning in preview["work_warnings"])
+    assert not preview["work_warnings"]
+    assert any(row.get("excel_overlaps") for row in preview["rows"])
     beam_works = [row for row in preview["rows"] if row["kind"] == "works" and row["scope"] == "Бм1.1"]
-    assert [(r["name"], r["action"], Decimal(r["quantity"])) for r in beam_works] == [
-        ("Уход за бетоном", "create", Decimal("8.68")),
-    ]
+    assert {(r["name"], r["action"], Decimal(r["quantity"])) for r in beam_works} == {
+        ("Бетонирование", "skip", Decimal("8.68")), ("Уход за бетоном", "create", Decimal("8.68")),
+    }
     assert api.post(route(revision, "apply"), json={**options, "token": preview["token"]}).status_code == 200
     with Session(engine) as db:
         count = db.scalar(select(func.count()).select_from(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 2))
@@ -523,29 +583,28 @@ def test_delete_duplicate_work_plan_keeps_excel_and_fact(env):
             AlbumWorkItem(id=4, album_id=1, work_type_id=1, construction_id=cid, unit_id=1, planned_volume=1),
             WorkFact(site_id=1, work_type_id=2, foreman_id=1, fact_date=date(2026, 1, 1), album_id=1, volume=2),
             AlbumRdPublication(album_id=1, cipher_norm="КЖ-44", file_sha256="0" * 64, revision="0",
-                               options={}, managed=[{"kind": "works", "id": 1, "hash": "old"}]),
+                               options={}, managed=[{"kind": "works", "id": i, "hash": "old"} for i in (1, 2)]),
         ])
         db.commit()
 
     path = "/api/work-places/albums/1"
     by_name = {r["name"]: r for r in api.get(path).json()["progress"]["work_rows"]}
-    assert by_name["Бетонирование"]["has_excel_plan"]
-    assert by_name["Бетонирование"]["editable_item_ids"] == []
+    assert "Бетонирование" not in by_name
     assert by_name["Бетонирование из РД"]["editable_item_ids"] == [1, 2]
     remove = f"{path}/boq/remove"
     role.effective_role = "foreman"
     assert api.post(remove, json={"item_ids": [1, 2]}).status_code == 403
     role.effective_role = "engineer"
     assert api.post(remove, json={"item_ids": [1, 3]}).status_code == 409
-    assert api.post(remove, json={"item_ids": [1, 4]}).status_code == 409
     assert api.post(remove, json={"item_ids": [1, 2]}).json()["deleted"] == [1, 2]
     by_name = {r["name"]: r for r in api.get(path).json()["progress"]["work_rows"]}
-    assert by_name["Бетонирование"]["plan"] == 8.68
-    assert by_name["Бетонирование из РД"]["plan"] is None
-    assert by_name["Бетонирование из РД"]["web"] == 2
+    assert by_name == {}
+    fact, = api.get(path).json()["progress"]["unlinked_rows"]
+    assert fact["name"] == "Бетонирование из РД" and fact["web"] == 2
     with Session(engine) as db:
         assert db.get(AlbumWorkItem, 3)
         assert db.get(AlbumWorkItem, 4)
+        assert db.get(ExcelHistoryRow, 1).amount == 8.68
         assert db.get(AlbumRdPublication, 1).managed == []
         assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "album_boq_delete")) == 2
 
@@ -781,4 +840,44 @@ def test_manual_volume_when_concrete_table_has_no_usable_quantity(env, parsed):
     opts["manual_quantities"][source["id"]]["quantity"] = "13"
     overlap = api.post(route(rid, "preview"), json=opts).json()
     assert not overlap["can_apply"]
-    assert any("уже есть план бетона" in issue for issue in overlap["issues"])
+    assert any("уже есть объём по РД для бетона" in issue for issue in overlap["issues"])
+
+
+def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env):
+    api, engine, _ = env
+    from app.services.rebar import ensure_rebar_material
+
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция 4"))
+        album = db.get(DrawingAlbum, 1)
+        album.section_id = 1
+        steel = ensure_rebar_material(db, 16, "А500С")
+        node = AlbumConstruction(album_id=1, designation="Пп1", designation_key="пп1", name="Плита")
+        material = Material(name=steel.name, unit_id=2, material_type_id=steel.id)
+        db.add_all([node, material])
+        db.flush()
+        plan = AlbumMaterialItem(album_id=1, construction_id=node.id, material_id=material.id, unit_id=2,
+                                 planned_quantity=100)
+        batch = ExcelHistoryBatch(site_id=1, kind="rebar", filename="Арматура.xlsx", digest="0" * 64,
+                                  applied_by_id=1, issues=[])
+        db.add_all([plan, batch])
+        db.flush()
+        db.add(AlbumRdPublication(album_id=1, cipher_norm="КЖ-44", file_sha256="a" * 64, revision="00", managed=[],
+                                  options={"pdf_plan_rows": [{"kind": "materials", "id": plan.id}]}))
+        values = {"construct": "Плита", "element": "Пп1", "position": "1", "diameter": 16, "grade": "А500С",
+                  "length": 2, "plan": 999, "bar_count": 1, "assembly_count": 20}
+        for i, (stream, day, amount) in enumerate((
+            ("rebar_plan", None, 999), ("rebar_shop", date(2026, 1, 1), 30),
+            ("rebar_install", date(2026, 1, 2), 10),
+        ), start=1):
+            db.add(ExcelHistoryRow(batch_id=batch.id, album_id=1, stream=stream, sheet="Лист",
+                                   row_no=i, record_date=day, amount=amount,
+                                   details=values | ({"plan_row": 1, "quantity": 1} if day else {})))
+        bind_rows(db)
+        db.commit()
+        row, = rebar_view(db)
+        assert (row.planned_weight, row.manufactured_weight, row.installed_weight, row.remaining_weight) == (100, 30, 10, 90)
+    data = api.get("/api/work-places/albums/1").json()
+    assert data["rebar_positions"] == 1 and data["rebar_planned"] == 100
+    conflict, = data["progress"]["excel_overlaps"]
+    assert conflict["amount"] == 999 and conflict["pdf"][0]["quantity"] == 100

@@ -68,10 +68,10 @@ export default function SpecialtyPlanForm({ specialty, initialPlace, onClose, on
           ? <Field label="Наименование или обозначение детали"><Input value={detail} maxLength={200} onChange={(e) => setDetail(e.target.value)} /></Field>
           : <Field label={kind === 'concrete' ? 'Марка бетона' : 'Класс арматуры'}><Input value={grade} maxLength={16} onChange={(e) => setGrade(e.target.value)} /></Field>}
         {kind === 'rebar' && <Field label="Диаметр, мм"><Num min="0" max="100" step="any" value={diameter} onChange={(e) => setDiameter(e.target.value)} /></Field>}
-        <Field label={kind === 'concrete' ? 'Проектный объём, м³' : 'Проектная масса, кг'}>
+        <Field label={kind === 'concrete' ? 'Объём работ по РД (м³)' : 'Масса по РД (кг)'}>
           <Num min="0" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
         </Field>
-        <p className="muted small">План сохранится в материалах альбома РД. Выполнение вносится отдельно в журнале работ или цеха.</p>
+        <p className="muted small">Количество по РД сохранится в материалах альбома. Выполнение вносится отдельно в журнале работ или цеха.</p>
       </>}
     </>}
   </Modal>;

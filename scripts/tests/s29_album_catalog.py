@@ -15,6 +15,10 @@ def body(s):
         template = eng.get(path + "/import/template")
         if not s.status("шаблон альбома", template, 200):
             return
+        headers = load_workbook(BytesIO(template.content), read_only=True)
+        s.eq("в шаблоне работы указаны по РД", headers["Работы"]["D1"].value, "Объём работ по РД")
+        s.eq("в шаблоне материалы указаны по РД", headers["Материалы"]["D1"].value, "Количество по РД")
+        headers.close()
         key = uid("CAT")
         work, material = f"Работа {key}", f"Материал {key}"
 
@@ -23,6 +27,7 @@ def body(s):
             # This suite exercises files prepared before the scope columns were added.
             for sheet in book:
                 sheet.delete_cols(7, 3)
+                sheet["D1"] = "План"
             book["Работы"].append([key, work, "м3", volume, "План", album["code"]])
             book["Материалы"].append([key, material, "кг", 24, None, "Чужой" if wrong_album else album["code"]])
             buf = BytesIO()

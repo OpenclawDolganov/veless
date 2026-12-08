@@ -20,7 +20,7 @@ export function ConstructionList({ rows, materialsFor, canEdit, onEdit, onDelete
   return <Table compact rows={rows} empty="В альбоме ещё нет конструкций" columns={[
     { key: 'designation', title: 'Обозначение' },
     { key: 'name', title: 'Наименование конструкции' },
-    { key: 'materials', title: 'Материалы · план / расход', render: (r) => {
+    { key: 'materials', title: 'Материалы · по РД / расход', render: (r) => {
       const materials = materialsFor(r);
       const members = r.member_ids.map((id) => byId.get(id)?.designation).filter(Boolean);
       return <>

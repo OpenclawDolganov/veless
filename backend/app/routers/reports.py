@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..catalog_translations import published as published_catalog_translations
@@ -50,9 +50,11 @@ from ..models import (
     Contract,
     DrawingAlbum,
     ExcelHistoryRow,
+    FactRebarItem,
     Machinery,
     Material,
     MaterialType,
+    Photo,
     Project,
     RebarPosition,
     ShiftMachineryItem,
@@ -92,6 +94,7 @@ from ..security import (
     current_user,
     ensure_roles,
     make_signature,
+    require_roles,
 )
 from ..services import album_constructions, exports, site_catalog
 from ..services.rollcall_guard import ensure_present_workers
@@ -484,6 +487,7 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
     d["can_edit"] = user.effective_role == ADMIN or (is_foreman(user) and r.foreman_id == user.id
                                            and r.status in ("draft", "returned"))
     d["can_review_catalog"] = user.effective_role == ENGINEER and r.status in ("submitted", "verified")
+    d["can_delete"] = user.effective_role == ADMIN
     d["can_verify"] = user.effective_role in OFFICE_ROLES and r.status == "submitted"
     d["can_return"] = user.effective_role in OFFICE_ROLES and r.status in ("submitted", "verified")
     return d
@@ -1574,21 +1578,33 @@ def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
 
 
 @router.delete("/reports/{rid}")
-def delete_report(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
-    r = get_report_or_404(db, rid)
-    if user.effective_role != ADMIN:
-        ensure_report_access(db, user, r, write=True)
-    if r.status in ("submitted", "verified") and user.effective_role != ADMIN:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Отправленный отчёт удалить нельзя")
-    for f in db.scalars(select(WorkFact).where(WorkFact.report_id == rid,
-                                               WorkFact.is_auto.is_(False))).all():
-        f.report_id = None
-    db.delete(r)
+def delete_report(rid: int, request: Request, db: DbDep, user=Depends(require_roles(ADMIN))):
+    report = get_report_or_404(db, rid)
+    facts = {fact.id: fact for fact in db.scalars(select(WorkFact).where(WorkFact.report_id == rid))}
+    details = {}
+    for item in report.work_items:
+        if item.fact_id in facts and item.rebar_items:
+            details.setdefault(item.fact_id, []).extend(item.rebar_items)
+    for fact_id, items in details.items():
+        # Report details take precedence over the fact copy for the same position.
+        positions = {item.position_id for item in items}
+        fact = facts[fact_id]
+        fact.rebar_items = [item for item in fact.rebar_items if item.position_id not in positions]
+        fact.rebar_items.extend(FactRebarItem(position_id=item.position_id, count=item.count,
+                                             length=item.length, weight_per_meter=item.weight_per_meter,
+                                             weight=item.weight) for item in items)
+    for fact in facts.values():
+        fact.report_id = None
+    db.execute(update(Photo).where(Photo.report_id == rid).values(report_id=None))
     db.flush()
+    # Report-owned rows have ON DELETE CASCADE. Deleting them in one statement
+    # lets the database also resolve references between siblings (rollcall/materials and works).
+    db.execute(delete(ShiftReport).where(ShiftReport.id == rid))
     recalc_poured(db, commit=False)
-    db.commit()
     write_audit(db, action="report_delete", user=user, request=request, entity="shift_report",
-                entity_id=rid)
+                entity_id=rid, detail={"foreman_id": report.foreman_id, "date": report.report_date.isoformat(),
+                                       "shift": report.shift, "status": report.status}, commit=False)
+    db.commit()
     return {"ok": True, "deleted": rid}
 
 

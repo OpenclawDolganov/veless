@@ -147,7 +147,7 @@ def positions(db: DbDep, user=Depends(current_user), album_id: int | None = None
 @router.get("/positions/{pid}")
 def position_detail(pid: int, db: DbDep, user=Depends(current_user)):
     p = get_or_404(db, RebarPosition, pid, "Позиция свода армирования")
-    display = next((row for row in rebar_view(db) if row.id == pid), p)
+    display = next((row for row in rebar_view(db, position_catalog=True) if row.id == pid), p)
     d = position_brief(display)
     d["count_per_unit"] = p.count_per_unit
     d["source"] = p.source

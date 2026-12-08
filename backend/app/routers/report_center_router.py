@@ -108,14 +108,15 @@ def run(code: str, payload: ReportRunIn, db: DbDep, office: OfficeReadDep):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
     rows = rc.run_report(db, code, payload.filters, payload.groupings or None,
                          payload.columns or None, payload.limit, payload.search)
-    columns = payload.columns or (list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", []))
+    columns = rc.column_labels(code, payload.columns) or (
+        list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", []))
     numeric = [c for c in columns if rows and isinstance(rows[0].get(c), (int, float))
                and not isinstance(rows[0].get(c), bool)]
     totals = {c: round(sum(float(r.get(c) or 0) for r in rows), 2) for c in numeric}
     return {
         "code": code, "title": rc.REPORTS[code]["title"],
         "rows": rows, "columns": columns, "count": len(rows),
-        "groupings": payload.groupings, "filters": payload.filters,
+        "groupings": rc.column_labels(code, payload.groupings), "filters": payload.filters,
         "totals": totals,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }
@@ -128,7 +129,7 @@ def _tpl(t: ReportTemplate) -> dict:
     return {
         "id": t.id, "name": t.name, "report_code": t.report_code,
         "owner_id": t.owner_id, "owner": t.owner.full_name if t.owner else None,
-        "is_shared": t.is_shared, "config": t.config or {},
+        "is_shared": t.is_shared, "config": rc.report_config(t.report_code, t.config),
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
     }
@@ -200,7 +201,7 @@ def _sched(s: ReportSchedule) -> dict:
         "report_title": rc.REPORTS.get(s.report_code, {}).get("title", s.report_code),
         "frequency": s.frequency, "weekday": s.weekday, "time": s.time,
         "recipients": s.recipients or [], "roles": s.roles or [], "formats": s.formats or ["xlsx"],
-        "config": s.config or {}, "is_active": s.is_active,
+        "config": rc.report_config(s.report_code, s.config), "is_active": s.is_active,
         "last_run_at": s.last_run_at.isoformat() if s.last_run_at else None,
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
         "created_by": s.created_by.full_name if s.created_by else None,
@@ -335,13 +336,10 @@ def export(code: str, db: DbDep, office: OfficeReadDep,
         "section_id": section_id, "album_id": album_id, "zone_id": zone_id, "work_type_id": work_type_id,
         "status": status_,
     }.items() if v not in (None, "")}
-    rows = rc.run_report(
-        db, code, filters,
-        [g for g in (groupings or "").split(",") if g] or None,
-        [c for c in (columns or "").split(",") if c] or None,
-        limit, search,
-    )
-    cols = [c for c in (columns or "").split(",") if c] or (list(rows[0].keys()) if rows else [])
+    requested_columns = rc.query_labels(code, columns)
+    rows = rc.run_report(db, code, filters, rc.query_labels(code, groupings) or None,
+                         requested_columns or None, limit, search)
+    cols = requested_columns or (list(rows[0].keys()) if rows else [])
     title = rc.REPORTS[code]["title"]
     write_audit(db, action="report_center_export", user=office, entity="report_center",
                 entity_id=code, detail={"fmt": fmt, "rows": len(rows)})

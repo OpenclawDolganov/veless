@@ -43,10 +43,11 @@ from ..models import (
 from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services import album_import, album_constructions, album_progress, rd_album_import
+from ..services.album_pdf_plan import forget_rows, row_ids
 from ..services.catalog_identity import material_identity
 from ..services.site_catalog import lock_catalog, new_reference, normalize
 from ..services.excel_history import add_balances, rollup_history, tree_history
-from ..services.concrete import concrete_view
+from ..services.concrete import balance_poured, concrete_view
 from ..services.rebar import normalize_album_code, rebar_view
 from ..services.work_location import section_for
 
@@ -310,14 +311,17 @@ def _album_stats_map(db: Session, album_ids: list[int]) -> dict[int, dict]:
     if not album_ids:
         return {}
     ids = tuple(album_ids)
-    concrete, rebar_pos, rebar_w = {}, {}, {}
+    concrete, concrete_done, rebar_pos, rebar_w, rebar_done = {}, {}, {}, {}, {}
     for row in concrete_view(db)[0]:
         if row.album_id in ids:
-            concrete[row.album_id] = concrete.get(row.album_id, 0) + (row.volume or 0)
+            if row.volume is not None:
+                concrete[row.album_id] = concrete.get(row.album_id, 0) + row.volume
+                concrete_done[row.album_id] = concrete_done.get(row.album_id, 0) + balance_poured(row)
     for row in rebar_view(db):
-        if row.album_id in ids:
+        if row.album_id in ids and row.planned_weight is not None:
             rebar_pos[row.album_id] = rebar_pos.get(row.album_id, 0) + 1
             rebar_w[row.album_id] = rebar_w.get(row.album_id, 0) + (row.planned_weight or 0)
+            rebar_done[row.album_id] = rebar_done.get(row.album_id, 0) + (row.installed_weight or 0)
     boq_lines = dict(db.execute(
         select(AlbumWorkItem.album_id, func.count(AlbumWorkItem.id))
         .where(AlbumWorkItem.album_id.in_(ids), AlbumWorkItem.is_active.is_(True))
@@ -335,6 +339,8 @@ def _album_stats_map(db: Session, album_ids: list[int]) -> dict[int, dict]:
             "concrete_volume": round(float(concrete.get(aid, 0) or 0), 2),
             "rebar_positions": int(rebar_pos.get(aid, 0) or 0),
             "rebar_planned": round(float(rebar_w.get(aid, 0) or 0), 1),
+            "concrete_done_on_plan": round(concrete_done.get(aid, 0), 3),
+            "rebar_done_on_plan": round(rebar_done.get(aid, 0), 3),
             "boq_lines": int(boq_lines.get(aid, 0) or 0),
             "planned_total": round(float(planned.get(aid, 0) or 0), 2),
             "fact_volume": round(float(fact_vol.get(aid, 0) or 0), 2),
@@ -367,7 +373,7 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
     albums = list(db.scalars(aq.order_by(DrawingAlbum.sort_order, DrawingAlbum.code)).all())
 
     stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
-    history = tree_history(db, site.id, albums) if with_stats else {}
+    history = tree_history(db, site.id, albums, pdf_stats=stats) if with_stats else {}
     section_concrete = section_concrete_volumes(db) if with_stats else {}
     # факты/объём по зонам (для веток)
     zone_stats: dict[int, dict] = {}
@@ -485,26 +491,40 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     """Альбом РД: краткая информация + ведомость объёмов работ (план/факт)."""
     a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
     d = album_dict(a)
-    d.update({key: value for key, value in _album_stats_map(db, [aid])[aid].items()
+    stats = _album_stats_map(db, [aid])
+    d.update({key: value for key, value in stats[aid].items()
               if key in ("concrete_volume", "rebar_positions", "rebar_planned")})
-    d["boq"] = _album_boq(db, aid)
+    plans = _album_boq(db, aid)
+    d["boq"] = plans
+    publication = db.get(AlbumRdPublication, aid)
+    pdf_ids = row_ids(publication)
     d["materials"] = _album_materials(db, aid)
     from ..services.album_accounting import complete_album
+    if publication:
+        d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"]]
+        d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     complete_album(db, aid, d["boq"], d["materials"])
+    if publication:
+        d["boq"] = [row for row in d["boq"] if row["id"] in pdf_ids["works"]]
+        d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     d["constructions"] = album_constructions.choices(db, album_id=aid)
     workbook_constructions = []
-    history = tree_history(db, a.site_id, [a], workbook_constructions, include_native=True).get(aid)
+    history = tree_history(db, a.site_id, [a], workbook_constructions, include_native=True, pdf_stats=stats).get(aid)
     if history:
         for key, amount in (("concrete_plan", d["concrete_volume"]), ("rebar_plan", d["rebar_planned"])):
-            if amount and not history.get(key + "_missing"):
+            if not publication and amount and not history.get(key + "_missing"):
                 history.setdefault(key, amount)
-        add_balances(history)
+        if not publication:
+            add_balances(history)
         d["excel_history"] = history
         d["excel_constructions"] = workbook_constructions
     d["progress"] = {
         "columns": album_progress.layout(db, aid),
         "sources": album_progress.column_catalog(),
-        "work_rows": album_progress.work_rows(db, aid, d["boq"]),
+        "pdf_revision": publication.revision if publication else None,
+        "pdf_plan_needs_refresh": bool(publication and "pdf_plan_rows" not in publication.options),
+        **(album_progress.pdf_progress(db, a, plans, pdf_ids["works"]) if publication else
+           {"work_rows": album_progress.work_rows(db, aid, d["boq"])}),
     }
     d["can_edit"] = user.effective_role in EDIT_REF_ROLES
     if d["can_edit"] and a.is_active and not d["rebar_positions"]:
@@ -644,7 +664,7 @@ def album_rd_apply(aid: int, revision_id: int, body: rd_album_import.ConfirmImpo
     if preview["already_applied"]:
         return {"already_applied": True, "counts": {}}
     if not preview["can_apply"] or preview["token"] != body.token:
-        raise HTTPException(409, "План изменился. Сформируйте предпросмотр ещё раз")
+        raise HTTPException(409, "Данные ведомости изменились. Сформируйте предпросмотр ещё раз")
     prior = db.get(AlbumRdPublication, aid)
     previous_manual = prior.options.get("manual_quantities", {}) if prior else {}
     rd_album_import.apply(db, album, record, options, preview)
@@ -740,6 +760,8 @@ def apply_album_import(aid: int, token: str, request: Request, db: DbDep, user: 
     preview = album_import.prepare(db, album, raw, update)
     if token != preview["token"]:
         raise HTTPException(409, "Файл или данные изменились. Повторите предпросмотр.")
+    if preview["review_only"]:
+        raise HTTPException(409, "Объёмы работ в альбоме взяты из РД. Эту книгу можно только сверить в предпросмотре.")
     if not preview["can_apply"]:
         raise HTTPException(422, "Исправьте ошибки в книге")
     album_import.apply(db, album, preview)
@@ -875,11 +897,11 @@ def put_album_material(aid: int, payload: MaterialPlanIn, request: Request, db: 
     if payload.item_id is not None:
         item = db.get(AlbumMaterialItem, payload.item_id)
         if not item or item.album_id != aid or item.material_id != obj.id:
-            raise HTTPException(404, "Плановая позиция материала не найдена в альбоме")
+            raise HTTPException(404, "Позиция материала не найдена в альбоме")
         if match and match.id != item.id:
             raise HTTPException(409, "Материал уже внесён для этой конструкции или группы")
     if item and item.unit_id != obj.unit_id:
-        raise HTTPException(409, "Единица изменилась в справочнике. Проверьте план перед заменой позиции.")
+        raise HTTPException(409, "Единица изменилась в справочнике. Проверьте объём перед заменой позиции.")
     if item is None:
         item = AlbumMaterialItem(album_id=aid, material_id=obj.id, unit_id=obj.unit_id)
         db.add(item)
@@ -901,6 +923,7 @@ def delete_album_material(aid: int, mid: int, request: Request, db: DbDep, user:
         AlbumMaterialItem.material_id == mid, AlbumMaterialItem.construction_id == construction_id))
     if not item:
         raise HTTPException(404, "Материал отсутствует в альбоме")
+    forget_rows(db.get(AlbumRdPublication, aid), "materials", {item.id})
     db.delete(item)
     write_audit(db, action="album_material_delete", user=user, request=request, entity="album",
                 entity_id=aid, detail={"material_id": mid}, commit=False)
@@ -988,13 +1011,12 @@ def _delete_boq_items(db, aid, ids, request, user):
     works = [_boq_item_dict(item, db) for item in items]
     complete_album(db, aid, works, [])
     if any(row.get("read_only") and row["id"] in ids for row in works):
-        raise HTTPException(409, "Эта позиция входит в план из Excel. Измените источник плана.")
+        raise HTTPException(409, "Объём этой позиции взят из Excel. Исправьте исходную строку.")
 
     publication = db.get(AlbumRdPublication, aid)
     if publication:
         rd_album_import.remember_removed_works(publication, items)
-        publication.managed = [row for row in publication.managed
-                               if row["kind"] != "works" or row["id"] not in ids]
+        forget_rows(publication, "works", ids)
     for item in items:
         write_audit(db, action="album_boq_delete", user=user, request=request,
                     entity="album_work_item", entity_id=item.id,
