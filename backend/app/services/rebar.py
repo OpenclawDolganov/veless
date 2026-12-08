@@ -224,7 +224,7 @@ def match_position(
 # --------------------------------------------------------------------------- #
 # пересчёт остатков
 # --------------------------------------------------------------------------- #
-def recalc_position_totals(db: Session, position_ids: set[int] | None = None) -> int:
+def recalc_position_totals(db: Session, position_ids: set[int] | None = None, *, commit: bool = True) -> int:
     """изготовлено (цех) / смонтировано (линия) / остаток по позициям свода."""
     manufactured: dict[int, float] = {}
     q = select(ShopRecord.position_id, func.coalesce(func.sum(ShopRecord.weight), 0.0)).where(
@@ -249,7 +249,10 @@ def recalc_position_totals(db: Session, position_ids: set[int] | None = None) ->
         pos.manufactured_weight = round(manufactured.get(int(pid), 0.0), 3)
         pos.installed_weight = round(installed.get(int(pid), 0.0), 3)
         updated += 1
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return updated
 
 

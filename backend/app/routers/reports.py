@@ -50,7 +50,7 @@ from ..models import (
     Contract,
     DrawingAlbum,
     ExcelHistoryRow,
-    FactRebarItem,
+    FactWorker,
     Machinery,
     Material,
     MaterialType,
@@ -309,7 +309,9 @@ def _rollcall_deadline_utc(r: ShiftReport) -> datetime:
     return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def get_report_or_404(db: Session, rid: int) -> ShiftReport:
+def get_report_or_404(db: Session, rid: int, *, lock=False) -> ShiftReport:
+    if lock:
+        db.execute(select(ShiftReport.id).where(ShiftReport.id == rid).with_for_update()).scalar_one_or_none()
     return get_or_404(db, ShiftReport, rid, "Отчёт")
 
 
@@ -488,6 +490,7 @@ def report_detail(rid: int, db: DbDep, user=Depends(current_user)):
                                            and r.status in ("draft", "returned"))
     d["can_review_catalog"] = user.effective_role == ENGINEER and r.status in ("submitted", "verified")
     d["can_delete"] = user.effective_role == ADMIN
+    d["can_correct_work"] = user.effective_role == ENGINEER
     d["can_verify"] = user.effective_role in OFFICE_ROLES and r.status == "submitted"
     d["can_return"] = user.effective_role in OFFICE_ROLES and r.status in ("submitted", "verified")
     return d
@@ -844,6 +847,15 @@ def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFac
     return fact
 
 
+def _sync_fact_workers(db: Session, fact: WorkFact, workers) -> None:
+    # Replace the mirrored executor list, leaving the rollcall as the source of attendance.
+    fact.workers.clear()
+    db.flush()
+    distinct = {worker.worker_id: worker for worker in workers}
+    fact.workers.extend(FactWorker(worker_id=w.worker_id, hours=w.hours, attendance="present")
+                        for w in distinct.values())
+
+
 @router.post("/reports/{rid}/work-items", status_code=status.HTTP_201_CREATED)
 def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
                   user=Depends(current_user)):
@@ -858,6 +870,14 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         x is not None for x in selected)
     location = place_ids(r) if inherits else resolve_place(db, r.site_id, *selected)
     scope = album_constructions.resolve(db, payload.construction_id, location[1])
+
+    if payload.fact_id is not None:
+        fact = get_or_404(db, WorkFact, payload.fact_id, "Факт")
+        already_linked = db.scalar(select(ShiftWorkItem.id).where(ShiftWorkItem.fact_id == fact.id).limit(1))
+        if (fact.is_auto or already_linked or fact.report_id not in (None, r.id)
+                or (fact.foreman_id, fact.site_id, fact.fact_date, fact.shift)
+                != (r.foreman_id, r.site_id, r.report_date, r.shift)):
+            raise HTTPException(409, "Факт нельзя привязать к этой строке отчёта")
 
     item = ShiftWorkItem(
         report_id=r.id, work_type_id=wt.id if wt else None, fact_id=payload.fact_id,
@@ -907,25 +927,32 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         db.add(ShiftWorkWorker(work_item_id=item.id, worker_id=w.worker_id, hours=w.hours))
     db.flush()
     if wt:
-        _sync_item_fact(db, r, item)
+        fact = _sync_item_fact(db, r, item)
+        if "workers" in payload.model_fields_set:
+            _sync_fact_workers(db, fact, payload.workers)
     db.commit()
     db.refresh(r)
     write_audit(db, action="report_work_add", user=user, request=request, entity="shift_report",
-                entity_id=rid, detail={"work_type": wt.name if wt else item.manual_name, "volume": item.volume})
+                entity_id=rid, detail={"work_type": wt.name if wt else item.manual_name, "volume": item.volume,
+                                       "item": item.id, "fact_id": item.fact_id})
     return report_dict(db, r)
 
 
 @router.patch("/reports/{rid}/work-items/{iid}")
 def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, db: DbDep,
                      user=Depends(current_user)):
-    r = get_report_or_404(db, rid)
-    ensure_report_access(db, user, r, write=True)
+    r = get_report_or_404(db, rid, lock=True)
+    correcting = user.effective_role == ENGINEER
+    ensure_report_access(db, user, r, write=not correcting)
     item = db.get(ShiftWorkItem, iid)
     if not item or item.report_id != rid:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Позиция работ не найдена")
     if item.is_auto:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Авто-позиция цеха: объём живёт только из журнала изготовления")
+    was_concrete = bool(item.work_type and item.work_type.is_concrete)
+    old_volume = item.volume
+    touched = set()
     wt = _validate_item_payload(db, payload, r.site_id)
     # исполнители работы — только сотрудники с явкой в перекличке
     if payload.workers is not None:
@@ -954,7 +981,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     for k in ("volume", "planned_volume", "percent",
               "status", "deviation_reason", "description", "hours", "sort_order"):
         v = getattr(payload, k)
-        if v is not None:
+        if v is not None or (k in {"planned_volume", "deviation_reason", "description", "hours"}
+                             and k in payload.model_fields_set):
             setattr(item, k, v)
     item.is_hidden = bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden
     if payload.percent is None and (payload.volume is not None or payload.planned_volume is not None):
@@ -989,10 +1017,8 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
             item.volume = round(float(total), 3)
         if payload.percent is None:
             item.percent = auto_percent(item.volume, item.planned_volume)
-        if touched:
-            recalc_position_totals(db, touched)
 
-    if payload.workers:
+    if "workers" in payload.model_fields_set:
         for x in list(item.workers or []):
             db.delete(x)
         db.flush()
@@ -1006,13 +1032,29 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
         for rc in (r.rollcall or []):
             if rc.worker_id in seen:
                 rc.work_item_id = item.id
+            elif rc.work_item_id == item.id:
+                rc.work_item_id = None
         db.flush()
     if wt:
-        _sync_item_fact(db, r, item)
+        fact = _sync_item_fact(db, r, item)
+        if "workers" in payload.model_fields_set:
+            _sync_fact_workers(db, fact, payload.workers)
+        if payload.rebar_items or payload.clear_rebar_items:
+            touched.update(row.position_id for row in fact.rebar_items if row.position_id)
+            fact.rebar_items.clear()
+        db.flush()
+    if was_concrete and not (wt and wt.is_concrete):
+        recalc_poured(db, commit=False)
+    if touched:
+        recalc_position_totals(db, touched, commit=False)
+    if correcting and r.status == "verified":
+        r.status = "submitted"
+        r.verified_at = r.verified_by_id = r.office_signature = None
+    write_audit(db, action="report_work_correct" if correcting else "report_work_update", user=user, request=request,
+                entity="shift_report", entity_id=rid, detail={"item": iid, "fact_id": item.fact_id,
+                    "previous_volume": old_volume, "volume": item.volume, "engineer_correction": correcting}, commit=False)
     db.commit()
     db.refresh(r)
-    write_audit(db, action="report_work_update", user=user, request=request,
-                entity="shift_report", entity_id=rid, detail={"item": iid, "volume": item.volume})
     return report_dict(db, r)
 
 
@@ -1492,6 +1534,7 @@ _FEED_ACTIONS = {
     "report_update": ("weather", "Смена/погода обновлены"),
     "report_submit": ("submit", "Отчёт отправлен в офис"),
     "report_verify": ("verify", "Проверен офисом"),
+    "report_work_correct": ("correction", "Инженер исправил работу"),
     "report_return": ("return", "Возвращён на доработку"),
 }
 
@@ -1520,6 +1563,8 @@ def report_timeline(rid: int, db: DbDep, user=Depends(current_user)):
         text = None
         if kind == "return":
             text = detail.get("reason") or detail.get("return_reason")
+        elif kind == "correction":
+            text = f"Строка #{detail.get('item')}: объём {detail.get('previous_volume')} → {detail.get('volume')}"
         items.append({
             "ts": a.ts.isoformat() if a.ts else None,
             "kind": kind, "title": title,
@@ -1579,31 +1624,35 @@ def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
 
 @router.delete("/reports/{rid}")
 def delete_report(rid: int, request: Request, db: DbDep, user=Depends(require_roles(ADMIN))):
-    report = get_report_or_404(db, rid)
-    facts = {fact.id: fact for fact in db.scalars(select(WorkFact).where(WorkFact.report_id == rid))}
-    details = {}
-    for item in report.work_items:
-        if item.fact_id in facts and item.rebar_items:
-            details.setdefault(item.fact_id, []).extend(item.rebar_items)
-    for fact_id, items in details.items():
-        # Report details take precedence over the fact copy for the same position.
-        positions = {item.position_id for item in items}
-        fact = facts[fact_id]
-        fact.rebar_items = [item for item in fact.rebar_items if item.position_id not in positions]
-        fact.rebar_items.extend(FactRebarItem(position_id=item.position_id, count=item.count,
-                                             length=item.length, weight_per_meter=item.weight_per_meter,
-                                             weight=item.weight) for item in items)
-    for fact in facts.values():
-        fact.report_id = None
+    report = get_report_or_404(db, rid, lock=True)
+    # Submission also tags standalone facts for freezing. A report work row
+    # identifies facts entered into the report itself; the shop has its own source.
+    linked_ids = {item.fact_id for item in report.work_items if item.fact_id and not item.is_auto}
+    shared_ids = set(db.scalars(select(ShiftWorkItem.fact_id).where(
+        ShiftWorkItem.report_id != rid, ShiftWorkItem.fact_id.in_(linked_ids))))
+    facts = list(db.scalars(select(WorkFact).where(WorkFact.id.in_(linked_ids - shared_ids),
+        WorkFact.is_auto.is_(False), WorkFact.source != "auto",
+        (WorkFact.report_id == rid) | WorkFact.report_id.is_(None))))
+    fact_ids = [fact.id for fact in facts]
+    positions = {item.position_id for row in report.work_items if not row.is_auto
+                 for item in row.rebar_items if item.position_id}
+    positions.update(item.position_id for fact in facts for item in fact.rebar_items if item.position_id)
     db.execute(update(Photo).where(Photo.report_id == rid).values(report_id=None))
-    db.flush()
-    # Report-owned rows have ON DELETE CASCADE. Deleting them in one statement
-    # lets the database also resolve references between siblings (rollcall/materials and works).
+    if fact_ids:
+        db.execute(update(Photo).where(Photo.fact_id.in_(fact_ids)).values(fact_id=None))
+    db.execute(update(WorkFact).where(WorkFact.report_id == rid).values(report_id=None))
+    # Remove report children before deleting the facts referenced by them.
     db.execute(delete(ShiftReport).where(ShiftReport.id == rid))
+    for fact in facts:
+        db.delete(fact)
+    db.flush()
     recalc_poured(db, commit=False)
+    if positions:
+        recalc_position_totals(db, positions, commit=False)
     write_audit(db, action="report_delete", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"foreman_id": report.foreman_id, "date": report.report_date.isoformat(),
-                                       "shift": report.shift, "status": report.status}, commit=False)
+                                       "shift": report.shift, "status": report.status,
+                                       "deleted_fact_ids": sorted(fact_ids)}, commit=False)
     db.commit()
     return {"ok": True, "deleted": rid}
 

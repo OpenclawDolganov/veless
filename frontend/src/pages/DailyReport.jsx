@@ -53,7 +53,7 @@ const STAGE_KEYS = {
 };
 
 /* ------------------------------------------------------------------ работа */
-function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
+export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
   const { t, lang } = useI18n();
   const localize = useCatalogText();
   const format = (value, digits) => new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
@@ -180,7 +180,7 @@ function WorkItemModal({ open, onClose, onSave, item, refs, brigade, reportId, l
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
-          <Btn kind="primary" disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
+          <Btn kind="primary" busy={saving} disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
             onClick={() => onSave(payload())}>{t('common.save')}</Btn>
         </>
       )}>
